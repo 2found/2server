@@ -25,9 +25,10 @@ export type Config = {
 };
 export type Secrets = {managementKey: string; webhookUrl: string};
 export type Quota = {model: string; remainingPercent: number; resetTime: string | null};
+export type Cooldown = {model: string; reason: string; remainingSeconds: number; retryAt: string | null};
 export type Account = {
   name: string; provider: string; label: string | null; status: string | null;
-  disabled: boolean; unavailable: boolean; cooldowns: number; error: string | null; quotas: Quota[];
+  disabled: boolean; unavailable: boolean; cooldowns: number; cooldownDetails?: Cooldown[]; error: string | null; quotas: Quota[];
 };
 export type Step = {low: boolean; at: number; since: number; streak?: number};
 export type State = {keys: Record<string, Step>; updated?: number};
@@ -125,10 +126,15 @@ export function accounts(files: unknown, probes: Probe[], cfg: Config): Account[
         }
       } else if (sc >= 400) error = `HTTP ${sc}`;
     }
-    const cooldowns = Array.isArray(f.cooldowns) ? f.cooldowns
+    const rawCooldowns = Array.isArray(f.cooldowns) ? f.cooldowns
       : Array.isArray(obj(obj(f.runtime_only)?.quota)?.cooldowns) ? obj(obj(f.runtime_only)!.quota)!.cooldowns as unknown[] : [];
+    const cooldownDetails: Cooldown[] = rawCooldowns.map(raw => {
+      const c = obj(raw) ?? {}, seconds = finite(c.remaining_seconds);
+      return {model: str(c.model_key) ?? str(c.scope) ?? 'account', reason: str(c.reason) ?? 'quota',
+        remainingSeconds: seconds === undefined ? 0 : Math.max(0, seconds), retryAt: str(c.retry_at) ?? null};
+    });
     out.push({name, provider, label: str(f.label) ?? null, status: str(f.status) ?? null,
-      disabled: f.disabled === true, unavailable: f.unavailable === true, cooldowns: cooldowns.length, error, quotas});
+      disabled: f.disabled === true, unavailable: f.unavailable === true, cooldowns: rawCooldowns.length, cooldownDetails, error, quotas});
   }
   return out;
 }
@@ -174,6 +180,43 @@ export function evaluate(cfg: Config, list: Account[], state: State, now: number
     else if (r.ev) lines.push(`**${r.ev === 'low' ? 'LOW' : 'STILL LOW'}** ${code(model)} on ${app}: best remaining ${best}% across ${xs.length} account(s), ${zero} at 0%. `
       + (reset !== undefined ? `Earliest reset ${when(reset)}.` : 'Reset time unknown.')
       + (r.ev === 'still' ? ` Low for ${Math.floor((now - r.s.since) / 60)} min.` : ''));
+  }
+  // Quota percentages do not describe Hydrogen's free lanes: Google exposes no
+  // quotaInfo for them, and a capacity error parks one model on one account while
+  // the account itself stays usable. A watched model is down only when every
+  // enabled account for its provider is broken or cooling that model/account.
+  const activeCooldown = (c: Cooldown) => {
+    if (c.remainingSeconds > 0) return true;
+    const retry = epoch(c.retryAt);
+    return retry === undefined ? true : retry > now;
+  };
+  for (const model of [...(cfg.models ?? [])].sort()) {
+    const provider = model === cfg.codex.model ? 'codex' : 'antigravity';
+    const rows = list.filter(a => !a.disabled && a.provider === provider).map(a => {
+      const cooldown = (a.cooldownDetails ?? []).find(c => (c.model === model || c.model === 'account') && activeCooldown(c));
+      const unavailable = a.unavailable && (a.cooldownDetails ?? []).length === 0;
+      return {a, cooldown, broken: a.error !== null || a.status === 'error' || unavailable};
+    });
+    if (!rows.length) continue;
+    const servable = rows.filter(x => !x.cooldown && !x.broken).length;
+    const r = step(prev[`capacity:${model}`], servable === 0, now, cfg);
+    keys[`capacity:${model}`] = r.s;
+    summary.push(`capacity:${model}=${servable}/${rows.length}`);
+    if (r.ev === 'recovered') lines.push(`**CAPACITY RECOVERED** ${code(model)} on ${app}: ${servable} of ${rows.length} enabled account(s) can serve it again.`);
+    else if (r.ev) {
+      const detail = (x: {a: Account; cooldown?: Cooldown; broken: boolean}) => {
+        const who = code(x.a.label ?? x.a.name);
+        if (x.cooldown) {
+          const retry = epoch(x.cooldown.retryAt);
+          return `${who} cooling ${code(x.cooldown.model, 64)} until ${retry === undefined ? 'an unknown time' : when(retry)} (${code(x.cooldown.reason, 40)})`;
+        }
+        return `${who} ${x.a.error ?? (x.a.status === 'error' ? 'status error' : 'unavailable')}`;
+      };
+      const blocked = rows.filter(x => x.cooldown || x.broken);
+      lines.push(`**${r.ev === 'low' ? 'CAPACITY' : 'STILL CAPACITY'}** ${code(model)} on ${app}: no enabled ${code(provider, 32)} account can serve it; `
+        + blocked.slice(0, 6).map(detail).join(', ') + (blocked.length > 6 ? `, and ${blocked.length - 6} more` : '') + '.'
+        + (r.ev === 'still' ? ` Down for ${Math.floor((now - r.s.since) / 60)} min.` : ''));
+    }
   }
   const bad = list.filter(a => !a.disabled && (a.error !== null || a.status === 'error' || (a.unavailable && a.cooldowns === 0)));
   const disabled = list.filter(a => a.disabled).length;

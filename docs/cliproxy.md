@@ -225,7 +225,7 @@ model's pool is nearly exhausted. Nothing of it runs on the VM host.
 spec:
   quotaAlert:
     webhookEnv: DISCORD_ALERTS_WEBHOOK_URL   # VM secret holding the Discord webhook URL
-    models: [gemini-3.8-flash-high]          # optional; default: every model with quota data
+    models: [gemini-4-hydrogen-tiered-high]   # optional; default: every model with quota data
     thresholdPercent: 10                     # default 10
     intervalMinutes: 5                       # default 5
     repageMinutes: 120                       # default 120
@@ -243,15 +243,22 @@ secrets:
 - **Same data as `quota`.** The sidecar calls the gateway's management API by
   its container name on the shared network, using the same probes as
   `app ai quota` (per account: provider, label, status, `quotas[]` with model,
-  remaining percent and reset time). `models` names those upstream model keys
-  (`gemini-3.8-flash-high`, `claude-sonnet-5-5-high`, `claude-opus-5-5-high`,
-  `claude-opus-4-6-thinking`, `gpt-oss-120b-medium`, `codex-primary`), not
-  client aliases.
+  remaining percent and reset time, plus per-model cooldown state). `models`
+  names those upstream model keys (`gemini-4-hydrogen-tiered-high`,
+  `gemini-4-hydrogen-high`, `gemini-4-hydrogen-xhigh`, `gemini-3.8-flash-high`,
+  `claude-sonnet-5-5-high`, `claude-opus-5-5-high`, `claude-opus-4-6-thinking`,
+  `gpt-oss-120b-medium`, `codex-primary`), not client aliases.
 - **A pool, not an account.** A model is low when the best remaining percent
   across its enabled accounts is at or below `thresholdPercent`; one exhausted
   account while another has quota does not alert. The message names the model,
   the best remaining percent, how many accounts are at 0% and the earliest reset
   time in UTC and Asia/Ho_Chi_Minh.
+- **Capacity is lane-aware.** Hydrogen free lanes may expose no quota percentage
+  at all; their failures appear as per-account, per-model cooldowns. For every
+  watched model the alert therefore also computes how many enabled accounts can
+  serve it. When that count reaches zero it pages once with the blocking cooldown
+  or probe error and earliest retry time; recovery sends one message. A cooldown
+  on another Hydrogen lane does not remove the account from this lane's pool.
 - **Once per transition.** Low alerts once; while it stays low it is silent until
   `repageMinutes` pass, then re-pages ("still low"); recovery sends one
   "recovered" message. Models are tracked independently. State lives in

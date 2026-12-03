@@ -36,7 +36,7 @@ test('quotaAlert is opt-in, validated against the secrets and the models quota c
  expect(issues(alert)).toBeUndefined();
  expect(issues({webhookEnv:'CLIPROXY_MANAGEMENT_KEY'})).toContain('its own secret');
  expect(issues({webhookEnv:'AI_KEY'})).toBeUndefined();
- expect(issues({...alert,models:['gemini-9']})).toContain('has no quota data');
+ expect(issues({...alert,models:['gemini-9']})).toContain('not a known quota/capacity model');
  expect(issues({...alert,intervalMinutes:30,repageMinutes:10})).toContain('must not be shorter');
  // An image must be pinned by digest: a moved tag cannot swap the program's runtime.
  for(const bad of [{},{webhookEnv:'lower'},{...alert,thresholdPercent:101},{...alert,thresholdPercent:-1},{...alert,intervalMinutes:0},
@@ -183,6 +183,31 @@ test('state machine: account trouble pages after two bad runs, ignores quota coo
  expect(ev([acct('a.json',50)],once.state,T0+300).lines).toEqual([]);
 });
 
+test('state machine: capacity pages only when no enabled account can serve the watched lane',()=>{
+ const lane='gemini-4-hydrogen-tiered-high';
+ const cooling=(seconds:number,model=lane,retryAt:string|null=null)=>({cooldowns:1,cooldownDetails:[{model,reason:'capacity_exhausted',remainingSeconds:seconds,retryAt}]});
+ const down=[acct('a.json',null,cooling(3600)),acct('b.json',null,cooling(0,lane,'2099-01-01T00:00:00Z'))];
+ const r1=ev(down,{},T0,{models:[lane]});
+ expect(r1.lines).toHaveLength(1);
+ expect(r1.lines[0]).toContain('**CAPACITY** `gemini-4-hydrogen-tiered-high`');
+ expect(r1.lines[0]).toContain('capacity_exhausted');
+ expect(r1.state.keys[`capacity:${lane}`]).toMatchObject({low:true,at:T0,since:T0});
+ expect(ev(down,r1.state,T0+300,{models:[lane]}).lines).toEqual([]);
+ const free=[acct('a.json',null),acct('b.json',null)];
+ const r2=ev(free,r1.state,T0+600,{models:[lane]});
+ expect(r2.lines).toEqual([`**CAPACITY RECOVERED** \`${lane}\` on \`ai\`: 2 of 2 enabled account(s) can serve it again.`]);
+ // A different lane's cooldown, an expired cooldown and an operator-disabled
+ // account do not reduce this lane's servable pool.
+ const independent=[
+  acct('a.json',null,cooling(3600,'gemini-4-hydrogen-tiered-xhigh')),
+  acct('b.json',null,cooling(0,lane,'2000-01-01T00:00:00Z')),
+  acct('c.json',null,{...cooling(3600),disabled:true})];
+ expect(ev(independent,{},T0,{models:[lane]}).lines).toEqual([]);
+ // An account-scope cooldown covers every lane on that account.
+ const accountWide=[acct('a.json',null,cooling(3600,'account'))];
+ expect(ev(accountWide,{},T0,{models:[lane]}).lines[0]).toContain('**CAPACITY**');
+});
+
 // ---- one run against a fake gateway and Discord ----
 let work='';
 beforeEach(async()=>{work=await mkdtemp(join(tmpdir(),'quota-alert-'));});
@@ -311,6 +336,8 @@ test('targets and accounts parse only well-formed values and never echo response
  const denied=accounts(files,[{name:'c.json',http:200,reply:{status_code:403,body:'{"error":"SECRET-BODY"}'}}],c);
  expect(denied[0].error).toBe('HTTP 403');expect(JSON.stringify(denied)).not.toContain('SECRET-BODY');
  expect(accounts(files,[{name:'c.json',http:502,reply:'<html>'}],c)[0].error).toBe('probe failed (HTTP 502)');
+ const agFiles={files:[{name:'ag.json',provider:'antigravity',auth_index:'2',cooldowns:[{model_key:'gemini-4-hydrogen-tiered-high',reason:'capacity_exhausted',remaining_seconds:90,retry_at:'2099-01-01T00:00:00Z'}]}]};
+ expect(accounts(agFiles,[],c)[0]).toMatchObject({cooldowns:1,cooldownDetails:[{model:'gemini-4-hydrogen-tiered-high',reason:'capacity_exhausted',remainingSeconds:90,retryAt:'2099-01-01T00:00:00Z'}]});
 });
 
 test('a planted state file or link is read as data only and replaced, never followed for writing',async()=>{

@@ -1,8 +1,11 @@
 // Upstream quota probes shared by `app NAME quota` (cli.ts) and the optional
 // VM-side quota alert (quota-alert.ts), so both ask the same questions about
 // the same models and cannot drift apart.
-export const ANTIGRAVITY_QUOTA_MODELS: Array<[string, string]> = [
+export const ANTIGRAVITY_QUOTA_MODELS: Array<[key: string, label: string]> = [
   ['gemini-3.8-flash-high', 'Gemini 3.8 Flash'],
+  ['gemini-4-hydrogen-tiered-high', 'Gemini 4 Hydrogen'],
+  ['gemini-4-hydrogen-high', 'Gemini 4 Hydrogen High'],
+  ['gemini-4-hydrogen-xhigh', 'Gemini 4 Hydrogen XHigh'],
   ['claude-sonnet-5-5-high', 'Claude Sonnet 5.5'],
   ['claude-opus-5-5-high', 'Claude Opus 5.5'],
   ['claude-opus-4-6-thinking', 'Claude Opus 4.6 Thinking'],

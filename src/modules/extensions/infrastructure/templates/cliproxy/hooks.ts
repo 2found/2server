@@ -102,7 +102,7 @@ export const cliproxyHooks = {
       if (q.webhookEnv === spec.managementKeyEnv || spec.clientKeyEnv.includes(q.webhookEnv) || spec.openaiProviders.some(p => p.apiKeyEnv === q.webhookEnv))
         ctx.addIssue({code: 'custom', message: 'quotaAlert.webhookEnv must be its own secret, not a gateway or provider key'});
       for (const m of q.models ?? [])
-        if (!QUOTA_MODEL_KEYS.includes(m)) ctx.addIssue({code: 'custom', message: `quotaAlert.models ${m} has no quota data; use one of ${QUOTA_MODEL_KEYS.join(', ')}`});
+        if (!QUOTA_MODEL_KEYS.includes(m)) ctx.addIssue({code: 'custom', message: `quotaAlert.models ${m} is not a known quota/capacity model; use one of ${QUOTA_MODEL_KEYS.join(', ')}`});
       if (q.repageMinutes < q.intervalMinutes)
         ctx.addIssue({code: 'custom', message: 'quotaAlert.repageMinutes must not be shorter than intervalMinutes'});
     }

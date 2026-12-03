@@ -140,16 +140,16 @@ schema:
     memoryMb: {default: 256, type: integer, minimum: 96, maximum: 8192}
     cpus: {default: 0.5, type: number, exclusiveMinimum: 0, maximum: 16}
     # Opt-in alert: a sidecar container (distroless Bun, its own uid, read-only,
-    # no capabilities; nothing runs on the host) reads the same live quota as
-    # `app NAME quota` and posts to a Discord webhook (a VM secret) when the
-    # best remaining % across all accounts of a model falls to thresholdPercent.
+    # no capabilities; nothing runs on the host) reads the same live quota and
+    # per-model cooldown state as `app NAME quota` and posts to a Discord webhook
+    # (a VM secret) when a pool is low or no enabled account can serve a watched model.
     quotaAlert:
       type: object
       properties:
         webhookEnv: {type: string, pattern: '^[A-Z_][A-Z0-9_]*$'}
         # Must provide /usr/local/bin/bun; pinned by digest.
         image: {default: 'oven/bun:1.4.4-distroless@sha256:153a951ae40106e125898103e6e990ee0f38e6aee7f561029e26cf9fbed23470', type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9._/:-]*@sha256:[a-f0-9]{64}$'}
-        # Upstream model keys as `app NAME quota` prints them; default: every model with quota data.
+        # Upstream model keys as `app NAME quota` prints them; hydrogen keys are watched for capacity cooldowns even when upstream exposes no quota percentage.
         models:
           type: array
           minItems: 1
