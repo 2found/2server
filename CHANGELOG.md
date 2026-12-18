@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- **The cliproxy quota alert disables Antigravity accounts Google wants
+  verified.** An enabled account that answers `403 VALIDATION_REQUIRED` is
+  disabled through the management API and announced once in Discord, with how
+  to bring it back. Before, CLIProxy cooled it for 30 minutes and then routed
+  the next request to it again; that request failed without falling through to
+  the next channel.
+
 ## 0.2.39 — 2026-11-11
 
 - **A Soot runtime image may ship Node.js.** A receipt from Soot 0.15.2 or

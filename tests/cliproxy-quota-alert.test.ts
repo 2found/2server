@@ -215,7 +215,7 @@ afterEach(()=>process.env.KEEP?undefined:rm(work,{recursive:true,force:true}));
 const gem='gemini-3.8-flash-high';
 const RUNTIME_SECRETS={managementKey:keys.CLIPROXY_MANAGEMENT_KEY,webhookUrl:HOOK};
 function gatewayFake(){
- const g={files:[] as unknown[],probes:{} as Record<string,unknown>,auth:200,webhook:204,calls:[] as Array<{url:string;body:string;auth:string|null}>,sent:[] as Array<{content:string;allowed_mentions:unknown;username:string}>};
+ const g={files:[] as unknown[],probes:{} as Record<string,unknown>,auth:200,patch:200,webhook:204,calls:[] as Array<{url:string;body:string;auth:string|null}>,sent:[] as Array<{content:string;allowed_mentions:unknown;username:string}>};
  const fetcher=async(url:string,init:RequestInit)=>{
   const auth=new Headers(init.headers).get('authorization'),body=typeof init.body==='string'?init.body:'';
   expect(init.redirect).toBe('error');
@@ -224,6 +224,11 @@ function gatewayFake(){
   if(auth!==`Bearer ${keys.CLIPROXY_MANAGEMENT_KEY}`)return new Response('{}',{status:401});
   if(g.auth!==200)return new Response('down',{status:g.auth});
   if(url.endsWith('/auth-files'))return new Response(JSON.stringify({files:g.files}));
+  if(url.endsWith('/auth-files/status')&&init.method==='PATCH'){
+   const {name,disabled}=JSON.parse(body),f=(g.files as Array<Record<string,unknown>>).find(x=>x.name===name);
+   if(!f||g.patch!==200)return new Response('{}',{status:f?g.patch:404});
+   Object.assign(f,{disabled,status:'disabled',status_message:'disabled via management API'});return new Response(JSON.stringify({status:'ok',disabled}));
+  }
   if(url.endsWith('/api-call')){const idx=String(JSON.parse(body).auth_index);return idx in g.probes?new Response(JSON.stringify(g.probes[idx])):new Response('bad gateway',{status:502});}
   return new Response('',{status:404});
  };
@@ -285,6 +290,50 @@ test('cycle: an unreachable or rejecting gateway pages after three runs and reco
  expect(wrong.lines).toEqual([]);expect(wrong.summary).toBe('gateway=401');
  const thrown=await cycle(c,RUNTIME_SECRETS,join(work,'t.json'),async()=>{throw new Error(`connect ECONNREFUSED ${HOOK}`);},()=>now);
  expect(thrown.summary).toBe('gateway=unreachable');expect(JSON.stringify(thrown)).not.toContain('SYNTHETIC');
+});
+
+// Google's 403 VALIDATION_REQUIRED does not heal by waiting, and CLIProxy ends the
+// request on it instead of falling through: the sidecar takes the account out.
+test('cycle: an antigravity account Google wants verified is disabled once and announced; others are left alone',async()=>{
+ const {g,fetcher,probe}=gatewayFake(),statePath=join(work,'state.json'),c=cfg({models:[gem]});
+ let now=T0;const run=()=>cycle(c,RUNTIME_SECRETS,statePath,fetcher,()=>now);
+ const verifyBody=(reason:string,code=403)=>JSON.stringify({error:{code,message:'Verify your account to continue.',status:'PERMISSION_DENIED',
+  details:[{'@type':'type.googleapis.com/google.rpc.ErrorInfo',reason,domain:'cloudcode-pa.googleapis.com',metadata:{validation_url:'https://accounts.google.com/x'}}]}});
+ g.files=[
+  // Seen by a live request (the gateway's stored error), while the models probe still answers 200.
+  {name:'ag-live.json',provider:'antigravity',label:'live@example.com',auth_index:'1',status:'error',status_message:verifyBody('VALIDATION_REQUIRED')},
+  // Seen by the probe itself.
+  {name:'ag-probe.json',provider:'antigravity',label:'probe@example.com',auth_index:'2',status:'active'},
+  // Not this case: another 403 reason, a non-403, a healthy account, a stale message on an active account, another provider.
+  {name:'ag-tos.json',provider:'antigravity',auth_index:'3',status:'error',status_message:verifyBody('TOS_VIOLATION')},
+  {name:'ag-500.json',provider:'antigravity',auth_index:'4',status:'error',status_message:verifyBody('VALIDATION_REQUIRED',500)},
+  {name:'ag-ok.json',provider:'antigravity',auth_index:'5',status:'active'},
+  {name:'ag-stale.json',provider:'antigravity',auth_index:'6',status:'active',status_message:verifyBody('VALIDATION_REQUIRED')},
+  {name:'codex.json',provider:'codex',auth_index:'7',status:'error',status_message:verifyBody('VALIDATION_REQUIRED')}];
+ for(const i of ['1','3','4','5','6'])probe(i,{[gem]:[0.8,'2026-11-02T14:05:00Z']});
+ g.probes['2']={status_code:403,header:{},body:verifyBody('VALIDATION_REQUIRED')};
+ const r=await run();
+ const patches=g.calls.filter(x=>x.url.endsWith('/auth-files/status')).map(x=>JSON.parse(x.body));
+ expect(patches).toEqual([{name:'ag-live.json',disabled:true},{name:'ag-probe.json',disabled:true}]);
+ expect(r.summary).toContain('disabled=2');
+ const sent=g.sent.map(x=>x.content).join('\n');
+ expect(sent).toContain('**DISABLED** `live@example.com` on `ai`: Google asks to verify this account');
+ expect(sent).toContain('**DISABLED** `probe@example.com` on `ai`');
+ expect(sent).not.toContain('accounts.google.com');
+ // Disabled accounts are skipped from then on: no second PATCH, no second message.
+ const before=g.calls.length,messages=g.sent.length;
+ now=T0+300;const again=await run();
+ expect(g.calls.slice(before).some(x=>x.url.endsWith('/auth-files/status'))).toBe(false);
+ expect(again.summary).not.toContain('disabled=');
+ expect(g.sent.slice(messages).map(x=>x.content).join('\n')).not.toContain('**DISABLED**');
+ // A gateway that refuses the PATCH: nothing is claimed, the account is still reported as broken.
+ const other=gatewayFake();other.g.patch=500;
+ other.g.files=[{name:'ag-x.json',provider:'antigravity',label:'x@example.com',auth_index:'1',status:'error',status_message:verifyBody('VALIDATION_REQUIRED')}];
+ other.probe('1',{[gem]:[0.8,'2026-11-02T14:05:00Z']});
+ const refused=await cycle(c,RUNTIME_SECRETS,join(work,'refused.json'),other.fetcher,()=>T0);
+ expect(refused.summary).not.toContain('disabled=');
+ expect(refused.lines.join('\n')).not.toContain('**DISABLED**');
+ expect(accounts({files:other.g.files},[],c)[0]).toMatchObject({error:'Google account verification required (403)',verificationRequired:true});
 });
 
 // A compromised gateway controls every byte the alert reads. It can lie about

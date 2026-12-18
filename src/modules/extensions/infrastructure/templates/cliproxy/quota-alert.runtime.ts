@@ -29,6 +29,8 @@ export type Cooldown = {model: string; reason: string; remainingSeconds: number;
 export type Account = {
   name: string; provider: string; label: string | null; status: string | null;
   disabled: boolean; unavailable: boolean; cooldowns: number; cooldownDetails?: Cooldown[]; error: string | null; quotas: Quota[];
+  // Google answered 403 VALIDATION_REQUIRED for this antigravity account.
+  verificationRequired?: boolean;
 };
 export type Step = {low: boolean; at: number; since: number; streak?: number};
 export type State = {keys: Record<string, Step>; updated?: number};
@@ -97,7 +99,7 @@ export function accounts(files: unknown, probes: Probe[], cfg: Config): Account[
     if (!f || !name) continue;
     const provider = str(f.provider) ?? str(f.type) ?? '';
     const p = byName.get(name);
-    let quotas: Quota[] = [], error: string | null = null;
+    let quotas: Quota[] = [], error: string | null = null, verify = false;
     if (p && p.http !== 200) error = `probe failed (HTTP ${int(p.http)})`;
     else if (p) {
       const reply = obj(p.reply), sc = int(reply?.status_code), body = obj(parse(reply?.body)) ?? {};
@@ -113,7 +115,7 @@ export function accounts(files: unknown, probes: Probe[], cfg: Config): Account[
           }
         } else if (sc >= 400) {
           const details = Array.isArray(obj(body.error)?.details) ? obj(body.error)!.details as unknown[] : [];
-          const verify = details.some(d => str(obj(obj(d)?.metadata)?.validation_url));
+          verify = details.some(d => str(obj(obj(d)?.metadata)?.validation_url));
           error = verify ? `Google account verification required (${sc})` : `HTTP ${sc}`;
         }
       } else if (sc === 200) {
@@ -133,11 +135,35 @@ export function accounts(files: unknown, probes: Probe[], cfg: Config): Account[
       return {model: str(c.model_key) ?? str(c.scope) ?? 'account', reason: str(c.reason) ?? 'quota',
         remainingSeconds: seconds === undefined ? 0 : Math.max(0, seconds), retryAt: str(c.retry_at) ?? null};
     });
+    // The gateway's own record of the last upstream answer: a 403 that a live
+    // request got, which the models probe above may not reproduce.
+    if (provider === 'antigravity' && !verify && f.status === 'error' && validationRequired(f.status_message)) {
+      verify = true;
+      error ??= 'Google account verification required (403)';
+    }
     out.push({name, provider, label: str(f.label) ?? null, status: str(f.status) ?? null,
-      disabled: f.disabled === true, unavailable: f.unavailable === true, cooldowns: rawCooldowns.length, cooldownDetails, error, quotas});
+      disabled: f.disabled === true, unavailable: f.unavailable === true, cooldowns: rawCooldowns.length, cooldownDetails, error, quotas,
+      ...(verify ? {verificationRequired: true} : {})});
   }
   return out;
 }
+
+// A Google RPC error body (as the gateway stores it) whose ErrorInfo reason is
+// VALIDATION_REQUIRED. Parsed as data; nothing of it is ever printed.
+function validationRequired(message: unknown): boolean {
+  const e = obj(obj(parse(message))?.error);
+  const details = Array.isArray(e?.details) ? e!.details as unknown[] : [];
+  return int(e?.code) === 403 && details.some(d => str(obj(d)?.reason) === 'VALIDATION_REQUIRED');
+}
+
+// An antigravity account Google wants re-verified cannot heal by waiting, and
+// CLIProxy ends the request on every antigravity 403 (it never rotates a
+// refused request through the pool). So each time its cooldown lapses, the next
+// request routed to it fails instead of falling through to the next channel.
+// These accounts are taken out of the pool. Re-enabling one clears its stored
+// error, so an account the operator restores is judged by its next answer.
+export const unverified = (list: Account[]) =>
+  list.filter(a => a.provider === 'antigravity' && !a.disabled && a.verificationRequired === true);
 
 // ---- the alert state machine: pure (config, data, previous state, now) ----
 //   low -> alert once; still low -> silent until repageSeconds; recovered -> one
@@ -315,8 +341,22 @@ export async function cycle(cfg: Config, secrets: Secrets, statePath: string, fe
       const call = await management(cfg, secrets, fetcher, 'POST', '/api-call', t.req);
       probes.push({name: t.name, http: call.http, reply: call.body});
     }
-    const t = now(), gateway = evaluateGateway(cfg, state, t, null), quota = evaluate(cfg, accounts(listing.body, probes, cfg), gateway.state, t);
-    result = {state: quota.state, lines: [...gateway.lines, ...quota.lines], summary: `${gateway.summary} ${quota.summary}`};
+    let list = accounts(listing.body, probes, cfg);
+    // Disabling is idempotent and takes effect at once; its message rides this
+    // run's post (a rejected post loses that line, the account stays disabled
+    // and is counted as operator-disabled from then on).
+    const disabledLines: string[] = [], off = new Set<string>();
+    for (const a of unverified(list)) {
+      const patch = await management(cfg, secrets, fetcher, 'PATCH', '/auth-files/status', {name: a.name, disabled: true});
+      if (patch.http !== 200) continue;
+      off.add(a.name);
+      disabledLines.push(`**DISABLED** ${code(a.label ?? a.name)} on ${code(cfg.app)}: Google asks to verify this account (403 VALIDATION_REQUIRED), `
+        + 'and every request routed to it failed without falling through. Sign in to it, complete the verification, then re-enable it.');
+    }
+    if (off.size) list = list.map(a => off.has(a.name) ? {...a, disabled: true} : a);
+    const t = now(), gateway = evaluateGateway(cfg, state, t, null), quota = evaluate(cfg, list, gateway.state, t);
+    result = {state: quota.state, lines: [...gateway.lines, ...disabledLines, ...quota.lines],
+      summary: `${gateway.summary} ${quota.summary}${off.size ? ` disabled=${off.size}` : ''}`};
   }
   let notified = true, status = 0;
   if (result.lines.length) {

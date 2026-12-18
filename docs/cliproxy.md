@@ -269,6 +269,16 @@ secrets:
   is reported in one "accounts" message (labels such as emails are included;
   tokens, keys and response bodies never are). Accounts you disabled with
   `app ai disable` are only counted.
+- **Accounts Google wants verified are taken out.** An enabled Antigravity
+  account that answers `403 VALIDATION_REQUIRED` (to the quota probe, or as the
+  error the gateway stored from a live request) cannot recover by waiting, and
+  CLIProxy ends the request on every Antigravity 403 instead of falling through
+  to the next channel: each time its cooldown lapsed, one request failed. The
+  alert disables it through the management API and sends one "disabled"
+  message. Sign in to that Google account, complete the verification, then
+  re-enable it (`app ai enable`); re-enabling clears the stored error, so the
+  account is judged by its next answer. Other 403s (a request the provider
+  refuses, a ToS ban CLIProxy handles itself) are left alone.
 - **Gateway trouble.** If the management API is unreachable or rejects the key
   for three runs in a row, one "gateway" message is sent, and one more when it
   answers again.
