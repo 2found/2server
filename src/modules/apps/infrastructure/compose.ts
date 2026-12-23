@@ -277,19 +277,26 @@ docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.conf
 flock -u 9
 # Keep the previous generation and rollback trap until the candidate stays stable
 # under live traffic. Caddy's active health policy remains unchanged.
+# One missed probe on a busy host is not an unhealthy app: only two in a row
+# restore the previous route, and a miss is always probed again before passing.
 observation_deadline=$((SECONDS + 20))
-while (( SECONDS < observation_deadline )); do
+missed=0
+while (( missed > 0 || SECONDS < observation_deadline )); do
  remaining=$((observation_deadline - SECONDS))
- if (( remaining <= 0 )); then break; fi
  # Do not shorten a healthy HTTP probe solely because the window ends.
- if (( remaining < 2 )); then sleep "$remaining"; break; fi
+ if (( missed == 0 && remaining < 2 )); then sleep "$remaining"; break; fi
  # Docker startup is outside the HTTP timeout. A final in-flight probe has
  # at most 10 seconds of startup grace beyond the observation window.
  remaining=$((observation_deadline + 10 - SECONDS))
  if (( remaining <= 0 )); then false; fi
- if ${composeProbe(c,a,target,true)}; then :; else
-  echo 'Candidate became unhealthy after switching; restoring previous route' >&2
-  false
+ if ${composeProbe(c,a,target,true)}; then missed=0; else
+  missed=$((missed + 1))
+  if (( missed >= 2 )); then
+   echo 'Candidate became unhealthy after switching; restoring previous route' >&2
+   false
+  fi
+  sleep 2
+  continue
  fi
  remaining=$((observation_deadline - SECONDS))
  if (( remaining <= 0 )); then break; fi

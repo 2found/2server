@@ -88,10 +88,10 @@ test('failed readiness and failed Caddy validation keep live route; success drai
  try{
   await mkdir(join(dir,'apps/api'),{recursive:true});await mkdir(join(dir,'upstreams'));
   const file=join(dir,'candidate.json');await Bun.write(file,'{}');
-  for(const scenario of ['predeploy-fails','health-fails','transient-ready','caddy-fails','post-switch-fails','reset-recovers','short-tail','success']) {
+  for(const scenario of ['predeploy-fails','health-fails','transient-ready','caddy-fails','post-switch-fails','post-switch-blip','post-switch-two-blips','last-probe-fails','reset-recovers','short-tail','success']) {
    const before='(up_prod-api) { reverse_proxy prod-api-blue:8080 }\n';
    await Bun.write(join(dir,'apps/api/owner'),'test');await Bun.write(join(dir,'apps/api/current'),'blue');await Bun.write(join(dir,'upstreams/api.caddy'),before);
-   for(const marker of ['edge-held','observation-locked','probe-count','switched-marker','reload-times','stops','clock-skewed','short-probe','stop-after-commit','apps/api/compose.json','apps/api/green.json','apps/api/previous'])await rm(join(dir,marker),{force:true});
+   for(const marker of ['edge-held','observation-locked','probe-count','live-count','switched-marker','reload-times','stops','clock-skewed','short-probe','stop-after-commit','apps/api/compose.json','apps/api/green.json','apps/api/previous'])await rm(join(dir,marker),{force:true});
    const script=composeRollScript(c,{...a,preDeploy:{command:['migration'],timeoutSeconds:1},compose:{...a.compose!,gateTimeoutSeconds:60}},'blue','green',file).replaceAll('/opt/2server',dir).replaceAll('/opt/upstreams',join(dir,'upstreams')).replaceAll('/var/lock/',dir+'/');
    const stub=`
 flock() {
@@ -121,6 +121,9 @@ docker() {
    if [[ "$*" == *--entrypoint* ]]; then [[ ${scenario} != predeploy-fails ]]; return; fi
    if test -f '${dir}/switched-marker' && test -f '${dir}/edge-held'; then touch '${dir}/observation-locked'; fi
    count=$(cat '${dir}/probe-count' 2>/dev/null || echo 0); count=$((count + 1)); echo "$count" > '${dir}/probe-count'
+   live=0; if test -f '${dir}/switched-marker'; then live=$(cat '${dir}/live-count' 2>/dev/null || echo 0); live=$((live + 1)); echo "$live" > '${dir}/live-count'; fi
+   # Probes 1..4 fall inside the 20 s window; from 4 on, "last" keeps failing past its end.
+   if { [[ ${scenario} == post-switch-blip ]] && ((live == 2)); } || { [[ ${scenario} == post-switch-two-blips ]] && ((live == 1 || live == 3)); } || { [[ ${scenario} == last-probe-fails ]] && ((live >= 4)); }; then echo 503; return 0; fi
    if [[ ${scenario} == health-fails ]] || { [[ ${scenario} == transient-ready ]] && ((count > 1)); } || { [[ ${scenario} == reset-recovers ]] && ((count == 3)); } || { [[ ${scenario} == post-switch-fails ]] && test -f '${dir}/switched-marker'; }; then echo 503; else echo 200; fi;;
  exec)
    # Caddy rejects an invalid config on reload and keeps the running one.
@@ -136,8 +139,8 @@ docker() {
    const p=Bun.spawn(['bash','-s'],{stdin:new Blob([stub+script]),stdout:'pipe',stderr:'pipe'});
    const [code]=await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);
    expect(await Bun.file(join(dir,'observation-locked')).exists()).toBe(false);
-   const succeeds=['success','reset-recovers','short-tail'].includes(scenario);
-   expect(code===0).toBe(succeeds);
+   const succeeds=['success','post-switch-blip','post-switch-two-blips','reset-recovers','short-tail'].includes(scenario);
+   expect({scenario,ok:code===0}).toEqual({scenario,ok:succeeds});
    const route=await Bun.file(join(dir,'upstreams/api.caddy')).text();
    expect(route).toContain(succeeds?'prod-api-green:8080':'prod-api-blue:8080');
    expect(await Bun.file(join(dir,'apps/api/current')).text()).toBe(succeeds?'green':'blue');
@@ -154,7 +157,7 @@ docker() {
    if(scenario==='reset-recovers')expect(Number((await Bun.file(join(dir,'reload-times')).text()).trim().split('\n')[0])).toBeGreaterThanOrEqual(35);
   }
  }finally{await rm(dir,{recursive:true,force:true});}
-});
+},60000);
 
 test('source runtime replaces stale env and applies explicit resources without losing per-color public settings',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'two-source-compose-'));const original={...composeOperations};setSessionState(dir);

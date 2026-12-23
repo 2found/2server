@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- **One missed probe no longer undoes a rollout.** In the 20 seconds after a
+  Compose app is switched to the new generation, 2srv restores the previous
+  route only after two failed health probes in a row. A single miss (a busy
+  host, a slow `docker run`) is probed again two seconds later, and a rollout
+  never commits on a miss.
 - **The cliproxy quota alert disables Antigravity accounts Google wants
   verified.** An enabled account that answers `403 VALIDATION_REQUIRED` is
   disabled through the management API and announced once in Discord, with how

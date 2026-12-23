@@ -129,7 +129,8 @@ route when readiness checks a dependency: a Compose app serves one colour, so
 ejecting its only upstream is an outage, not a failover. `progressDeadlineSeconds`
 (default 240, maximum 3600) bounds candidate readiness. Adopted Compose apps
 require 20 seconds of sustained readiness and another 20-second observation
-before commit.
+before commit. After the switch, two failed probes in a row restore the previous
+route; a single miss is probed again.
 
 Optional `healthCheck` declares a Docker exec health check:
 
