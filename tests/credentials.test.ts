@@ -38,7 +38,7 @@ test("CLI rejects missing/blank Cloudflare credentials before contacting the VM"
         stdout: "pipe", stderr: "pipe",
       });
       const [code, out, err] = await Promise.all([p.exited, new Response(p.stdout).text(), new Response(p.stderr).text()]);
-      expect(code).toBe(1);
+      expect(code).toBe(2);
       expect(out).toBe("");
       expect(err).toContain(`Missing Cloudflare credential: ${missing}`);
       expect(err).toContain("2server/.env");

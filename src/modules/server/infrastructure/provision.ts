@@ -5,6 +5,7 @@ import { dirname,join,resolve } from "node:path";
 import { fileURLToPath } from 'node:url';
 import { run } from "../../../shared/infrastructure/process";
 import { configSchema } from '../../config/application/config';
+import { coded,usageError } from '../../../shared/domain/codes';
 export const provisionOperations = {run};
 type ProvisionOptions = {output?: string; sshUser?: string; prepareInput?: () => Promise<void>};
 export function provisionManifest(provider: string, outputs: Record<string, {value: unknown}>, sshUser?: string) {
@@ -42,8 +43,8 @@ export async function provision(
   options: ProvisionOptions = {},
 ) {
   if (!["gcp", "aws", "gcs-backup"].includes(provider))
-    throw new Error("Terraform target must be gcp, aws or gcs-backup");
-  if (options.sshUser && provider !== 'aws') throw new Error('--ssh-user is only valid for AWS manifest export');
+    throw usageError("Terraform target must be gcp, aws or gcs-backup");
+  if (options.sshUser && provider !== 'aws') throw usageError('--ssh-user is only valid for AWS manifest export');
   const dir = fileURLToPath(new URL(`../../../../terraform/${provider}/`, import.meta.url));
   const identity = createHash("sha256")
     .update(resolve(file))
@@ -59,13 +60,13 @@ export async function provision(
     identity,
   );
   if (options.output) {
-    if (destroy || provider === 'gcs-backup' || !options.output.endsWith('.json')) throw new Error('--output requires a VM target and a .json path');
-    if (provider === 'aws' && !options.sshUser) throw new Error('AWS --output requires --ssh-user matching your AMI');
+    if (destroy || provider === 'gcs-backup' || !options.output.endsWith('.json')) throw usageError('--output requires a VM target and a .json path');
+    if (provider === 'aws' && !options.sshUser) throw usageError('AWS --output requires --ssh-user matching your AMI');
     // Validate user input before creating paid resources.
     provisionManifest(provider, {name:{value:'validation'},ssh:{value:{kind:'gcp',project:'example-project',zone:'us-central1-a',instance:'validation'}},ssh_host:{value:'203.0.113.10'}}, options.sshUser);
-    try { await lstat(options.output); throw new Error('Refusing to overwrite --output; choose a new private manifest path'); }
+    try { await lstat(options.output); throw usageError('Refusing to overwrite --output; choose a new private manifest path'); }
     catch (e: any) { if (e.code !== 'ENOENT') throw e; }
-  } else if (options.sshUser) throw new Error('--ssh-user requires --output');
+  } else if (options.sshUser) throw usageError('--ssh-user requires --output');
   console.log(`Terraform state: ${join(state,'terraform.tfstate')}`);
   await provisionRoot(dir, file, state, apply, destroy, options.prepareInput, async () => {
     if (!options.output) return;
@@ -106,7 +107,7 @@ export async function provisionRoot(
   try {
     await mkdir(lock);
   } catch {
-    throw new Error(`Another Terraform operation holds ${lock}`);
+    throw coded('E_LOCKED', `Another Terraform operation holds ${lock}`, {retryable: true});
   }
   try {
     // Generated inputs share the state's lock with plan/apply, including dry runs.

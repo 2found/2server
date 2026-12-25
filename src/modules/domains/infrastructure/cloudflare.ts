@@ -1,16 +1,20 @@
 import type { Config } from "../../config/application/config";
 import type { Domain } from "../domain/schema";
+import { registerSecrets } from '../../../shared/infrastructure/redact';
+import { coded,exitCodes } from '../../../shared/domain/codes';
+import { CliError } from '../../../shared/domain/errors';
 
 export function requireCloudflareToken(envName: string): string {
   const token = process.env[envName]?.trim();
   if (!token)
-    throw new Error(
+    throw coded('E_MISSING_SECRET',
       `Missing Cloudflare credential: ${envName}. Set ${envName} in 2server/.env (see .env.example), or export it for CI. For VM-owned config use server env --env-file secrets.env --apply with the VM connection; local .env is not a fallback for connected commands. See docs/cloudflare-tokens.md for token setup.`,
     );
+  registerSecrets([token]);
   return token;
 }
 
-export class CloudflareError extends Error {
+export class CloudflareError extends CliError {
   constructor(
     public status: number,
     public codes: number[],
@@ -18,10 +22,12 @@ export class CloudflareError extends Error {
     public permission?: string,
   ) {
     const safeCodes = codes.filter(code => Number.isInteger(code));
-    super(
+    const denied = [401, 403].includes(status);
+    super(denied ? 'E_CLOUDFLARE_AUTH' : 'E_FAILED',
       `Cloudflare ${operation ?? "request"} failed (HTTP ${status}, codes ${safeCodes.join(",")}); ${[401, 403].includes(status)
         ? `check the VM-owned API token (server env), or 2server/.env for legacy local mode, its expiry, ${permission ? `${permission} permission, ` : "permissions, "}and account/zone resource scope. Account permissions must include the target account; zone permissions must include each managed zone. Account-level permissions do not replace zone-level permissions. Token verification alone does not prove these rights. See docs/cloudflare-tokens.md.`
         : "check token permissions and zone plan"}`,
+      {exit: denied ? exitCodes.E_CLOUDFLARE_AUTH : 1},
     );
     this.codes = safeCodes;
   }
@@ -48,7 +54,9 @@ export class Cloudflare {
   constructor(
     private token: string,
     private request: typeof fetch = fetch,
-  ) {}
+  ) {
+    registerSecrets([token]);
+  }
   async call<T>(method: string, path: string, body?: unknown, permissionOverride?: string): Promise<T> {
     // Never include query parameters, credentials or provider response bodies.
     const pathname = path.split("?")[0];
@@ -99,7 +107,7 @@ export class Cloudflare {
       `/zones?name=${encodeURIComponent(name)}&status=active&per_page=50`,
     );
     if (zones.length !== 1 || zones[0].name !== name)
-      throw new Error(`Expected one active Cloudflare zone: ${name}`);
+      throw coded('E_INVALID_FILE', `Expected one active Cloudflare zone: ${name}`);
     return zones[0].id;
   }
   async records(zone: string, host: string) {
@@ -203,13 +211,13 @@ export async function inspectDomains(
         ["A", "AAAA", "CNAME"].includes(r.type),
       );
       if (rows.length > 1 || rows.some((r) => r.type !== "A"))
-        throw new Error(
+        throw coded('E_DNS_NOT_OWNED',
           `${host}: conflicting A/AAAA/CNAME records; reconcile these explicitly first`,
         );
       const existing = rows[0];
       const owner = `2server:${c.name}:${domain.name}`;
       if (existing && existing.comment !== owner && !domain.adoptDns)
-        throw new Error(
+        throw coded('E_DNS_NOT_OWNED',
           `${host}: existing DNS is unowned; set adoptDns after reviewing it`,
         );
       dns.push({
@@ -355,7 +363,7 @@ export async function publishDns(
       if (
         JSON.stringify(now) !== JSON.stringify(d.existing ? [d.existing] : [])
       )
-        throw new Error(`${d.host}: DNS changed since preflight; rerun plan`);
+        throw coded('E_SERVER_CHANGED', `${d.host}: DNS changed since preflight; rerun plan`, {retryable: true});
     });
     for (const d of p.dns) {
       if (d.change)

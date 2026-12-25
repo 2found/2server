@@ -2,13 +2,16 @@ import { portableStatePolicy } from "./state-policy";
 import { z } from 'zod';
 import { CliError } from '../../../shared/domain/errors';
 import { name } from '../../../shared/domain/schema';
-import { lostCause,quote } from '../../../shared/infrastructure/process';
+import { lostCause,quote,CommandError } from '../../../shared/infrastructure/process';
 import { sshSchema } from '../../server/domain/schema';
 import { configSchema,type Config } from '../../config/application/config';
 import { mergeControl } from '../domain/merge';
 import { envSchema,secretKeys } from "../domain/secrets";
 import { controlGuard,controlLockScript,controlMutex,controlRoot,lockOperator } from '../infrastructure/lock';
 import { controlOperations } from "./operations";
+import { registerEnv,registerSecrets } from '../../../shared/infrastructure/redact';
+import { isTransportError } from '../../../shared/infrastructure/causes';
+import { coded,usageError } from '../../../shared/domain/codes';
 // One control record per VM, matching the existing single edge owner contract.
 const id = z.string().uuid();
 const snapshotSchema = z.object({
@@ -73,11 +76,16 @@ export function validateSnapshot(raw: string): Snapshot {
   // write the snapshot back without a newer CLI's settings.
   if (!parsed.success) {
     const fields = newerFields(parsed.error);
-    if (fields) throw new Error(`Invalid server control snapshot: a newer 2server CLI wrote fields this CLI does not know${fields.length ? ` (${fields.slice(0, 5).join(', ')}${fields.length > 5 ? ', …' : ''})` : ''}. Upgrade this CLI to the version that last changed the server (npm install -g @2server/cli@latest); no values logged`);
+    if (fields) throw coded('E_CLI_TOO_OLD', `Invalid server control snapshot: a newer 2server CLI wrote fields this CLI does not know${fields.length ? ` (${fields.slice(0, 5).join(', ')}${fields.length > 5 ? ', …' : ''})` : ''}. Upgrade this CLI to the version that last changed the server (npm install -g @2server/cli@latest); no values logged`);
     throw new Error('Invalid server control snapshot; no values logged');
   }
   try { secretKeys(parsed.data.config); } // Stored secrets may outlive the checkout that references them.
   catch { throw new Error('Invalid server control snapshot; no values logged'); }
+  registerSecrets(Object.values(parsed.data.env));
+  for (const [app, values] of Object.entries(parsed.data.appSecrets ?? {})) {
+    if (parsed.data.config.apps.some(a => a.name === app && a.compose)) registerEnv(values);
+    else registerSecrets(Object.values(values));
+  }
   return parsed.data;
 }
 // The lock is intentionally persistent if the operator dies or SSH is lost.
@@ -95,9 +103,11 @@ const ownerSchema = z.object({operation:ownerText, operator:ownerText, host:owne
 // reservation before failing. Unset or 0 keeps the immediate failure.
 export function lockWaitMs(value = process.env.TWO_SERVER_LOCK_WAIT): number {
   if (value === undefined || value.trim() === '') return 0;
-  if (!/^\d{1,4}$/.test(value.trim()) || Number(value) > 3600) throw new Error('TWO_SERVER_LOCK_WAIT must be whole seconds from 0 to 3600');
+  if (!/^\d{1,4}$/.test(value.trim()) || Number(value) > 3600) throw usageError('TWO_SERVER_LOCK_WAIT must be whole seconds from 0 to 3600');
   return Number(value) * 1000;
 }
+// What the VM answered. A CommandError's message is already redacted.
+export const vmReason = (error: unknown) => error instanceof CommandError ? `\n${error.message}` : '';
 // A caller that kept its token (a resumed move) gets its own reservation back.
 export async function acquire(c: Config, operation: string, resources = ['server'], waitMs = 0, token: string = crypto.randomUUID()) {
   const started = performance.now();
@@ -110,7 +120,8 @@ export async function acquire(c: Config, operation: string, resources = ['server
       if (output.trim() && (!result || result.error !== 'Resource is locked')) throw new Error('Invalid lock response');
     } catch (error) {
       controlOperations.lockEvent({event:'acquire-failed',operation,resources,waitMs:Math.round(performance.now()-started)});
-      throw new Error(`Cannot acquire VM control lock for ${resources.join(', ')}: SSH, ownership or control response failed; run server lock to inspect before retrying`, lostCause(error));
+      if (isTransportError(error)) throw error;
+      throw new Error(`Cannot acquire VM control lock for ${resources.join(', ')}: SSH, ownership or control response failed; run server lock to inspect before retrying${vmReason(error)}`, lostCause(error));
     }
     const elapsed = performance.now()-started;
     if (!result.error) {
@@ -142,7 +153,7 @@ export async function release(c: Config, token: string) {
     await controlOperations.remote(c, controlLockScript(c, 'release', {token}));
   } catch (error) {
     if(held)controlOperations.lockEvent({event:'release-failed',operation:held.operation,resources:held.resources,heldMs:Math.round(performance.now()-held.started)});
-    throw new Error('VM control lock release failed; run server lock to inspect ownership', lostCause(error));
+    throw new Error(`VM control lock release failed; run server lock to inspect ownership${vmReason(error)}`, lostCause(error));
   } finally {
     heldLocks.delete(token);
   }
@@ -167,7 +178,10 @@ for path in [root, root / 'revisions', root / target, root / target / 'snapshot.
         raise RuntimeError('Control state must be root-only')
 print((root / target / 'snapshot.json').read_text())
 PY_PRIVATE_SNAPSHOT`); }
-  catch (error) { throw new Error('Cannot read VM control config; check sudo/SSH, root ownership and permissions, or run server publish once from the original machine', lostCause(error)); }
+  catch (error) {
+    if (isTransportError(error)) throw error;
+    throw new Error(`Cannot read VM control config; check sudo/SSH, root ownership and permissions, or run server publish once from the original machine${vmReason(error)}`, lostCause(error));
+  }
   return validateSnapshot(raw);
 }
 export async function fetchSnapshot(c: Config) {

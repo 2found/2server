@@ -70,7 +70,8 @@ allow the chosen schedule plus expected execution time. The full interval is
 checked at each scheduled backup, not by a second timer; other runs are
 differential. Missing `backup` means no automated backup.
 
-The image builds PostgreSQL 18 Bookworm plus pgBackRest 2.59.2. Backups use one
+The image builds PostgreSQL 18 Bookworm plus pgBackRest 2.59.2, installed from
+the PostgreSQL apt archive, which keeps that exact version. Backups use one
 pgBackRest worker, zstd compression and the database container's resource limits.
 WAL archiving runs continuously; `archive_timeout=300` requests segment switches
 during activity. This is not a five-minute RPO guarantee: archive failures,
@@ -83,9 +84,58 @@ The VM needs metadata credentials and storage access scopes. Repository IAM
 allows list/read/create/overwrite/delete, with new mutation grants scoped to
 that server prefix. External GCS/S3 buckets must supply equivalent permissions;
 old create/read-only `backup_bucket` grants alone are insufficient for pgBackRest.
-S3 requires `backup.region` and an instance role reachable from the container
+AWS S3 requires `backup.region` and an instance role reachable from the container
 (including suitable IMDS hop limit); KMS-encrypted buckets need KMS permissions.
-No operator credentials or static cloud keys are copied to the database.
+For GCS and AWS S3 no operator credentials or static cloud keys are copied to the
+database.
+
+## S3-compatible storage
+
+Both engines can use an S3-compatible service with its own access keys. Create the
+bucket first, then add these fields under `spec.backup` of the App file:
+
+```yaml
+spec:
+  backup:
+    destination: s3://my-backups/prod/postgres
+    endpoint: https://storage.example.com:9000   # https only: host and optional port
+    region: auto                                 # what the service expects
+    uriStyle: path                               # path (default) or host
+    accessKeyEnv: BACKUP_ACCESS_KEY_ID
+    secretKeyEnv: BACKUP_SECRET_ACCESS_KEY
+secrets:
+  BACKUP_ACCESS_KEY_ID: {provider: vm, key: BACKUP_ACCESS_KEY_ID}
+  BACKUP_SECRET_ACCESS_KEY: {provider: vm, key: BACKUP_SECRET_ACCESS_KEY}
+```
+
+Add the two `secrets` lines to the ones the file already has, and store the values
+with `2srv secret set --app postgres --env-file PRIVATE_FILE --apply`. A key is one
+line without spaces.
+
+`endpoint`, `accessKeyEnv` and `secretKeyEnv` go together, need an `s3://`
+destination and a `region`. `uriStyle: host` puts the bucket in the host name. The
+service must present a publicly trusted certificate; there is no option to trust a
+private CA or to skip verification. The key must be able to list, read, write and
+delete under the destination prefix (pgBackRest expires old backups itself).
+
+Before uploading a release, deploy writes, reads back and deletes one object from
+the VM with the new keys. A refused key, a missing bucket or an unreachable
+endpoint stops it with `E_BACKUP`, leaving the running database as it was.
+When `backup`, `restore` or `check-backup` fails, the storage is asked with the
+deployed keys and the same error names the reason; `backups` asks before it
+reads. Only `backup` writes its test object again, the others just list, so a
+restore is never held back by a refused write. A changed or rotated key reaches
+the VM only when the App is deployed again; until then the scheduled backup keeps
+using the old one and, once it is revoked, fails and raises the backup alert.
+
+On the VM the keys live in the release's `storage.env` (root, 0600) and, for
+pgBackRest, in `pgbackrest.conf` (the image's postgres user, 0400). Older release
+directories keep the keys they were deployed with, so revoke a leaked key at the
+service. The container gets no access to the VM metadata service in this mode.
+
+The automated tests run both engines against `versity/versitygw`. No hosted
+provider has been verified yet: run `check-backup` or a logical restore against
+yours before relying on it.
 
 pgBackRest owns physical-backup expiry. Its time-based retention keeps the full
 backup needed to span the recovery window and dependent backups/WAL, so storage

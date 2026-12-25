@@ -138,6 +138,9 @@ export async function unlock(host: Config, token: string): Promise<void> {
   await ops.release(host, token);
 }
 
-export const causeCode = (error: unknown) =>
-  error instanceof CliError ? error.code : connectionLost(error) ? 'E_SSH_UNREACHABLE' : 'E_FAILED';
+// A lost connection that no pattern explained is still a lost connection.
+export const causeCode = (error: unknown) => {
+  const code = error instanceof CliError ? error.code : 'E_FAILED';
+  return code === 'E_FAILED' && connectionLost(error) ? 'E_SSH_UNREACHABLE' : code;
+};
 export const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Operation failed').slice(0, 500);

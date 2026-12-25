@@ -15,11 +15,18 @@ export function addresses(journal: MoveJournal, oldSsh: Ssh): {from: string; to:
   const change = journal.dns?.changes[0];
   return {from: change?.from ?? addressOf({ssh: oldSsh}), to: change?.to ?? addressOf(journal.to)};
 }
+// Records on the old address that no Domain uses: the move leaves them, so say so again.
+export function staleLines(journal: MoveJournal): string[] {
+  const stale = journal.dns?.stale ?? [];
+  return stale.length ? [`Still pointing at the old VM, change them yourself: ${stale.join(', ')}`] : [];
+}
 export const noMove = (command: string): CommandResult => ({command, data: {state: 'none'}, lines: ['No move in progress.']});
 
-export async function doneResult(journal: MoveJournal, oldSsh: Ssh, newSsh: Ssh): Promise<CommandResult> {
-  const {from, to} = addresses(journal, oldSsh);
-  const connect = `2srv connect ${sshFlag(newSsh)}`, finish = `2srv server move finish ${sshFlagHere(oldSsh)} --apply`;
+export async function doneResult(journal: MoveJournal, oldSsh: Ssh, newSsh: Ssh, oldOrigin?: string): Promise<CommandResult> {
+  const {to} = addresses(journal, oldSsh);
+  // Without a DNS change only the old config knows the address the preview showed.
+  const from = journal.dns?.changes[0]?.from ?? oldOrigin ?? addresses(journal, oldSsh).from;
+  const connect = `2srv connect ${sshFlag(newSsh)}`, finish = `2srv server move finish ${sshFlagHere(oldSsh)}`;
   const saved = await savedConnection();
   const updated = saved && sameMachine(saved.ssh, newSsh) ? relative(process.cwd(), saved.file) : undefined;
   const {downtimeSeconds, expectedSeconds} = journal.measured;
@@ -28,7 +35,8 @@ export async function doneResult(journal: MoveJournal, oldSsh: Ssh, newSsh: Ssh)
     dns: journal.dns?.changes.map(c => ({host: c.host, from: c.from, to: c.to})) ?? [], next: [connect, finish],
   }, lines: [
     `Moved ${journal.server} to ${to}.`,
-    ...(downtimeSeconds === undefined ? [] : [`Downtime: ${formatDuration(downtimeSeconds)}${expectedSeconds === undefined ? '' : ` (expected about ${formatDuration(expectedSeconds)})`}.`]),
+    ...(downtimeSeconds === undefined ? [] : [`Downtime: ${formatDuration(downtimeSeconds)}${expectedSeconds === undefined ? '' : ` (expected at most ${formatDuration(expectedSeconds)})`}.`]),
+    ...staleLines(journal),
     updated ? `This connection file was updated: ${updated}. Update CI and other machines:` : 'Update this and other machines:',
     `  ${connect}`,
     `The old VM at ${from} is locked but still holds data and secrets. When you no longer need a way back:`,

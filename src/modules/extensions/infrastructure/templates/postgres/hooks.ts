@@ -1,20 +1,40 @@
+import { progress } from "../../../../../shared/cli/output";
 import { quote,remote } from "../../../../../shared/infrastructure/process";
 import type { Config } from "../../../../config/application/config";
 import { provisionBackupStorage } from "../../../../server/application/backup-storage";
 import { extensionProject,extensionRoot,requiredSecret } from "../../../application/stateful";
 import { instanceName } from '../../../domain/instance';
+import type { ExtensionSpecs } from "../../../domain/specs.generated";
 import type { ExtensionHooks } from "../../../domain/types";
-import { backupFiles,backupInstallScript } from "./backups";
+import { backupDestination,backupFiles,backupInstallScript } from "./backups";
 import { postgresAlertRules,postgresDiagnostics,postgresHealthFiles,postgresHealthInstall } from "./health";
 import { postgresEntrypoint,postgresInit } from "./init";
 import { postgresMove } from "./move";
 import { pgbackrestConfig,postgresDockerfile,postgresImage } from "./pgbackrest";
+import { checkStorage,s3Service } from "./s3";
 import { statementStatsArgs,statementStatsPreflight,statementStatsVerify } from "./statement-stats";
 
 export const postgresHooks = {
   alertRules: postgresAlertRules,
   diagnostics: postgresDiagnostics,
   backupStoragePermissions: c => ({objectAdmin: c.extensions.postgres?.backup?.engine === "pgbackrest"}),
+  // Spec-only rules, so `validate -f` reports them too.
+  refineSpec(value, ctx) {
+    const backup = (value as NonNullable<ExtensionSpecs["postgres"]>).backup;
+    if (!backup) return;
+    const issue = (message: string) => ctx.addIssue({ code: "custom", message });
+    const together = ["endpoint", "accessKeyEnv", "secretKeyEnv"] as const;
+    const given = together.filter(key => backup[key]), missing = together.filter(key => !backup[key]);
+    if (!given.length) {
+      if (backup.uriStyle) issue("spec.backup.uriStyle applies only with spec.backup.endpoint");
+      return;
+    }
+    if (missing.length) return issue(`spec.backup.${given[0]} needs ${missing.join(" and ")}`);
+    if (!backup.destination?.startsWith("s3://")) issue("spec.backup.endpoint needs an s3:// spec.backup.destination");
+    if (!backup.region) issue("spec.backup.endpoint needs spec.backup.region");
+    if (backup.accessKeyEnv === backup.secretKeyEnv) issue("spec.backup.accessKeyEnv and secretKeyEnv must differ");
+    if (!URL.canParse(backup.endpoint!)) issue("spec.backup.endpoint has an invalid port");
+  },
   validate(c, ctx) {
     const postgres = c.extensions.postgres;
     if (!postgres) return;
@@ -47,7 +67,8 @@ export const postgresHooks = {
       files["init.sh"] = postgresInit(c);
       files["entrypoint.sh"] = postgresEntrypoint;
       if (p.backup?.engine === "pgbackrest") {
-        (service.labels as Record<string,string>)['io.2server.cloud-metadata']='allow';
+        // With static keys no VM identity is used, so the metadata service stays closed.
+        if (!s3Service(c)) (service.labels as Record<string,string>)['io.2server.cloud-metadata']='allow';
         files["Dockerfile"] = postgresDockerfile(c);
         files[".dockerignore"] = "**\n!Dockerfile\n";
         files["pgbackrest.conf"] = pgbackrestConfig(c);
@@ -86,13 +107,23 @@ fi
 ${statementStatsPreflight(c)}`;
     },
     prepareHost: postgresDataPreparation,
-    prepareRelease: (c, release) =>
-      c.extensions.postgres?.backup?.engine === "pgbackrest"
-        ? `chmod 644 ${quote(release + "/pgbackrest.conf")}`
-        : "",
+    prepareRelease(c, release) {
+      if (c.extensions.postgres?.backup?.engine !== "pgbackrest") return "";
+      const conf = quote(release + "/pgbackrest.conf");
+      if (!s3Service(c)) return `chmod 644 ${conf}`;
+      // It holds the storage keys: only the image's postgres user may read it.
+      return `owner=$(docker run --rm --network none --entrypoint sh ${quote(c.extensions.postgres.image)} -ec 'echo "$(id -u postgres):$(id -g postgres)"')
+chown "$owner" ${conf}
+chmod 0400 ${conf}`;
+    },
     async beforeUpload(c) {
       if (c.extensions.postgres?.backup && !c.extensions.postgres.backup.destination)
         await provisionBackupStorage(c, true);
+      const s3 = s3Service(c);
+      if (!s3) return;
+      // A wrong key stops the deploy here, before anything on the server changes.
+      await checkStorage(c, "session");
+      progress(`Backup repository ${backupDestination(c)} at ${s3.host}: write and read checked.`);
     },
     verify: (c) =>
       `docker exec ${extensionProject(c, "postgres")} sh -ec 'export PGPASSWORD=$(cat /run/2server/app-password); psql -h 127.0.0.1 -U ${c.extensions.postgres!.username} -d ${c.extensions.postgres!.database} -v ON_ERROR_STOP=1 -Atc "SELECT 1"' >/dev/null

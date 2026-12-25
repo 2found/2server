@@ -10,6 +10,7 @@ import { domainSchema } from "../domain/schema";
 import { requireCloudflareToken } from "../infrastructure/cloudflare";
 import { preflightEdge } from "../infrastructure/edge";
 import { resolveOrigin } from "../infrastructure/origin";
+import { usageError } from '../../../shared/domain/codes';
 export async function domainResource(r: Request, c: Config, state: string, original: string): Promise<void> {
   const { verb, resource, name, options } = r;
   const { inspect, dry, emit, needName, spec } = resourceContext(r, c.name);
@@ -18,28 +19,28 @@ export async function domainResource(r: Request, c: Config, state: string, origi
     if (inspect) {
       const domains = withExtensionDomains(c).domains;
       const found = domains.find((d) => d.name === name);
-      if (name && !found) throw new Error("Domain not found");
+      if (name && !found) throw usageError("Domain not found");
       emit(found ?? domains);
       return;
     }
     needName();
     if (!["create", "update", "delete", "reload"].includes(verb))
-      throw new Error(`Unsupported domain operation: ${verb}`);
+      throw usageError(`Unsupported domain operation: ${verb}`);
     let next = d;
     if (["create", "update"].includes(verb)) {
       if ((verb === "create") === !!d)
-        throw new Error(d ? "Domain exists; use update" : "Domain not found");
+        throw usageError(d ? "Domain exists; use update" : "Domain not found");
       next = domainSchema.parse(await spec());
-      if (next.name !== name) throw new Error("Spec name must match NAME");
+      if (next.name !== name) throw usageError("Spec name must match NAME");
       if (
         d &&
         (d.zone !== next.zone || d.hosts.some((h) => !next!.hosts.includes(h)))
       )
-        throw new Error(
+        throw usageError(
           "Retire old hosts explicitly before changing zone/removing hosts",
         );
     }
-    if (!next) throw new Error("Domain not found");
+    if (!next) throw usageError("Domain not found");
     const updated = configSchema.parse({
       ...c,
       domains:
@@ -71,5 +72,5 @@ export async function domainResource(r: Request, c: Config, state: string, origi
     await saveManifest(r.file, original, updated);
     return;
   }
-  throw new Error(`Unsupported operation: ${verb} ${resource}`);
+  throw usageError(`Unsupported operation: ${verb} ${resource}`);
 }

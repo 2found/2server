@@ -1,4 +1,7 @@
 import type { Request } from "./resource-request";
+import { usageError } from '../../shared/domain/codes';
+import { report,reportDefault } from './output';
+import { readData } from '../infrastructure/serialization';
 export const count = (
   value: string | undefined,
   min: number,
@@ -6,7 +9,7 @@ export const count = (
   flag: string,
 ) => {
   if (!value || !/^\d+$/.test(value) || +value < min || +value > max)
-    throw new Error(`${flag} must be ${min}..${max}`);
+    throw usageError(`${flag} must be ${min}..${max}`);
   return +value;
 };
 
@@ -15,19 +18,21 @@ export function resourceContext(r: Request, serverName: string) {
   const inspect = ["get", "describe"].includes(verb);
   const dry = () => {
     if (r.apply) return false;
+    // A source file's plan has already said what it is about.
+    reportDefault({resource: `${resource}/${name ?? serverName}`, applied: false});
     console.log(
       `${verb} ${resource} ${name ?? serverName}: pass --apply to execute`,
     );
     return true;
   };
-  const emit = (x: unknown) => console.log(JSON.stringify(x, null, 2));
+  const emit = (x: unknown) => { report(x); console.log(JSON.stringify(x, null, 2)); };
   const needName = () => {
-    if (!name) throw new Error(`${verb} ${resource} requires NAME`);
+    if (!name) throw usageError(`${verb} ${resource} requires NAME`);
     return name;
   };
   const spec = async () => {
-    if (!options.spec) throw new Error("--spec <resource.json> is required");
-    return Bun.file(options.spec).json();
+    if (!options.spec) throw usageError("--spec <resource.json> is required");
+    return readData(options.spec, JSON.parse);
   };
   return { inspect, dry, emit, needName, spec };
 }

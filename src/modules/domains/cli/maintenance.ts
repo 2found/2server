@@ -13,6 +13,7 @@ import { withExtensionDomains } from "../../extensions/application/registry";
 import { clearMaintenance, maxPageBytes, readMaintenance, requireDomainNames, setMaintenance } from "../application/maintenance";
 import type { MaintenanceState } from "../domain/switch";
 import { probePublic } from "../infrastructure/verify";
+import { probePath } from '../domain/schema';
 
 export const maintenanceCliOperations = {
   findConnection,
@@ -42,7 +43,8 @@ function parse(args: string[]) {
     const extra = { on: ["--domains", "--retry-after", "--page", "--apply"], off: ["--domains", "--apply"], status: [] };
     return { action, conn: opts, o: options(flags, ["-f", ...extra[action]]) };
   } catch (e) {
-    throw e instanceof CliError ? e : usage(help);
+    // The connection and option readers explain their own grammar; say this command's.
+    throw e instanceof CliError && e.code !== 'E_USAGE' ? e : usage(help);
   }
 }
 
@@ -156,7 +158,7 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
     const warnings: string[] = [];
     const answers = new Map<number, string[]>();
     await Promise.all(withExtensionDomains(c).domains.filter((d) => restored.includes(d.name)).flatMap((d) => d.hosts.map(async (host) => {
-      const url = `https://${host.replace(/^\*\./, "2server-check.")}${d.requireAuth ? "/-/ready" : (d.healthPath ?? "/")}`;
+      const url = `https://${host.replace(/^\*\./, "2server-check.")}${d.requireAuth ? "/-/ready" : probePath(d, c.apps)}`;
       let status = 0;
       for (let attempt = 0; attempt < 3; attempt++) {
         if (attempt) await ops.sleep(2000);

@@ -4,6 +4,7 @@ import { extensionProject,extensionRoot } from "../../../application/stateful";
 import { instanceName } from '../../../domain/instance';
 import type { StatefulMove } from "../../../domain/types";
 import { backupDestination } from "./backup-policy";
+import { s3Service } from "./s3";
 
 // Postgres reaches the new VM as a read-only standby (no write is accepted until
 // the move opens) and is promoted onto a new timeline there, so the old cluster
@@ -50,7 +51,7 @@ chmod 600 "$cluster/standby.signal"`,
     const bundle = `${extensionRoot("postgres", c)}/current`;
     return {code: "backup-repository", subject,
       reason: `the new VM cannot read the backup repository ${destination}`,
-      fix: `Give the new VM's identity access to ${destination}`,
+      fix: s3Service(c) ? `Let the new VM reach ${s3Service(c)!.endpoint}` : `Give the new VM's identity access to ${destination}`,
       ready: `image=$(jq -er --arg service ${quote(extensionProject(c, "postgres"))} '.services[$service].image' ${quote(`${bundle}/compose.json`)})
 docker image inspect "$image"`,
       script: `image=$(jq -er --arg service ${quote(extensionProject(c, "postgres"))} '.services[$service].image' ${quote(`${bundle}/compose.json`)})

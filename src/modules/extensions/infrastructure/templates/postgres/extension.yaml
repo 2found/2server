@@ -40,7 +40,11 @@ schema:
         restoreCheckMaxAgeHours: {default: 192, type: integer, minimum: 1, maximum: 8760}
         destination: {type: string, pattern: '^(?!.*\.\.)(?!.*/$)(gs|s3):\/\/[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\/[a-zA-Z0-9_/-]+$'}
         schedule: {type: string, minLength: 1, maxLength: 128, pattern: '^[a-zA-Z0-9*,:. \/+-]+$'}
-        region: {type: string, pattern: '^[a-z]+-[a-z]+-[0-9]+$'}
+        region: {type: string, pattern: '^[a-z0-9-]{1,32}$'}
+        endpoint: {type: string, maxLength: 255, pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?$'}
+        uriStyle: {type: string, enum: [path, host]}
+        accessKeyEnv: {type: string, pattern: '^[A-Z_][A-Z0-9_]*$'}
+        secretKeyEnv: {type: string, pattern: '^[A-Z_][A-Z0-9_]*$'}
       additionalProperties: false
     statementStats:
       type: object

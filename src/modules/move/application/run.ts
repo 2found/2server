@@ -113,7 +113,7 @@ function copiedResult(m: MoveRun, o: MoveOptions): CommandResult {
     data: {state: 'copied', expectedDowntimeSeconds: estimate?.total ?? null, next: [next]},
     lines: [
       `Copied. Apps on ${addressOf(m.from)} were not touched and keep running.`,
-      ...(estimate ? [`Expected downtime: about ${formatDuration(estimate.total)} (stop ${formatDuration(estimate.stop)} at most, last copy ${formatDuration(estimate.copy)}, start and DNS 60s).`] : []),
+      ...(estimate ? [`Expected downtime: at most ${formatDuration(estimate.total)} (stop ${formatDuration(estimate.stop)} at most, last copy ${formatDuration(estimate.copy)}, start and DNS 60s).`] : []),
       `Next: ${next}`,
     ]};
 }
@@ -152,6 +152,6 @@ export async function moveServer(o: MoveOptions): Promise<CommandResult> {
     m.lease = lease;
     await runSteps(m, o);
     if (o.copyOnly) return copiedResult(m, o);
-    return {...await doneResult(m.journal, at.ssh, o.target.ssh), warnings: m.warnings};
+    return {...await doneResult(m.journal, at.ssh, o.target.ssh, m.from.originIp), warnings: m.warnings};
   } finally { await lease.end().catch(() => {}); }
 }

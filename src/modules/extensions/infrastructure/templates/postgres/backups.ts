@@ -4,9 +4,9 @@ import { extensionProject,extensionRoot } from '../../../application/stateful';
 import { backupRoot,instanceName } from '../../../domain/instance';
 import { backupDestination,backupSchedule } from "./backup-policy";
 import { pgbackrestBackupScript,physicalRestoreScript } from "./pgbackrest";
+import { rcloneImage,s3Remote,s3Service,storageEnvFile } from "./s3";
 export { backupDestination,backupSchedule } from "./backup-policy";
 
-const rcloneImage = "rclone/rclone:1.71.0";
 export function storageRemote(c: Config) {
   const b = c.extensions.postgres?.backup;
   if (!b)
@@ -15,12 +15,15 @@ export function storageRemote(c: Config) {
   if (destination.startsWith("gs://"))
     return `:gcs,env_auth=true,no_check_bucket=true,bucket_policy_only=true:${destination.slice(5)}`;
   if (!b.region) throw new Error("S3 backup requires a region");
+  if (s3Service(c)) return s3Remote(c, destination.slice(5));
   return `:s3,provider=AWS,env_auth=true,no_check_bucket=true,region=${b.region}:${destination.slice(5)}`;
 }
-function transfer() {
+function transfer(c: Config) {
   // Host network is needed for the VM identity endpoint (including EC2 IMDSv2).
-  // Never mount the Docker socket or pass provider credentials.
-  return `storage() { docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --cpus 0.5 -v "$tmp:/work" ${rcloneImage} --config /dev/null --retries 3 --low-level-retries 3 "$@"; }`;
+  // Never mount the Docker socket or pass provider credentials. An S3-compatible
+  // service has no VM identity: its keys come from the release's private file.
+  const keys = s3Service(c) ? ` --env-file ${extensionRoot("postgres",c)}/current/storage.env` : "";
+  return `storage() { docker run --rm --network host --cap-drop ALL --security-opt no-new-privileges:true --memory 256m --cpus 0.5${keys} -v "$tmp:/work" ${rcloneImage} --config /dev/null --retries 3 --low-level-retries 3 "$@"; }`;
 }
 export function backupScript(c: Config) {
   const p = c.extensions.postgres;
@@ -36,7 +39,7 @@ mkdir -p ${backupRoot(c)}
 trap 'printf 1 > ${backupRoot(c)}/postgres-backup-failed' ERR
 tmp=$(mktemp -d ${backupRoot(c)}/.backup.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-${transfer()}
+${transfer(c)}
 id=$(date -u +%Y%m%dT%H%M%SZ)-$(cat /proc/sys/kernel/random/uuid)
 docker exec ${extensionProject(c,"postgres")} pg_dump -U two_admin -d ${p.database} -Fc --no-owner --no-acl > "$tmp/$id.dump"
 test -s "$tmp/$id.dump"
@@ -62,6 +65,8 @@ export function backupFiles(c: Config): Record<string, string> {
       "restore-check.service": `[Unit]\nDescription=2server isolated PostgreSQL restore check\nAfter=docker.service network-online.target\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/bin/bash ${extensionRoot("postgres",c)}/current/restore-check.sh\nTimeoutStartSec=6h\n`,
       "restore-check.timer": `[Unit]\nDescription=2server PostgreSQL restore check schedule\n[Timer]\nOnCalendar=${b.restoreCheckSchedule}\nPersistent=true\nRandomizedDelaySec=300\nUnit=${extensionProject(c,"postgres")}-restore-check.service\n[Install]\nWantedBy=timers.target\n`,
     } : {}),
+    // Also for pgBackRest: the storage check and older logical archives use it.
+    ...(s3Service(c) ? { "storage.env": storageEnvFile(c) } : {}),
     "backup.sh": backupScript(c),
     "backup.service": `[Unit]\nDescription=2server PostgreSQL backup (${c.name})\nAfter=docker.service network-online.target\n[Service]\nType=oneshot\nUMask=0077\nExecStart=/bin/bash ${extensionRoot("postgres",c)}/current/backup.sh\nTimeoutStartSec=6h\n`,
     "backup.timer": `[Unit]\nDescription=2server PostgreSQL backup schedule\n[Timer]\nOnCalendar=${backupSchedule(c)}\nPersistent=true\nRandomizedDelaySec=300\nUnit=${unit}.service\n[Install]\nWantedBy=timers.target\n`,
@@ -113,7 +118,7 @@ test "$(docker inspect -f '{{index .Config.Labels "io.2server.owner"}}' ${extens
 mkdir -p ${backupRoot(c)}
 tmp=$(mktemp -d ${backupRoot(c)}/.restore.XXXXXX)
 trap 'rm -rf "$tmp"' EXIT
-${transfer()}
+${transfer(c)}
 storage copyto ${quote(dest + "/" + id + ".dump")} /work/backup.dump >/dev/null
 storage copyto ${quote(dest + "/" + id + ".sha256")} /work/checksum >/dev/null
 # Do not trust paths embedded in the checksum object.

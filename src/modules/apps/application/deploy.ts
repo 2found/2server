@@ -35,6 +35,10 @@ export async function deployApp(c: Config, a: App) {
   );
   await remote(c, deployScript(c, a, release));
 }
+// The colour serving now, which a `--json` deploy reports as `generation`.
+export async function currentGeneration(c: Config, name: string): Promise<string | null> {
+  return (await remote(c, `cat /opt/2server/apps/${name}/current 2>/dev/null || true`)).trim() || null;
+}
 export async function rollbackApp(c: Config, a: App) {
   if (a.compose) return rollbackCompose(c,a);
   if (await usesNodes(c, a)) return rollbackPlaced(c, a);

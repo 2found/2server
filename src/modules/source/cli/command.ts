@@ -5,10 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname,join,resolve } from 'node:path';
 import { resourceCommand } from '../../../cli/resources';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
-import { parseData } from '../../../shared/infrastructure/serialization';
+import { readData } from '../../../shared/infrastructure/serialization';
 import { vmSecret } from '../../../shared/infrastructure/vm-secrets';
 import { bindWorkload } from '../../apps/application/bind-workload';
-import { deployApp } from '../../apps/application/deploy';
+import { currentGeneration,deployApp } from '../../apps/application/deploy';
 import { resolveEnv } from '../../apps/application/environment';
 import { imageReference } from '../../apps/domain/image';
 import { appSchema } from '../../apps/domain/schema';
@@ -33,7 +33,13 @@ import type { Document } from '../domain/document';
 import type { PlanDecision } from '../../extensions/domain/types';
 import { appTemplate,extensionTemplate,serverTemplate,serviceTemplate,templateApp } from '../application/templates';
 import { assertBindings,authoritativeApp } from "../domain/app";
+import { changes,domainActions } from '../domain/changes';
+import { serviceSchema } from '../../extensions/domain/service';
 import { reconcileZone } from '../../zones/application/reconcile';
+import { isJson,report,sessionRevision } from '../../../shared/cli/output';
+import { coded,usageError } from '../../../shared/domain/codes';
+import { redact } from '../../../shared/infrastructure/redact';
+import { invalidFile } from '../../../shared/infrastructure/operator-file';
 
 export const fileHelp=`Source configuration (YAML or JSON):
   2srv init server NAME -o server.local.json  # empty bootstrap manifest; edit SSH
@@ -54,29 +60,29 @@ export const fileHelp=`Source configuration (YAML or JSON):
   2srv secret delete [--app NAME] --key KEY [--apply]
   Connection discovery: nearest .2server/connection.yaml (legacy .json supported).
   Tags are resolved from the registry on every plan/apply; no cached-tag fallback.`;
-export const fileOperations={connectedCommand,deployApp,resolveEnv,preflightEdge,resourceCommand,resolveImage,planSourceDomains,deployExtension,reconcileZone,domainChanges,verifyUnchanged};
+export const fileOperations={connectedCommand,currentGeneration,deployApp,resolveEnv,preflightEdge,resourceCommand,resolveImage,planSourceDomains,deployExtension,reconcileZone,domainChanges,verifyUnchanged};
 function parseArgs(args:string[]) {
  const result:Record<string,string>={};
  for(let i=1;i<args.length;i++) {
   const flag=args[i]==='--file'?'-f':args[i];
-  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits'].includes(flag)||flag in result) throw new Error('Unknown or duplicate file command option');
+  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits'].includes(flag)||flag in result) throw usageError('Unknown or duplicate file command option');
   if(['--apply','--migrations-applied','--purge','--replace-edits'].includes(flag)) result[flag]='true';
-  else { const value=args[++i]; if(!value||value.startsWith('-')) throw new Error(`Missing ${flag}`);result[flag]=value; }
+  else { const value=args[++i]; if(!value||value.startsWith('-')) throw usageError(`Missing ${flag}`);result[flag]=value; }
  }
- if(!result['-f']) throw new Error('Specify a source config with -f FILE');
+ if(!result['-f']) throw usageError('Specify a source config with -f FILE');
  return result;
 }
 // configFiles name files beside the App file; their text (never a secret
 // value) becomes part of the App's desired state, so the VM holds what ran.
 async function loadConfigFiles(path:string,doc:Document):Promise<ConfigFile[]|undefined> {
  if(doc.kind!=='Extension'||!doc.configFiles?.length)return undefined;
- if(!doc.template||!extensionForCliName(doc.template)?.stateful)throw new Error('configFiles require a named App whose template runs a container');
+ if(!doc.template||!extensionForCliName(doc.template)?.stateful)throw coded('E_INVALID_FILE','configFiles require a named App whose template runs a container');
  return Promise.all(doc.configFiles.map(async f=>{
   const file=Bun.file(resolve(dirname(path),f.source));
-  if(!await file.exists())throw new Error(`Config file not found: ${f.source}`);
-  if(file.size>MAX_CONFIG_FILE_BYTES)throw new Error(`Config file ${f.source} exceeds 256 KiB`);
+  if(!await file.exists())throw coded('E_INVALID_FILE',`Config file not found: ${f.source}`);
+  if(file.size>MAX_CONFIG_FILE_BYTES)throw coded('E_INVALID_FILE',`Config file ${f.source} exceeds 256 KiB`);
   const content=await file.text();
-  for(const key of configFileRefs(content))if(!doc.secrets[key])throw new Error(`Declare secrets.${key}; ${f.source} references it`);
+  for(const key of configFileRefs(content))if(!doc.secrets[key])throw coded('E_INVALID_FILE',`Declare secrets.${key}; ${f.source} references it`);
   return configFileSchema.parse({mountPath:f.mountPath,content});
  }));
 }
@@ -91,23 +97,23 @@ function redacted(value:unknown):unknown {
 // edits made on the instance needs --replace-edits or the operator typing the
 // name at an interactive terminal. Plan files remain the offline review path.
 export async function decidePlan(planned:{artifact:unknown;decision?:PlanDecision},label:string,o:Record<string,string>,
-  ask:(question:string)=>string|null=question=>process.stdin.isTTY&&process.stdout.isTTY?prompt(question):null):Promise<unknown> {
+  ask:(question:string)=>string|null=question=>!isJson()&&process.stdin.isTTY&&process.stdout.isTTY?prompt(question):null):Promise<unknown> {
  const d=planned.decision;
- if(!d)throw new Error('This deployment needs a reviewed plan: plan --plan-output PRIVATE_FILE, review it, then deploy --plan-file PRIVATE_FILE --apply');
+ if(!d)throw coded('E_CONFIRM','This deployment needs a reviewed plan: plan --plan-output PRIVATE_FILE, review it, then deploy --plan-file PRIVATE_FILE --apply');
  console.log(`${d.kind==='replace'?'Review':'Plan'}: ${d.message}.`);
  if(d.kind==='replace'&&!o['--replace-edits']) {
   const answer=ask(`Type ${label} to replace them (anything else cancels):`);
-  if(answer===null)throw new Error(`${d.message}. Re-run with --replace-edits to replace them, or review a plan file (plan --plan-output)`);
-  if(answer.trim()!==label)throw new Error('Not confirmed; nothing was changed');
+  if(answer===null)throw coded('E_CONFIRM',`${d.message}. Re-run with --replace-edits to replace them, or review a plan file (plan --plan-output)`);
+  if(answer.trim()!==label)throw coded('E_CONFIRM','Not confirmed; nothing was changed');
  }
  return d.approve(planned.artifact);
 }
 async function readPlanFile(file:string):Promise<string> {
  // Reject links, loose permissions and oversized private review artifacts.
  const target=resolve(file),st=await lstat(target);
- if(!st.isFile()||st.nlink!==1||(st.mode&0o077)||st.size>1024*1024)throw new Error('Plan artifact must be a private regular file below 1 MiB');
+ if(!st.isFile()||st.nlink!==1||(st.mode&0o077)||st.size>1024*1024)throw coded('E_INVALID_FILE','Plan artifact must be a private regular file below 1 MiB');
  const opened=await open(target,constants.O_RDONLY|constants.O_NOFOLLOW);
- try {const now=await opened.stat();if(now.ino!==st.ino||now.dev!==st.dev)throw new Error('Plan artifact changed');return await opened.readFile('utf8');}
+ try {const now=await opened.stat();if(now.ino!==st.ino||now.dev!==st.dev)throw coded('E_SERVER_CHANGED','Plan artifact changed');return await opened.readFile('utf8');}
  finally{await opened.close();}
 }
 // A SootSource slice never changes VM control state: plan reads the runtime,
@@ -116,19 +122,19 @@ async function sootSourceCommand(command:string,o:Record<string,string>,path:str
  // Dispatch by capability: only the Soot template deploys source slices.
  const slice=extensionRegistry.find(e=>e.sourceSlice)?.sourceSlice;
  if(!slice)throw new Error('This build has no Soot source deployment');
- if(!['validate','plan','apply','deploy'].includes(command))throw new Error('SootSource supports validate, plan and apply/deploy; remove a source by deploying it with fewer Soots');
- if(o['--image']||o['--migrations-applied']||o['--purge'])throw new Error('SootSource inputs are declared in the document');
+ if(!['validate','plan','apply','deploy'].includes(command))throw usageError('SootSource supports validate, plan and apply/deploy; remove a source by deploying it with fewer Soots');
+ if(o['--image']||o['--migrations-applied']||o['--purge'])throw usageError('SootSource inputs are declared in the document');
  const input={path,document:doc};
  await slice.validate(input);
- if(command==='validate'){console.log(`Valid SootSource: ${doc.spec.source??doc.metadata.name} for App/${doc.spec.runtime}; config=${path}`);return true;}
- if(o['--apply']&&command==='plan')throw new Error('--apply is only valid for mutating commands');
- if(o['--plan-output']&&(o['--apply']||o['--plan-file']))throw new Error('--plan-output requires a read-only source plan');
- if(o['--plan-file']&&!o['--apply'])throw new Error('--plan-file requires deploy --apply');
- if(o['--replace-edits']&&(!o['--apply']||o['--plan-file']))throw new Error('--replace-edits applies to a one-step deploy --apply without a plan file');
+ if(command==='validate'){report({valid:true,kind:'SootSource',name:doc.metadata.name,config:path});console.log(`Valid SootSource: ${doc.spec.source??doc.metadata.name} for App/${doc.spec.runtime}; config=${path}`);return true;}
+ if(o['--apply']&&command==='plan')throw usageError('--apply is only valid for mutating commands');
+ if(o['--plan-output']&&(o['--apply']||o['--plan-file']))throw usageError('--plan-output requires a read-only source plan');
+ if(o['--plan-file']&&!o['--apply'])throw usageError('--plan-file requires deploy --apply');
+ if(o['--replace-edits']&&(!o['--apply']||o['--plan-file']))throw usageError('--replace-edits applies to a one-step deploy --apply without a plan file');
  const conn:string[]=[];
  for(const flag of ['--connection','--ssh','--port','--identity'])if(o[flag])conn.push(flag,o[flag]);
  const connection=o['--connection']?resolve(o['--connection']):o['--ssh']??await findConnection();
- if(!connection)throw new Error('No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
+ if(!connection)throw coded('E_NOT_CONNECTED','No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
  if(!conn.length)conn.push('--connection',connection);
  const dir=await mkdtemp(join(tmpdir(),'2server-document-'));
  try {
@@ -138,7 +144,7 @@ async function sootSourceCommand(command:string,o:Record<string,string>,path:str
    const c=await readConfig(internal.at(-1)!);
    console.log(`Config: ${path}\nConnection: ${connection}\nServer: ${c.name}\nResource: SootSource/${doc.spec.source??doc.metadata.name} -> App/${doc.spec.runtime}`);
    const bound=c.extensionApps[doc.spec.runtime]?extensionFor(c,doc.spec.runtime)?.sourceSlice:undefined;
-   if(!bound)throw new Error(`App/${doc.spec.runtime} is not an installed Soot runtime; apply its App file first`);
+   if(!bound)throw usageError(`App/${doc.spec.runtime} is not an installed Soot runtime; apply its App file first`);
    const id=doc.spec.source??doc.metadata.name;
    if(!mutate) {
     const result=await bound.plan({...input,config:c});
@@ -160,10 +166,10 @@ async function sootSourceCommand(command:string,o:Record<string,string>,path:str
 }
 export async function fileCommand(args:string[]):Promise<boolean> {
  if(args[0]==='init'&&args[1]==='soot-source') {
-  if(args.length!==7||args[3]!=='--runtime'||args[5]!=='-o')throw new Error('Use init soot-source ID --runtime APP -o FILE');
+  if(args.length!==7||args[3]!=='--runtime'||args[5]!=='-o')throw usageError('Use init soot-source ID --runtime APP -o FILE');
   const [id,runtime,file]=[args[2],args[4],resolve(args[6])];
-  if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))throw new Error(`Source id ${JSON.stringify(id)} must be lower-case letters, digits, - or _ (it names sources.d/<id>)`);
-  if(!/^[a-z][a-z0-9-]{0,47}$/.test(runtime))throw new Error(`--runtime ${JSON.stringify(runtime)} must name the installed Soot App`);
+  if(!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(id))throw usageError(`Source id ${JSON.stringify(id)} must be lower-case letters, digits, - or _ (it names sources.d/<id>)`);
+  if(!/^[a-z][a-z0-9-]{0,47}$/.test(runtime))throw usageError(`--runtime ${JSON.stringify(runtime)} must name the installed Soot App`);
   // Source ids may start with a digit (2found); 2server names may not.
   const name=/^[a-z][a-z0-9-]{0,47}$/.test(id)?id:('source-'+id.replaceAll('_','-')).slice(0,48);
   const doc={apiVersion:'2server.app/v1',kind:'SootSource',metadata:{name},spec:{runtime,bundle:'.',...(name===id?{}:{source:id})}};parseDocument(doc);
@@ -172,49 +178,52 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   console.log(`Created SootSource/${id} -> App/${runtime}; its bundle is ${dirname(file)}.\nDeploy: 2srv deploy -f ${args[6]} --apply`);return true;
  }
  if(args[0]==='init'&&args[1]==='app'&&args.includes('--template')) {
-  if(args.length!==7||args[3]!=='--template'||args[5]!=='-o')throw new Error('Use init app NAME --template TEMPLATE -o FILE');
+  if(args.length!==7||args[3]!=='--template'||args[5]!=='-o')throw usageError('Use init app NAME --template TEMPLATE -o FILE');
   const file=resolve(args[6]),d=templateApp(args[2],args[4]);
   await mkdir(dirname(file),{recursive:true});await writeFile(file,Bun.YAML.stringify(d,null,2)+'\n',{flag:'wx',mode:0o644});
   const source=extensionForCliName(args[4])?.source;
   console.log(`Created App/${args[2]} from ${args[4]}; ${source?.initHint??`set secrets with secret set --app ${args[2]} --env-file FILE --apply`}`);return true;
  }
  if(args[0]==='init') {
-  if(args.length!==5||!['server','app','extension','service'].includes(args[1])||args[3]!=='-o')throw new Error('Use init server|app|extension|service NAME -o FILE');
+  if(args.length!==5||!['server','app','extension','service'].includes(args[1])||args[3]!=='-o')throw usageError('Use init server|app|extension|service NAME -o FILE');
   const templates={server:serverTemplate,app:appTemplate,service:serviceTemplate,extension:extensionTemplate};
   const d=templates[args[1] as keyof typeof templates](args[2]);const file=resolve(args[4]);
-  if(args[1]==='server'&&!file.endsWith('.json'))throw new Error('Bootstrap server manifests use .json; source App/Extension files also support YAML');
+  if(args[1]==='server'&&!file.endsWith('.json'))throw usageError('Bootstrap server manifests use .json; source App/Extension files also support YAML');
   await mkdir(dirname(file),{recursive:true});await writeFile(file,file.endsWith('.json')?JSON.stringify(d,null,2)+'\n':Bun.YAML.stringify(d,null,2)+'\n',{flag:'wx',mode:args[1]==='server'?0o600:0o644});
   console.log(`Created ${file}; edit config and set its declared secrets before apply.`);return true;
  }
  if(!args.includes('-f')&&!args.includes('--file')&&args[0]!=='apply')return false;
  if(!['validate','plan','apply','deploy','delete','get','rollback'].includes(args[0]) || (args[1]&&!args[1].startsWith('-')))return false;
- const o=parseArgs(args),path=resolve(o['-f']);const doc=parseDocument(parseData(await Bun.file(path).text()));
+ const o=parseArgs(args),path=resolve(o['-f']);
+ // A document that does not fit the server it describes is the operator's file.
+ const composed=<T>(parse:()=>T):T=>{try{return parse();}catch(e){throw invalidFile(o['-f'],e);}};
+ const doc=parseDocument(await readData(path));
  const configFiles=await loadConfigFiles(path,doc);
  const native=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name)?.sourceDeployment:undefined;
  if(doc.kind==='SootSource')return sootSourceCommand(args[0],o,path,doc);
- if((o['--plan-output']||o['--plan-file'])&&!native)throw new Error('Reviewed plan files require a native source-deployment capability');
- if(o['--plan-output']&&(!['plan','apply','deploy'].includes(args[0])||o['--apply']||o['--plan-file']))throw new Error('--plan-output requires a read-only source plan');
- if(o['--plan-file']&&(!['apply','deploy'].includes(args[0])||!o['--apply']))throw new Error('--plan-file requires apply/deploy --apply');
- if(o['--replace-edits']&&(!native||!['apply','deploy'].includes(args[0])||!o['--apply']||o['--plan-file']))throw new Error('--replace-edits applies to a one-step native deploy --apply without a plan file');
- if(native&&(o['--image']||o['--migrations-applied']))throw new Error('Native reviewed source inputs must be declared in the document');
+ if((o['--plan-output']||o['--plan-file'])&&!native)throw usageError('Reviewed plan files require a native source-deployment capability');
+ if(o['--plan-output']&&(!['plan','apply','deploy'].includes(args[0])||o['--apply']||o['--plan-file']))throw usageError('--plan-output requires a read-only source plan');
+ if(o['--plan-file']&&(!['apply','deploy'].includes(args[0])||!o['--apply']))throw usageError('--plan-file requires apply/deploy --apply');
+ if(o['--replace-edits']&&(!native||!['apply','deploy'].includes(args[0])||!o['--apply']||o['--plan-file']))throw usageError('--replace-edits applies to a one-step native deploy --apply without a plan file');
+ if(native&&(o['--image']||o['--migrations-applied']))throw usageError('Native reviewed source inputs must be declared in the document');
  if(native&&doc.kind==='Extension'&&['validate','plan','apply','deploy'].includes(args[0]))await native.validate({path,document:doc});
- if(o['--apply']&&['validate','plan','get'].includes(args[0]))throw new Error('--apply is only valid for mutating commands');
- if(o['--purge']&&(args[0]!=='delete'||!(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template))))throw new Error('--purge applies to delete of a template App or Service file');
- if(o['--image']&&doc.kind!=='App')throw new Error('--image is only valid for App files');
- if(o['--migrations-applied']&&doc.kind!=='App')throw new Error('--migrations-applied is only valid for App files');
- if(!['apply','deploy','plan'].includes(args[0])&&(o['--image']||o['--migrations-applied']))throw new Error('Image/migration overrides require plan/apply/deploy');
+ if(o['--apply']&&['validate','plan','get'].includes(args[0]))throw usageError('--apply is only valid for mutating commands');
+ if(o['--purge']&&(args[0]!=='delete'||!(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template))))throw usageError('--purge applies to delete of a template App or Service file');
+ if(o['--image']&&doc.kind!=='App')throw usageError('--image is only valid for App files');
+ if(o['--migrations-applied']&&doc.kind!=='App')throw usageError('--migrations-applied is only valid for App files');
+ if(!['apply','deploy','plan'].includes(args[0])&&(o['--image']||o['--migrations-applied']))throw usageError('Image/migration overrides require plan/apply/deploy');
  let runtime:Record<string,unknown>|undefined;
  if(doc.kind==='App'&&doc.runtimeFile) {
-  runtime=parseData(await Bun.file(resolve(dirname(path),doc.runtimeFile)).text()) as Record<string,unknown>;
-  if(!runtime||typeof runtime!=='object'||Array.isArray(runtime)||'x-2server' in runtime)throw new Error('runtimeFile must be a public Compose object without control metadata');
+  runtime=await readData(resolve(dirname(path),doc.runtimeFile)) as Record<string,unknown>;
+  if(!runtime||typeof runtime!=='object'||Array.isArray(runtime)||'x-2server' in runtime)throw coded('E_INVALID_FILE','runtimeFile must be a public Compose object without control metadata');
   const a=authoritativeApp(doc,'example/app@sha256:'+'a'.repeat(64),runtime);
   validateTemplate({...runtime,'x-2server':{}} as any,a);
  }
  if(['validate','plan','apply','deploy'].includes(args[0])&&(doc.kind==='App'||doc.kind==='Service'))for(const note of probeAdvisories(doc.kind==='App'?doc.spec:{kind:'worker',healthCheck:doc.spec.healthCheck}))console.warn(`Advisory: ${note}`);
- if(args[0]==='validate') {console.log(`Valid ${doc.kind==='Extension'&&doc.template?'App':doc.kind}: ${doc.metadata.name}; config=${path}`);return true;}
+ if(args[0]==='validate') {report({valid:true,kind:doc.kind==='Extension'&&doc.template?'App':doc.kind,name:doc.metadata.name,config:path});console.log(`Valid ${doc.kind==='Extension'&&doc.template?'App':doc.kind}: ${doc.metadata.name}; config=${path}`);return true;}
  const source=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name)?.source:undefined;
  if(source&&doc.kind==='Extension') {
-  if(!source.operations.includes(args[0]))throw new Error(`This template supports ${source.operations.join('/')} from its source file; retirement requires its provider workflow`);
+  if(!source.operations.includes(args[0]))throw usageError(`This template supports ${source.operations.join('/')} from its source file; retirement requires its provider workflow`);
   const mutate=['apply','deploy'].includes(args[0])&&!!o['--apply'];
   const run=async(config?:Config)=>{
     const result=await source.run({operation:args[0],spec:doc.spec,instance:doc.metadata.name,template:doc.template??doc.metadata.name,apply:mutate,config});
@@ -222,7 +231,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     if(!mutate&&args[0]!=='get')console.log(source.planMessage);
   };
   if(o['--connection']||o['--ssh']) {
-    if(source.connection==='none')throw new Error('This template does not use a VM connection');
+    if(source.connection==='none')throw usageError('This template does not use a VM connection');
     const conn=['--connection','--ssh','--port','--identity'].filter(flag=>o[flag]).flatMap(flag=>[flag,o[flag]]);
     // Credentials only: never publish external workload state or acquire a VM
     // mutation lock, even when the provider operation itself uses --apply.
@@ -230,7 +239,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
       await run(await readConfig(internal.at(-1)!));
     });
   } else {
-    if(o['--port']||o['--identity'])throw new Error('SSH options require --ssh or --connection');
+    if(o['--port']||o['--identity'])throw usageError('SSH options require --ssh or --connection');
     await run();
   }
   return true;
@@ -238,7 +247,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
  const conn:string[]=[];
  for(const flag of ['--connection','--ssh','--port','--identity'])if(o[flag])conn.push(flag,o[flag]);
  const connection=o['--connection']?resolve(o['--connection']):o['--ssh']??await findConnection();
- if(!connection)throw new Error('No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
+ if(!connection)throw coded('E_NOT_CONNECTED','No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
  if(!conn.length)conn.push('--connection',connection);
  const dir=await mkdtemp(join(tmpdir(),'2server-document-'));
  try {
@@ -253,13 +262,13 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   const checkDependencies = (c:Config) => {
    for(const r of doc.requires) {
     const key=extensionByName(r.name)?.name??extensionForCliName(r.name)?.name??r.name;
-    if(r.kind==='App'?!c.apps.some(a=>a.name===r.name)&&!c.extensionApps[r.name]&&!c.extensions.services[r.name]:!(c.extensions as Record<string,unknown>)[key]&&!c.extensions.services[key])throw new Error(`Missing dependency ${r.kind}/${r.name}; apply its file first`);
+    if(r.kind==='App'?!c.apps.some(a=>a.name===r.name)&&!c.extensionApps[r.name]&&!c.extensions.services[r.name]:!(c.extensions as Record<string,unknown>)[key]&&!c.extensions.services[key])throw coded('E_INVALID_FILE',`Missing dependency ${r.kind}/${r.name}; apply its file first`);
    }
   };
   const prepareApp = async (c:Config) => {
-   if(doc.kind!=='App')throw new Error('Expected an image App');
+   if(doc.kind!=='App')throw usageError('Expected an image App');
    const name=doc.metadata.name;
-   if(c.extensionApps[name] || c.extensions.services[name])throw new Error('Installed app uses a template or service, not an image App');
+   if(c.extensionApps[name] || c.extensions.services[name])throw usageError('Installed app uses a template or service, not an image App');
    checkDependencies(c);
    const old=c.apps.find(a=>a.name===name);
    const provisional=await bindWorkload(c,authoritativeApp(doc,'example/app@sha256:'+'a'.repeat(64),runtime),old);
@@ -285,9 +294,14 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    console.log(`Config: ${path}\nConnection: ${connection}\nServer: ${c.name}\nResource: ${doc.kind==='Extension'&&doc.template?'App':doc.kind}/${doc.metadata.name}`);
    const named=doc.kind==='Extension'&&!!doc.template;
    const resource=named?'app':doc.kind==='Service'?'extension':doc.kind.toLowerCase();const extDoc=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name):undefined;const name=named?doc.metadata.name:extDoc?.name??doc.metadata.name;
+   // The `--json` answer: what would change, and after a deploy what did.
+   const label=`${named?'App':doc.kind}/${doc.metadata.name}`;
+   if(['plan','apply','deploy'].includes(args[0]))report({revision:sessionRevision(),resource:label,changes:[],domains:[],restarts:[]});
+   else if(args[0]!=='get')report({resource:label,applied:mutate});
    if(doc.kind==='Zone'){
-    if(['delete','rollback'].includes(args[0]))throw new Error('Zone policies are retained; disable owned rules in the Zone file and apply. Explicit retirement stays in Cloudflare.');
-    if(args[0]==='get'){console.log(JSON.stringify({zone:doc.spec.zone,configured:c.cloudflare.zones?.[doc.spec.zone]??null},null,2));return;}
+    if(['delete','rollback'].includes(args[0]))throw usageError('Zone policies are retained; disable owned rules in the Zone file and apply. Explicit retirement stays in Cloudflare.');
+    if(args[0]==='get'){const found={zone:doc.spec.zone,configured:c.cloudflare.zones?.[doc.spec.zone]??null};report(found);console.log(JSON.stringify(found,null,2));return;}
+    {const {zone,...wanted}=doc.spec;report({changes:changes(c.cloudflare.zones?.[zone],wanted,'spec')});}
     await fileOperations.reconcileZone(c,doc.spec,mutate);
     if(mutate){
      const {zone,...policy}=doc.spec;
@@ -297,11 +311,11 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     return;
    }
    if(doc.kind==='Extension'&&doc.template) {
-    if(c.apps.some(a=>a.name===name))throw new Error('Installed app uses an image, not this template');
-    if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw new Error('Cannot change an installed app template');
+    if(c.apps.some(a=>a.name===name))throw usageError('Installed app uses an image, not this template');
+    if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw usageError('Cannot change an installed app template');
    }
    if(['get','delete','rollback'].includes(args[0])) {
-    if(args[0]==='rollback'&&doc.kind!=='App')throw new Error('Stateful extensions require their restore/update workflow');
+    if(args[0]==='rollback'&&doc.kind!=='App')throw usageError('Stateful extensions require their restore/update workflow');
     const before=await Bun.file(manifest).text();
     if(o['--purge']&&!(named?c.extensionApps[name]:c.extensions.services[name])) {
      // A plain delete stops the workload and drops its manifest entry but keeps
@@ -320,17 +334,20 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    if(doc.kind==='App') {
     const requested=o['--image']??doc.spec.image;imageReference.parse(requested);
     const old=c.apps.find(a=>a.name===name);
-    if(prepared && prepared.server!==c.name)throw new Error('Server identity changed during image preparation; reconnect explicitly');
+    if(prepared && prepared.server!==c.name)throw coded('E_SERVER_CHANGED','Server identity changed during image preparation; reconnect explicitly');
     const provisional=await prepareApp(c);
     const image=prepared?.image??await fileOperations.resolveImage(c,requested);
-    const next=appSchema.parse({...provisional,image});
-    const updated=configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),next]});
+    const next=composed(()=>appSchema.parse({...provisional,image}));
+    const updated=composed(()=>configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),next]}));
+    report({changes:changes(old,next,'spec'),domains:domainActions(c.domains,doc.domains),image,previous:old?.image??null});
     console.log(JSON.stringify({requestedImage:requested,resolvedImage:image,before:redacted(old??null),after:redacted(next),domains:doc.domains},null,2));
     if(!mutate){console.log('Plan only; pass --apply to deploy. Registry image layers may have been pulled.');return;}
     confirmComposeMigrations(!!o['--migrations-applied']);
     try {await fileOperations.preflightEdge(withExtensionDomains(updated),false);await fileOperations.deployApp(updated,next);}
     finally {confirmComposeMigrations(false);}
     await Bun.write(manifest,JSON.stringify(updated)); c=updated;
+    // Only for the answer: the rollout succeeded, so a failed read must not fail it.
+    if(isJson())report({generation:await fileOperations.currentGeneration(c,name).catch(()=>null)});
     // Unchanged domains are only verified: no `domains` reservation, so another
     // app's deploy never waits behind this one's routine re-apply.
     const unchanged=doc.domains.length?await fileOperations.domainChanges(c,doc.domains,operatorState(c.name)):undefined;
@@ -355,11 +372,11 @@ export async function fileCommand(args:string[]):Promise<boolean> {
       // Named apps resolve their own VM namespace; legacy inputs retain global scope.
       const refs=doc.secrets;
       const required=new Set([...secretKeys([spec,doc.webhooks]),...(configFiles??[]).flatMap(f=>configFileRefs(f.content))]);
-      for(const key of required)if(!refs[key])throw new Error(`Declare secrets.${key} in the extension file`);
+      for(const key of required)if(!refs[key])throw coded('E_INVALID_FILE',`Declare secrets.${key} in the extension file`);
       for(const [key,ref] of Object.entries(refs)) {
-        if(!required.has(key))throw new Error(`Unused extension secret declaration ${key}`);
-        if(!named&&key!==ref.key)throw new Error('Extension secret reference key must match its Env field');
-        if(!(named?vmSecret(name,ref.key):process.env[ref.key]))throw new Error(`Missing VM secret ${ref.key}; use 2srv secret set ${named?`--app ${name} `:''}--env-file FILE --apply`);
+        if(!required.has(key))throw coded('E_INVALID_FILE',`Unused extension secret declaration ${key}`);
+        if(!named&&key!==ref.key)throw coded('E_INVALID_FILE','Extension secret reference key must match its Env field');
+        if(!(named?vmSecret(name,ref.key):process.env[ref.key]))throw coded('E_MISSING_SECRET',`Missing VM secret ${ref.key}; use 2srv secret set ${named?`--app ${name} `:''}--env-file FILE --apply`);
       }
     }
     if(doc.kind==='Extension'&&doc.template) {
@@ -385,16 +402,29 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     const existing=doc.kind==='Extension'?(named?c.extensionApps[name]?.spec:(c.extensions as Record<string,unknown>)[name]):doc.kind==='Service'?c.extensions.services[name]:c.domains.find(d=>d.name===name);
     if((doc.kind==='Extension'||doc.kind==='Service')&&existing) {
       const locked=doc.kind==='Service'?['dataPath']:(extDoc?.immutable??[]);
-      for(const field of locked)if((existing as Record<string,unknown>)[field]!==(spec as Record<string,unknown>)[field])throw new Error(`Changing ${field} requires explicit stateful data migration; refusing implicit replacement`);
+      for(const field of locked)if((existing as Record<string,unknown>)[field]!==(spec as Record<string,unknown>)[field])throw coded('E_INVALID_FILE',`Changing ${field} requires explicit stateful data migration; refusing implicit replacement`);
     }
     if(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template)) {
       const entry=doc.kind==='Service'?c.extensions.services[name]:c.extensionApps[name], was=entry?.expose?.cluster, now=doc.expose?.cluster;
       if(was!==now)console.log(`${name}: ${now?`publish port ${now} on the cluster address ${masterAddress(c.cluster?.cidr??defaultNetwork.cidr)} (not on the internet)`:'stop publishing on the cluster address'}${entry?`\nRestarts ${name} once.`:''}`);
     }
+    // Both sides as the server stores them, so a default is not a change.
+    const entry=named?c.extensionApps[name]:undefined;
+    const next=named?composed(()=>configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}})):undefined;
+    {
+     const domain=doc.kind==='Domain'?domainSchema.parse(spec):undefined;
+     const changed=next?changes(entry,next.extensionApps[name],'')
+       :changes(existing,doc.kind==='Service'?serviceSchema.parse(spec):domain??extDoc!.schema.parse(spec),'spec');
+     const image=(value:unknown)=>(value as {image?:unknown}|undefined)?.image??null;
+     report({changes:changed,
+       domains:domainActions(c.domains,domain?[domain]:'domains' in doc?doc.domains:[]),
+       restarts:existing&&changed.length&&doc.kind!=='Domain'?[doc.metadata.name]:[],
+       ...(doc.kind==='Domain'?{}:{image:image(spec),previous:image(existing)})});
+    }
     console.log(JSON.stringify({before:redacted(existing??null),after:redacted(spec),...(named&&(configFiles||c.extensionApps[name]?.configFiles)?{configFiles:{before:configFileSummary(c.extensionApps[name]?.configFiles)??null,after:configFileSummary(configFiles)??null}}:{})},null,2));
     if(doc.kind==='Extension'&&doc.template) {
-      if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw new Error('Cannot change an installed app template');
-      const updated=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}});
+      if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw usageError('Cannot change an installed app template');
+      const updated=next!;
       const capability=extensionFor(updated,name)?.sourceDeployment;
       if(capability) {
         const input={path,document:doc,config:updated};
@@ -425,7 +455,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
             c=await readConfig(manifest);
           }
           await capability.verify?.({...input,config:c});
-        }catch(e){throw new Error(`Native runtime deployment acknowledged; domain/TLS/API phase unresolved (${String((e as Error)?.message??e).split('\n')[0].slice(0,200)}). Inspect release status and private recovery before retrying.`);}
+        }catch(e){throw coded('E_PARTIAL',`Native runtime deployment acknowledged; domain/TLS/API phase unresolved (${redact(String((e as Error)?.message??e))}). Inspect release status and private recovery before retrying.`);}
         return;
       }
       if(!mutate){console.log('Plan only; pass --apply to deploy this app template.');return;}

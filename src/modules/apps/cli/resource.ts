@@ -10,13 +10,15 @@ import { deployExtension } from "../../extensions/application/deploy";
 import { enabledExtensions,withExtensionDomains } from "../../extensions/application/registry";
 import { purgeExtension,purgePlan } from "../../extensions/application/purge";
 import { extensionProject,removeStateful } from "../../extensions/application/stateful";
-import { deployApp,rollbackApp } from "../application/deploy";
+import { currentGeneration,deployApp,rollbackApp } from "../application/deploy";
 import { placedLogs,placedPods } from "../application/placed";
 import { retireApp } from "../application/retire";
 import { replicaTotal } from "../domain/placement";
 import { replicaNames } from "../domain/replicas";
 import { appSchema } from "../domain/schema";
 import { adoptCompose,composePods } from "../infrastructure/compose";
+import { usageError } from '../../../shared/domain/codes';
+import { isJson,report } from '../../../shared/cli/output';
 const publicApp = (a: Config["apps"][number]) => ({
   name: a.name,
   kind: a.kind,
@@ -44,19 +46,19 @@ export async function appResource(r: Request, c: Config, state: string, original
     const ext=templateApps.find(e=>e.name===name);
     const publicTemplate=(e:typeof templateApps[number])=>({name:e.name,template:c.extensionApps[e.name]?.template??e.cliName??e.name,runtime:'template',commands:Object.keys(e.commands??{})});
     if (inspect) {
-      if (name && !a && !ext) throw new Error("App not found");
+      if (name && !a && !ext) throw usageError("App not found");
       emit(a ? publicApp(a) : ext?publicTemplate(ext):[...c.apps.map(publicApp),...templateApps.map(publicTemplate)]);
       return;
     }
     if(ext) {
       if(options.node)throw new CliError('E_USAGE','--node applies to Apps with an image',{exit:2});
-      if(ext.source)throw new Error('External apps use their source file for provider operations; VM lifecycle commands do not apply');
+      if(ext.source)throw usageError('External apps use their source file for provider operations; VM lifecycle commands do not apply');
       if(verb==='logs') {
         const tail=count(options.tail??'100',1,10000,'--tail');
         console.log(await remote(c,`docker logs --tail ${tail} ${quote(ext.logTarget?.(c)??extensionProject(c,ext.name))} 2>&1`));return;
       }
-      if(!['deploy','reload','delete'].includes(verb))throw new Error('Template apps use deploy/restart/delete; use app NAME help for template-specific operations');
-      if(options.image)throw new Error('Edit the template App file to change its image');
+      if(!['deploy','reload','delete'].includes(verb))throw usageError('Template apps use deploy/restart/delete; use app NAME help for template-specific operations');
+      if(options.image)throw usageError('Edit the template App file to change its image');
       if(verb==='delete')assertExtensionUnused(c,ext.name);
       const plan=options.purge?purgePlan(c,ext):undefined;
       if(plan&&!r.apply)emit({purge:plan});
@@ -73,11 +75,11 @@ export async function appResource(r: Request, c: Config, state: string, original
       return;
     }
     needName();
-    if (options.purge) throw new Error("--purge applies to template apps and services");
+    if (options.purge) throw usageError("--purge applies to template apps and services");
     if (verb === "adopt") {
-      if (a) throw new Error("App already registered; use deploy/update instead of re-adopting");
+      if (a) throw usageError("App already registered; use deploy/update instead of re-adopting");
       const next = appSchema.parse(await spec());
-      if (next.name !== name || !next.compose) throw new Error("Adoption requires matching name and compose spec");
+      if (next.name !== name || !next.compose) throw usageError("Adoption requires matching name and compose spec");
       if (dry()) return;
       const adopted = await adoptCompose(c,next);
       await saveManifest(r.file,original,configSchema.parse({...c,apps:[...c.apps,adopted]}));
@@ -86,13 +88,13 @@ export async function appResource(r: Request, c: Config, state: string, original
     }
     if (["create", "update"].includes(verb)) {
       if ((verb === "create") === !!a)
-        throw new Error(
+        throw usageError(
           a ? "App already exists; use update" : "App not found; use create",
         );
       const next = appSchema.parse(await spec());
-      if (next.name !== name) throw new Error("Spec name must match NAME");
-      if (!a && next.compose) throw new Error("Use adopt app for an existing Compose pair");
-      if (a?.compose && JSON.stringify(a.compose) !== JSON.stringify(next.compose)) throw new Error("Compose bindings cannot be changed through app update");
+      if (next.name !== name) throw usageError("Spec name must match NAME");
+      if (!a && next.compose) throw usageError("Use adopt app for an existing Compose pair");
+      if (a?.compose && JSON.stringify(a.compose) !== JSON.stringify(next.compose)) throw usageError("Compose bindings cannot be changed through app update");
       const updated = configSchema.parse({
         ...c,
         apps: [...c.apps.filter((x) => x.name !== name), next],
@@ -103,13 +105,14 @@ export async function appResource(r: Request, c: Config, state: string, original
       await saveManifest(r.file, original, updated);
       return;
     }
-    if (!a) throw new Error("App not found");
+    if (!a) throw usageError("App not found");
     if (verb === "deploy") {
       const next = appSchema.parse({...a, image: options.image ?? a.image});
       if (dry()) return;
       await preflightEdge(withExtensionDomains(c), false);
       await deployApp(c, next);
       await saveManifest(r.file, original, {...c, apps: c.apps.map(x => x.name === name ? next : x)});
+      if (isJson()) report({resource: `App/${next.name}`, generation: await currentGeneration(c, next.name).catch(() => null), image: next.image, previous: a.image});
       return;
     }
     if (verb === "logs") {
@@ -138,7 +141,7 @@ docker logs --tail ${tail} "$n" 2>&1`));
       return;
     }
     if (verb === "scale") {
-      if (a.compose) throw new Error("Compose pairs have one replica; native apps support scale 0..32");
+      if (a.compose) throw usageError("Compose pairs have one replica; native apps support scale 0..32");
       if (a.placement) throw placedScale(a.name);
       const next = {
         ...a,
@@ -154,7 +157,7 @@ docker logs --tail ${tail} "$n" 2>&1`));
       return;
     }
     if (!["delete", "reload", "rollback"].includes(verb))
-      throw new Error(`Unsupported app operation: ${verb}`);
+      throw usageError(`Unsupported app operation: ${verb}`);
     if (dry()) return;
     await preflightEdge(withExtensionDomains(c), false);
     if (verb === "delete") {
@@ -169,6 +172,7 @@ docker logs --tail ${tail} "$n" 2>&1`));
         ...c,
         apps: c.apps.map((x) => (x.name === name ? prior : x)),
       });
+      if (isJson()) report({resource: `App/${a.name}`, generation: await currentGeneration(c, a.name).catch(() => null), image: prior.image, previous: a.image});
     } else await deployApp(c, a);
     return;
   }
@@ -177,17 +181,23 @@ docker logs --tail ${tail} "$n" 2>&1`));
       const composeNames=new Set(c.apps.flatMap(a=>a.compose?Object.values(a.compose.containers):[]));
       const rows=(await remote(c,podQueryScript(c,name))).trim().split("\n").filter(Boolean);
       rows.push(...await placedPods(c,podQueryScript(c,name)));
-      console.log(rows.filter(row=>!composeNames.has(JSON.parse(row).name)).join("\n"));
-      for (const app of c.apps.filter(a=>a.compose && (!name || Object.values(a.compose.containers).includes(name)))) console.log(await remote(c,composePods(c,app,name)));
+      const listed=rows.filter(row=>!composeNames.has(JSON.parse(row).name));
+      console.log(listed.join("\n"));
+      for (const app of c.apps.filter(a=>a.compose && (!name || Object.values(a.compose.containers).includes(name)))) {
+        const own=await remote(c,composePods(c,app,name));
+        listed.push(...own.trim().split("\n").filter(Boolean));
+        console.log(own);
+      }
+      if (isJson()) report(listed.map(row=>JSON.parse(row)));
       return;
     }
     needName();
     if (!["logs", "create", "update", "reload", "delete"].includes(verb))
-      throw new Error(`Unsupported pod operation: ${verb}`);
+      throw usageError(`Unsupported pod operation: ${verb}`);
     if (verb === "create") {
       // A pod is owned by an app. Adding one updates desired replica count atomically.
       const app = c.apps.find((a) => a.name === name);
-      if (!app) throw new Error("pod create takes an existing app NAME");
+      if (!app) throw usageError("pod create takes an existing app NAME");
       return appResource(
         {
           ...r,
@@ -224,14 +234,14 @@ docker logs --tail ${tail} ${quote(name!)} 2>&1`));
     const a = c.apps.find((a) =>
       ["blue", "green"].some((color) => podNames(a, color).includes(name!)),
     );
-    if (!a) throw new Error("Pod is not in a declared app generation");
+    if (!a) throw usageError("Pod is not in a declared app generation");
     if (verb === "delete" && a.placement) throw placedScale(a.name);
     if (dry()) return;
     const generation = (
       await remote(c, `cat /opt/2server/apps/${a.name}/current`)
     ).trim();
     if (!podNames(a, generation).includes(name!))
-      throw new Error("Only active-generation pods can be reconciled");
+      throw usageError("Only active-generation pods can be reconciled");
     // No resident scheduler: replace the generation to avoid dangling Caddy upstreams.
     if (verb === "delete")
       return appResource(
@@ -253,5 +263,5 @@ docker logs --tail ${tail} ${quote(name!)} 2>&1`));
     await deployApp(c, a);
     return;
   }
-  throw new Error(`Unsupported operation: ${verb} ${resource}`);
+  throw usageError(`Unsupported operation: ${verb} ${resource}`);
 }

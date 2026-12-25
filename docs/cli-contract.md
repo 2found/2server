@@ -1,0 +1,81 @@
+# CLI contract
+
+What a script, CI job or agent can rely on. `2server` is a compatibility alias of
+`2srv`.
+
+## Version, help and typos
+
+- `2srv --version` (also `-v`, `version`) prints the package version.
+- `--help` or `-h` after any command, or `2srv help COMMAND`, prints that
+  command's forms and runs nothing.
+- An unknown command, subcommand, resource or template name exits 2 and names the
+  closest ones.
+
+## Exit codes
+
+| Exit | Meaning |
+|---|---|
+| 0 | Done, or a preview that changed nothing |
+| 1 | The operation failed |
+| 2 | Wrong usage, or a file that is not valid |
+| 3 | Refused by the state of the server; nothing was changed by this run |
+| 4 | Cannot connect, or not allowed |
+| 5 | Partly applied; the message says what to run next |
+
+## `--json`
+
+`--json` works with every command. Stdout then carries exactly one JSON object;
+progress and prose go to stderr. Without `--json` the text on stdout is unchanged.
+A command that would ask a question does not ask under `--json`.
+
+```json
+{"schema":"2server.cli/v1","ok":true,"command":"deploy","server":"prod","data":{},"warnings":[]}
+{"schema":"2server.cli/v1","ok":false,"command":"deploy","server":"prod","warnings":[],
+ "error":{"code":"E_LOCKED","message":"…","hint":"…","retryable":true,"step":"lock","details":{}}}
+```
+
+`server` is absent when a command failed before it knew the server. `hint`, `step`
+and `details` are absent when there is nothing to say. `retryable` means the same
+command may succeed later without a change.
+
+### `data`
+
+| Command | `data` |
+|---|---|
+| `validate` | `{valid, kind, name, config}` |
+| `plan`, `deploy -f` | `{revision, resource, changes: [{path, action}], domains: [{host, action}], restarts: []}`; Apps and templates add `image`, `previous` |
+| an applied App deploy or rollback | adds `generation`, the colour now serving, `image`, `previous` |
+| `get`, `describe` | the objects the text output prints |
+| `node …`, `server move …`, `server maintenance …` | the state of the node, move or maintenance page |
+| commands of a template (`app NAME …`) and others that print | `{output}`: their text, parsed when it is JSON |
+
+`action` is `add`, `change` or `remove` for a field, and `add`, `change` or `keep`
+for a domain host. `changes` names fields and never carries values.
+
+## Error codes
+
+| Exit | Codes |
+|---|---|
+| 1 | `E_FAILED`, `E_ROLLOUT_UNHEALTHY`, `E_IMAGE_PULL`, `E_DNS_VERIFY`, `E_LINK_DOWN`, `E_TERRAFORM`, `E_BACKUP` |
+| 2 | `E_USAGE`, `E_UNKNOWN_COMMAND`, `E_UNKNOWN_TEMPLATE`, `E_INVALID_FILE`, `E_MISSING_SECRET`, `E_UNKNOWN_NODE`, `E_NOT_EXPOSED` |
+| 3 | `E_LOCKED`, `E_SERVER_CHANGED`, `E_SERVER_MOVED`, `E_CLI_TOO_OLD`, `E_MOVE_BLOCKED`, `E_MOVE_OPENED`, `E_LAST_REPLICA`, `E_NODE_IN_USE`, `E_DNS_NOT_OWNED`, `E_CONFIRM` |
+| 4 | `E_SSH_UNREACHABLE`, `E_SSH_AUTH`, `E_SSH_HOST_KEY`, `E_SUDO`, `E_CLOUD_AUTH`, `E_CLOUDFLARE_AUTH`, `E_NODE_UNREACHABLE`, `E_NOT_CONNECTED` |
+| 5 | `E_MOVE_INCOMPLETE`, `E_STATE_SAVE`, `E_PARTIAL` |
+
+A code keeps its meaning. A new code can appear, so branch on the exit code for a
+code you do not know. A failure without a code of its own is `E_FAILED`.
+
+## What errors show
+
+A failing tool (SSH, a script on the server, Docker, Terraform) is reported with
+its cause, or the last lines of its error output: at most 20 lines and 4 KiB.
+Before anything is printed, the secret values the session knows (also base64 and
+URL-encoded), private key blocks, `Bearer` tokens, passwords in URLs and
+`password=`/`token=` values are replaced by `[redacted]`. Redaction cannot
+recognise a secret it was never given and that has none of these shapes, so treat
+error output like any other server log.
+
+## CI
+
+[examples/ci/release.yml](../examples/ci/release.yml) releases on a push to
+`main`, `stg` or `dev`, each to its own server.

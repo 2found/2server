@@ -17,6 +17,10 @@ import { captureState,envFile } from "../infrastructure/portable-state";
 import { controlOperations } from "./operations";
 import { appResources,controlResources } from './scope';
 import { acquire,commitSnapshot,fetchSnapshot,lockWaitMs,release } from "./snapshot";
+import { registerSecrets } from '../../../shared/infrastructure/redact';
+import { report,setRevision,setServer } from '../../../shared/cli/output';
+import { coded,usageError } from '../../../shared/domain/codes';
+import { readData } from '../../../shared/infrastructure/serialization';
 // Classify the operation, not just --apply: read commands may accept that flag
 // for compatibility, but must never create revisions or operation history.
 export function mutatesControl(args: string[], config?: Config): boolean {
@@ -36,15 +40,18 @@ function setSecretEnv(keys: string[], values: Record<string, string>): () => voi
   const apply = (entries: (readonly [string, string | undefined])[]) => {
     for (const [key, value] of entries) if (value === undefined) delete process.env[key]; else process.env[key] = value;
   };
+  registerSecrets(Object.values(values));
   apply(keys.map(key => [key, values[key]] as const));
   return () => apply(previous);
 }
+// An adopted Compose App's secret namespace holds its whole environment.
+const composeApps = (c: Config) => c.apps.filter(a => a.compose).map(a => a.name);
 // Runs `fn` with a snapshot's secrets loaded, outside a connected command. Not
 // for nesting inside one: VM secrets are cleared afterwards, not stacked.
 export async function withSnapshotValues<T>(snapshot: Snapshot, fn: () => T | Promise<T>, config: Config = snapshot.config): Promise<T> {
   const restore = setSecretEnv(secretKeys(config), selectSecrets(config, snapshot.env));
   try {
-    setVmSecrets(structuredClone(snapshot.appSecrets ?? {}));
+    setVmSecrets(structuredClone(snapshot.appSecrets ?? {}), composeApps(snapshot.config));
     return await fn();
   } finally {
     setVmSecrets();
@@ -62,16 +69,19 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   }
   const {opts, rest} = connectionOptions(args);
   const ssh = await connection(opts);
-  if (rest.includes('-f') || rest.includes('--file')) throw new Error('Use an SSH connection OR a local manifest');
+  if (rest.includes('-f') || rest.includes('--file')) throw usageError('Use an SSH connection OR a local manifest');
   // A stopped/destroyed VM cannot synchronize its own state. Terraform belongs
   // in a separate durable backend, never a temporary session directory.
-  if (rest.slice(0,2).some(v => ['vm', 'vms', 'disk', 'disks', 'backup-storage', 'provision'].includes(v)))
-    throw new Error('Provider/VM/disk lifecycle uses the original provider manifest and Terraform state');
+  const operation = resourceOperation(rest);
+  // Reading what the server is does not need Terraform state.
+  const reads = operation?.resource === 'vm' && ['get','describe'].includes(operation.verb);
+  if (!reads && rest.slice(0,2).some(v => ['vm', 'vms', 'disk', 'disks', 'backup-storage', 'provision'].includes(v)))
+    throw usageError('Provider/VM/disk lifecycle uses the original provider manifest and Terraform state');
   const initial = await fetchSnapshot({ssh} as Config);
   const name = initial.config.name;
+  setServer(name);
   const transport = {name, ssh} as Config;
   const mutate = mutatesControl(rest,initial.config);
-  const operation = resourceOperation(rest);
   // Record only command identity, never arbitrary arguments or secret values.
   const label = operation ? `${operation.verb} ${operation.resource}` : rest[0] === 'server' || rest[0] === 'secret' ? `${rest[0]} ${rest[1]}` : rest[0];
   const scopeFor = (c:Config) => {
@@ -93,22 +103,25 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   let restoreEnv: (() => void) | undefined;
   try {
     let snapshot = await fetchSnapshot(transport);
+    setRevision(snapshot.revision);
     if(rest[0]==='file-action')console.log(`VM revision: ${snapshot.revision}`);
-    if (token && !scoped && snapshot.revision !== initial.revision) throw new Error('Server changed while acquiring lock; rerun to review the new revision');
-    if (token && scoped && JSON.stringify(scopeFor(snapshot.config)) !== JSON.stringify(resources)) throw new Error('Resource changed while acquiring lock; rerun');
-    if (snapshot.config.name !== name) throw new Error('Server identity changed; reconnect explicitly');
+    if (token && !scoped && snapshot.revision !== initial.revision) throw coded('E_SERVER_CHANGED','Server changed while acquiring lock; rerun to review the new revision',{retryable:true});
+    if (token && scoped && JSON.stringify(scopeFor(snapshot.config)) !== JSON.stringify(resources)) throw coded('E_SERVER_CHANGED','Resource changed while acquiring lock; rerun',{retryable:true});
+    if (snapshot.config.name !== name) throw coded('E_SERVER_CHANGED','Server identity changed; reconnect explicitly');
     if (rest[0] === 'server' && rest[1] === 'backup') {
       const backup = options(rest.slice(2), ['--output', '--recipient-file']);
-      if (!backup['--output'] || !backup['--recipient-file']) throw new Error('Backup requires --output and --recipient-file');
+      if (!backup['--output'] || !backup['--recipient-file']) throw usageError('Backup requires --output and --recipient-file');
       const encrypted = await controlOperations.run(['age', '--encrypt', '--armor', '--recipients-file', backup['--recipient-file']], JSON.stringify(snapshot));
       await privateWrite(backup['--output'], encrypted);
+      report({output: backup['--output']});
       console.log('Encrypted server config/secrets/certificate backup saved. Copy it off this VM; database/volume and Terraform backups are separate.');
       return true;
     }
     if (rest[0] === 'server' && rest[1] === 'config') {
       const exportOptions = options(rest.slice(2), ['--output']);
-      if (!exportOptions['--output']) throw new Error('server config requires --output path');
+      if (!exportOptions['--output']) throw usageError('server config requires --output path');
       await privateWrite(exportOptions['--output'], JSON.stringify(snapshot.config, null, 2) + '\n');
+      report({output: exportOptions['--output']});
       console.log('Server manifest exported privately; secret references are retained, secret values are excluded.');
       return true;
     }
@@ -121,24 +134,26 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         appSecrets[app.name]={...t.services[app.compose.services[color]].environment};}
     }
     let importedAppSecrets=structuredClone(appSecrets);
-    setVmSecrets(appSecrets);
+    setVmSecrets(appSecrets, composeApps(snapshot.config));
     if(rest[0]==='secret') {
       const action=rest[1];
-      if(!['list','set','delete'].includes(action)) throw new Error('Use secret list|set|delete [--app NAME] [--env-file FILE|--key KEY] [--apply]');
+      if(!['list','set','delete'].includes(action)) throw usageError('Use secret list|set|delete [--app NAME] [--env-file FILE|--key KEY] [--apply]');
       const o=options(rest.slice(2),['--app','--env-file','--key','--apply']);
       const app=o['--app'];
-      if(app && !/^[a-z][a-z0-9-]{0,47}$/.test(app)) throw new Error('Invalid app name');
+      if(app && !/^[a-z][a-z0-9-]{0,47}$/.test(app)) throw usageError('Invalid app name');
       const values=app ? {...appSecrets[app]} : {...snapshot.env};
       if(action==='list') {
-        if(o['--env-file']||o['--key']||o['--apply']) throw new Error('secret list only accepts --app');
-        console.log(JSON.stringify({scope:app??'server',keys:Object.keys(values).sort()})); return true;
+        if(o['--env-file']||o['--key']||o['--apply']) throw usageError('secret list only accepts --app');
+        const listed={scope:app??'server',keys:Object.keys(values).sort()};
+        report(listed);
+        console.log(JSON.stringify(listed)); return true;
       }
       if(action==='set') {
-        if(!o['--env-file']||o['--key']) throw new Error('secret set requires --env-file; never pass secret values as arguments');
+        if(!o['--env-file']||o['--key']) throw usageError('secret set requires --env-file; never pass secret values as arguments');
         Object.assign(values,envSchema.parse(await envFile(o['--env-file'])));
       } else {
-        if(!o['--key']||o['--env-file']) throw new Error('secret delete requires --key KEY');
-        if(!Object.hasOwn(values,o['--key'])) throw new Error('Secret not found');
+        if(!o['--key']||o['--env-file']) throw usageError('secret delete requires --key KEY');
+        if(!Object.hasOwn(values,o['--key'])) throw coded('E_MISSING_SECRET','Secret not found');
         const deployedApp=snapshot.config.apps.find(a=>a.name===app);
         const inUse=app ? [deployedApp?.secrets,deployedApp?.preDeploy?.secrets,snapshot.config.extensions.services?.[app]?.secrets,snapshot.config.extensionApps?.[app]?.secrets].flatMap(refs=>Object.values(refs??{})) : [];
         if(app ? inUse.some(s=>s.provider==='vm'&&s.key===o['--key']) : secretKeys(snapshot.config).includes(o['--key']))
@@ -149,6 +164,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         if(app) appSecrets[app]=values;
         await commitSnapshot(transport,snapshot,{...snapshot,revision:crypto.randomUUID(),env:app?snapshot.env:values,appSecrets},token,scoped);
       }
+      report({scope:app??'server',action,applied:!!o['--apply']});
       console.log(`${action}: ${app??'server'} secrets; values hidden${o['--apply']?' saved.':'; pass --apply to save.'}`);
       return true;
     }
@@ -157,13 +173,13 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     let secretApp:string|undefined;
     if(appPos>=0 && rest[0]==='server' && rest[1]==='env') {
       secretApp=rest[appPos+1];
-      if(!secretApp || !/^[a-z][a-z0-9-]{0,47}$/.test(secretApp)) throw new Error('Invalid secret app name');
+      if(!secretApp || !/^[a-z][a-z0-9-]{0,47}$/.test(secretApp)) throw usageError('Invalid secret app name');
       rest.splice(appPos,2);
     }
     const envPos = rest.indexOf('--env-file');
     let overrides: Record<string, string> = {};
     if (envPos >= 0) {
-      if (!rest[envPos + 1]) throw new Error('Missing --env-file path');
+      if (!rest[envPos + 1]) throw usageError('Missing --env-file path');
       overrides = await envFile(rest[envPos + 1]);
       rest.splice(envPos, 2);
     }
@@ -172,13 +188,13 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     const specPos = rest.indexOf('--spec');
     // Permit secrets introduced by an app/extension spec in this same operation.
     if (specPos >= 0) {
-      const spec = await Bun.file(rest[specPos + 1]).json();
+      const spec = await readData(rest[specPos + 1]!, JSON.parse);
       // secretKeys scans references only; validation of the full resource stays in dispatch.
       secretConfig = {...c, pendingSpec: spec} as Config;
     }
     const keys = secretKeys(secretConfig);
     if(secretApp) {appSecrets[secretApp]={...appSecrets[secretApp],...overrides};overrides={};}
-    if (Object.keys(overrides).some(k => !keys.includes(k))) throw new Error('--env-file contains keys not referenced by this manifest/spec');
+    if (Object.keys(overrides).some(k => !keys.includes(k))) throw usageError('--env-file contains keys not referenced by this manifest/spec');
     const env = selectSecrets(secretConfig, {...snapshot.env, ...overrides});
     restoreEnv = setSecretEnv(keys, env);
     temp = await mkdtemp(join(tmpdir(), '2server-session-'));
@@ -193,7 +209,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     let failure: unknown;
     try {
       if (rest[0] === 'server' && rest[1] === 'env') {
-        if (envPos < 0 || rest.slice(2).some(v => v !== '--apply')) throw new Error('server env requires --env-file and optional --apply');
+        if (envPos < 0 || rest.slice(2).some(v => v !== '--apply')) throw usageError('server env requires --env-file and optional --apply');
         console.log(rest.includes('--apply') ? 'Referenced server secrets updated.' : 'Secret update validated; pass --apply to save.');
       } else {
         const legacy = ['validate','plan','setup','domains','deploy','rollback','extensions','verify','status'].includes(rest[0]) && (rest.length === 1 || rest[1]?.startsWith('--'));
@@ -207,7 +223,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
             snapshot = await fetchSnapshot(transport);
             appSecrets = structuredClone(snapshot.appSecrets??{});
             importedAppSecrets = structuredClone(appSecrets);
-            setVmSecrets(appSecrets);
+            setVmSecrets(appSecrets, composeApps(snapshot.config));
             await rm(state,{recursive:true,force:true});
             await mkdir(state,{mode:0o700});
             for (const [path,value] of Object.entries(snapshot.state)) await privateWrite(join(state,path),value);
@@ -231,7 +247,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
       catch {
         preserve = true;
         await privateWrite(join(temp, 'recovery-snapshot.json'), JSON.stringify(next));
-        throw new Error(`VM state save failed; operation may have applied. Private recovery retained at ${temp}; inspect before retrying.`);
+        throw coded('E_STATE_SAVE',`VM state save failed; operation may have applied. Private recovery retained at ${temp}; inspect before retrying.`);
       }
     }
     if (failure) throw failure;
@@ -246,6 +262,6 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     for (const held of [domainToken,token]) {
       if (held) try { await release(transport,held); } catch { releaseFailed = true; }
     }
-    if (releaseFailed) throw new Error(`VM lock release failed; inspect /opt/2server/control/lock before retrying.${preserve ? ` Private recovery retained at ${temp}.` : ''}`);
+    if (releaseFailed) throw coded('E_PARTIAL',`VM lock release failed; inspect /opt/2server/control/lock before retrying.${preserve ? ` Private recovery retained at ${temp}.` : ''}`);
   }
 }

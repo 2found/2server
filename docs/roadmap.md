@@ -90,13 +90,10 @@ read-after-write stays on the primary. A replica is not a backup.
 Any Debian or Ubuntu VM reachable by SSH can run 2server Apps today. Host
 hardening, the security audit and the metadata firewall assume no provider.
 Provider behavior sits behind `ssh.kind: gcp`, the AWS `vm:` block and the `gcp`/`aws`
-secret providers. Four gaps still favor GCP or AWS:
+secret providers. Postgres backs up to
+[S3-compatible storage](postgres.md#s3-compatible-storage) from any of them.
+Three gaps still favor GCP or AWS:
 
-- **Backups to S3-compatible storage.** Postgres backups accept `gs://` and AWS
-  `s3://` only, with instance credentials. R2, B2, Spaces, Hetzner Object
-  Storage and MinIO need an endpoint, static keys held as VM secrets, and a
-  region pattern beyond AWS names. Until then, a Hetzner, DigitalOcean or
-  bare-metal host has no supported backup path.
 - **Managed backup storage** (`backupStorage`) creates GCS buckets only.
 - **VM identity follows the SSH transport.** Lifecycle, disks, origin IP and
   backup storage recognise a GCP VM only through `ssh.kind: gcp`. A

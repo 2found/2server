@@ -89,7 +89,7 @@ describe('move', () => {
     expect(log.indexOf('send img-postgres')).toBeGreaterThan(-1);
     for (const line of ['copy     pass 1', 'images   4 images on the new VM', 'freeze   maintenance page on, 4 units stopped', 'sync     ', 'start    postgres, redis', 'dns      2 records switched',
       'open     new VM accepts writes since', 'verify   2 domain', `Moved prod to ${NEW}.`, 'This connection file was updated: .2server/connection.yaml',
-      '2srv connect --ssh deploy@new.example', '2srv server move finish --ssh deploy@old.example --apply']) expect(output()).toContain(line);
+      '2srv connect --ssh deploy@new.example', '2srv server move finish --ssh deploy@old.example']) expect(output()).toContain(line);
     for (const hidden of [SECRET, 'SCRIPTBODY']) expect(output()).not.toContain(hidden);
     expect(process.env.APP_DATABASE_URL).toBeUndefined();
     // A rerun only repeats the result, from either connection.
@@ -120,7 +120,7 @@ describe('move', () => {
     expect([exit, data.state]).toEqual([0, 'copied']);
     expect(world.old.running.size).toBe(4);
     expect(world.old.lock).toBeUndefined();
-    for (const fact of ['were not touched and keep running', 'Expected downtime: about', 'start and DNS 60s', `Next: 2srv server move --to ${toFile} --apply`]) expect(output()).toContain(fact);
+    for (const fact of ['were not touched and keep running', 'Expected downtime: at most', 'start and DNS 60s', `Next: 2srv server move --to ${toFile} --apply`]) expect(output()).toContain(fact);
     const status = await cli('status');
     expect(status.data).toMatchObject({state: 'incomplete', step: 'freeze', opened: false, visitors: 'normal', lossOnRollback: []});
     expect((await cli('--to', toFile)).data.downtimeSeconds).toBeGreaterThan(0);
@@ -250,7 +250,7 @@ describe('move', () => {
 
   test('the preview lists every record that stays, with the reason', async () => {
     world.dnsKept = ["shop.example.com: A record to 192.0.2.99 is not 2server's"];
-    expect((await cli('--to', toFile)).data.dnsKept).toEqual(world.dnsKept);
+    expect((await cli('--to', toFile)).data.dnsKept).toEqual([{host: 'shop.example.com', reason: "A record to 192.0.2.99 is not 2server's"}]);
     expect(output()).toContain(`Cloudflare records that stay\n  ${world.dnsKept[0]}`);
   });
 

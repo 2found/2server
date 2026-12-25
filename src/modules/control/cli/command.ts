@@ -5,12 +5,16 @@ import { type Config } from '../../config/application/config';
 import { readConfig } from '../../config/infrastructure/file';
 import { hardenServer } from '../../server/application/harden';
 import { controlOperations } from "../application/operations";
-import { acquire,fetchSnapshot,release,storeSnapshot,validateSnapshot } from "../application/snapshot";
+import { acquire,fetchSnapshot,release,storeSnapshot,validateSnapshot,vmReason } from '../application/snapshot';
 import { selectSecrets } from "../domain/secrets";
 import { connection } from "../infrastructure/connection";
 import { findConnection,saveConnection } from "../infrastructure/files";
 import { controlGuard,controlLockScript,controlRoot,lockOperator } from '../infrastructure/lock';
 import { captureState,envFile } from "../infrastructure/portable-state";
+import { registerSecrets } from '../../../shared/infrastructure/redact';
+import { isTransportError } from '../../../shared/infrastructure/causes';
+import { coded,usageError } from '../../../shared/domain/codes';
+import { report } from '../../../shared/cli/output';
 export const controlHelp = `Stateless VM configuration:
   2srv server bootstrap -f server.json [--env-file .env] [--apply]  # setup + publish + connect
   2srv server publish -f server.json [--env-file .env] [--apply]
@@ -37,18 +41,19 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     const o = options(rest, ['-f', '--apply']);
     let c: Config, owner: string | undefined;
     if (o['-f']) {
-      if (Object.keys(opts).length) throw new Error('Use an SSH connection OR -f server.json');
+      if (Object.keys(opts).length) throw usageError('Use an SSH connection OR -f server.json');
       c = await readConfig(o['-f']);
       owner = c.name;
     } else {
       if (!Object.keys(opts).length) {
         const saved = await findConnection();
-        if (!saved) throw new Error('No VM connection; use --ssh, --connection or -f server.json');
+        if (!saved) throw coded('E_NOT_CONNECTED','No VM connection; use --ssh, --connection or -f server.json');
         opts['--connection'] = saved;
       }
       c = {ssh: await connection(opts)} as Config;
     }
     const outcome = await hardenServer(c, !!o['--apply'], controlOperations.remote, owner);
+    report(outcome);
     console.log(JSON.stringify(outcome, null, 2));
     if (!o['--apply']) console.log(outcome.fixable.length
       ? `Read-only audit. server harden --apply sets the baseline for: ${outcome.fixable.join(', ')}.`
@@ -60,16 +65,16 @@ export async function controlCommand(args: string[]): Promise<boolean> {
   if (args[0] === 'server' && ['lock', 'unlock'].includes(args[1])) {
     const {opts, rest} = connectionOptions(args.slice(2));
     const o = options(rest, args[1] === 'lock' ? ['-f'] : ['-f', '--lock-id', '--apply']);
-    if (o['--lock-id'] && !/^[a-f0-9]{64}$/.test(o['--lock-id'])) throw new Error('Invalid --lock-id; copy it from server lock');
-    if (o['--apply'] && !o['--lock-id']) throw new Error('server unlock --apply requires --lock-id from server lock');
+    if (o['--lock-id'] && !/^[a-f0-9]{64}$/.test(o['--lock-id'])) throw usageError('Invalid --lock-id; copy it from server lock');
+    if (o['--apply'] && !o['--lock-id']) throw usageError('server unlock --apply requires --lock-id from server lock');
     let c: Config;
     if (o['-f']) {
-      if (Object.keys(opts).length) throw new Error('Use an SSH connection OR -f server.json');
+      if (Object.keys(opts).length) throw usageError('Use an SSH connection OR -f server.json');
       c = await readConfig(o['-f']);
     } else {
       if (!Object.keys(opts).length) {
         const saved = await findConnection();
-        if (!saved) throw new Error('No VM connection; use --ssh, --connection or -f server.json');
+        if (!saved) throw coded('E_NOT_CONNECTED','No VM connection; use --ssh, --connection or -f server.json');
         opts['--connection'] = saved;
       }
       c = {ssh: await connection(opts)} as Config;
@@ -79,9 +84,13 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     try {
       result = JSON.parse(await controlOperations.remote(c, controlLockScript(c, action,
         {lockId: o['--lock-id'], operator: lockOperator('server unlock')})));
-    } catch { throw new Error('Cannot inspect/break VM control lock; check SSH, ownership and control directory permissions'); }
+    } catch (error) {
+      if (isTransportError(error)) throw error;
+      throw new Error(`Cannot inspect/break VM control lock; check SSH, ownership and control directory permissions${vmReason(error)}`);
+    }
     if (result.code === 'E_MOVE_INCOMPLETE') throw new CliError('E_MOVE_INCOMPLETE', 'This lock belongs to an unfinished server move; it ends when the move finishes or is rolled back', {exit: 3, hint: '2srv server move status'});
     if (result.error) throw new Error(result.error);
+    report(result);
     console.log(JSON.stringify(result, null, 2));
     if (args[1] === 'unlock' && !o['--apply']) console.log('Dry run. After confirming the prior operator/CI operation stopped, use server unlock --lock-id ID --apply.');
     if (result.unlocked) console.log('Lock archived and released. This does not cancel an in-flight deployment or provider request.');
@@ -89,19 +98,20 @@ export async function controlCommand(args: string[]): Promise<boolean> {
   }
   if (args[0] === 'connect') {
     const {opts, rest} = connectionOptions(args.slice(1));
-    if (rest.length) throw new Error('Unexpected connect argument');
+    if (rest.length) throw usageError('Unexpected connect argument');
     const ssh = await connection(opts);
     const snapshot = await fetchSnapshot({ssh} as Config);
     await saveConnection(ssh);
+    report({server: snapshot.config.name, saved: '.2server/connection.yaml'});
     console.log(`Connected ${snapshot.config.name}; SSH saved in .2server/connection.yaml (gitignored). Configuration and secrets remain on the VM.`);
     return true;
   }
   if (args[0] === 'server' && args[1] === 'restore') {
     const opts = options(args.slice(2), ['-f', '--backup', '--backup-identity', '--apply']);
-    if (!opts['-f'] || !opts['--backup'] || !opts['--backup-identity']) throw new Error('Restore requires -f replacement.json, --backup and --backup-identity');
+    if (!opts['-f'] || !opts['--backup'] || !opts['--backup-identity']) throw usageError('Restore requires -f replacement.json, --backup and --backup-identity');
     const c = await readConfig(opts['-f']);
     const snapshot = validateSnapshot(await controlOperations.run(['age', '--decrypt', '--identity', opts['--backup-identity'], opts['--backup']]));
-    if (c.name !== snapshot.config.name) throw new Error('Replacement manifest must keep the original server name');
+    if (c.name !== snapshot.config.name) throw usageError('Replacement manifest must keep the original server name');
     if (!opts['--apply']) { console.log(`Restore ${c.name} control state onto the replacement manifest target; pass --apply.`); return true; }
     const token = await acquire(c, 'server restore');
     try {
@@ -113,12 +123,13 @@ export async function controlCommand(args: string[]): Promise<boolean> {
   if (args[0] !== 'server' || !['publish', 'bootstrap'].includes(args[1])) return false;
   const bootstrap = args[1] === 'bootstrap';
   const opts = options(args.slice(2), ['-f', '--env-file', '--apply']);
-  if (!opts['-f']) throw new Error(`server ${args[1]} requires -f manifest.json`);
+  if (!opts['-f']) throw usageError(`server ${args[1]} requires -f manifest.json`);
   const c = await readConfig(opts['-f']);
   const env = selectSecrets(c, {...process.env, ...await envFile(opts['--env-file'])});
+  registerSecrets(Object.values(env));
   const state = await captureState(operatorState(c.name));
   if (bootstrap && (c.apps.length || Object.keys(c.extensionApps).length || c.domains.length || Object.values(c.extensions).some(v => Array.isArray(v) ? v.length : v && (typeof v !== 'object' || Object.keys(v).length))))
-    throw new Error('Bootstrap requires an empty server manifest; deploy App/Extension/Domain files after bootstrap. Use server publish for an existing setup.');
+    throw usageError('Bootstrap requires an empty server manifest; deploy App/Extension/Domain files after bootstrap. Use server publish for an existing setup.');
   if (!opts['--apply']) {
     console.log(`${bootstrap ? 'Setup Docker/Caddy, publish' : 'Publish'} ${c.name} configuration, ${Object.keys(env).length} referenced secrets and ${Object.keys(state).length} state files to the VM${bootstrap ? ', then save .2server/connection.yaml' : ''}; pass --apply. Offline intent only; SSH/provider access is not checked.`);
     return true;

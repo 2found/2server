@@ -17,6 +17,7 @@ import { bindInstance } from './instance';
 
 import { fileURLToPath } from "node:url";
 import { loadDefinitions } from "../infrastructure/definition";
+import { coded,didYouMean } from '../../../shared/domain/codes';
 
 export const extensionRegistry: Extension[] = loadDefinitions(
   fileURLToPath(new URL('../infrastructure/templates/', import.meta.url)),
@@ -104,4 +105,9 @@ export function withExtensionDomains(c: Config): Config {
     ...c,
     domains: [...c.domains.filter((d) => !names.has(d.name)), ...owned],
   };
+}
+
+export function unknownTemplate(name: string) {
+  const names = extensionRegistry.filter(e => e.template).map(e => e.cliName ?? e.name).sort();
+  return coded('E_UNKNOWN_TEMPLATE', `${didYouMean(name, names)} Templates: ${names.join(', ')}`, {details: {templates: names}});
 }

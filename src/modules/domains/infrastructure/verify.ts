@@ -1,6 +1,8 @@
 import type { Config } from "../../config/application/config";
 import type { AuthMap } from "../../extensions/domain/types";
 import { run } from "../../../shared/infrastructure/process";
+import { coded } from '../../../shared/domain/codes';
+import { probePath } from '../domain/schema';
 
 // DNS propagation is checked on the operator's own resolver, which can be
 // stuck with a stale negative/AAAA-only cache long after authoritative NS
@@ -77,11 +79,11 @@ export async function verifyPublic(
     for (const host of d.hosts) {
       const credential = auth[d.name];
       if (d.requireAuth && !credential)
-        throw new Error(`Missing credentials to verify ${d.name}`);
+        throw coded('E_MISSING_SECRET', `Missing credentials to verify ${d.name}`);
       let healthy = false;
       for (let attempt = 0; attempt < attempts; attempt++) {
         try {
-          const url = `https://${host}${d.requireAuth ? "/-/ready" : (d.healthPath ?? "/")}`;
+          const url = `https://${host}${d.requireAuth ? "/-/ready" : probePath(d, c.apps)}`;
           const response = await request(url, {
             redirect: "manual",
             signal: AbortSignal.timeout(15000),
@@ -124,7 +126,7 @@ export async function verifyPublic(
         if (attempt + 1 < attempts) await Bun.sleep(delay);
       }
       if (!healthy)
-        throw new Error(
+        throw coded('E_DNS_VERIFY',
           `${host}: public HTTPS verification failed; DNS may already be published. Check propagation/origin, then retry the domain command (or run verify for an already-saved manifest).`,
         );
     }

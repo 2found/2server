@@ -11,6 +11,7 @@ import type { LinkPeer } from '../infrastructure/link';
 import type { Master } from './master';
 import { nodeGuard,onHost } from './access';
 import { clusterOperations as ops } from './operations';
+import { isTransportError } from '../../../shared/infrastructure/causes';
 
 export interface NodeHost { ssh: Config['ssh']; originIp?: string }
 export type NewNode = Omit<ClusterNode, 'publicKey'>;
@@ -26,8 +27,9 @@ async function facts(host: Config, name: string): Promise<Record<string, string>
   let out: string;
   try { out = await ops.remote(host, factsScript); }
   catch (error) {
-    const lost = connectionLost(error);
-    throw new CliError('E_NODE_UNREACHABLE', lost ? `${name}: no SSH connection` : `${name}: cannot run commands; the SSH user needs passwordless sudo`,
+    // ssh's own cause (key, host key, address) says more than this sentence.
+    const lost = connectionLost(error), real = isTransportError(error) ? (error as CliError).message : undefined;
+    throw new CliError('E_NODE_UNREACHABLE', lost ? `${name}: no SSH connection${real ? `; ${real}` : ''}` : `${name}: cannot run commands; the SSH user needs passwordless sudo`,
       {exit: 4, retryable: true, ...(lost ? {hint: 'On a new VM, first connect once with ssh and check its host key. Also check the address, port, user and key in the file.'} : {})});
   }
   return Object.fromEntries(out.trim().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));

@@ -116,7 +116,8 @@ export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
       }),
       ...(apps.length ? [] : ['  No App runs there.']),
       ...parked.map(a => `  ${a.name.padEnd(9)}only its previous release is there; app rollback loses those replicas`),
-      o.lost ? `  The host is not cleaned: ${left(node)}` : '  Removes this server\'s containers, App env files and link there. Volumes, images and the host baseline (2server-metadata-events keeps running) stay.',
+      ...(o.lost ? [`  The host is not cleaned: ${left(node)}`, baselineService]
+        : ['  Removes this server\'s containers, App env files and link there. Volumes, images and the host baseline (2server-metadata-events keeps running) stay.']),
       'Nothing changed. Pass --apply to run it.',
     ]};
   }

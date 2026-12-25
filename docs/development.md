@@ -43,6 +43,42 @@ bound instances, shared alerts/diagnostics, backup IAM intent and portable state
 allowlists, including legacy paths and traversal/symlink rejection. See the
 [extension compatibility boundaries](extension-boundaries.md).
 
+## Live test on temporary VMs
+
+Local Docker cannot prove the cluster link through a provider firewall, SSH
+through IAP, provider images and kernels, real reboots or real downtime.
+`scripts/live/run.ts` (not in the npm package) checks those on GCP VMs it creates
+and deletes. It costs money and needs a `gcloud` login with rights to create VMs,
+networks and service accounts.
+
+```bash
+bun test ./scripts/live   # the script against a fake gcloud; free
+bun scripts/live/run.ts --project ID --region us-central1 --cap-usd 10 --hours 4 --scenario smoke
+```
+
+| Parameter | Meaning |
+| --- | --- |
+| `--project` | No default. Names in `LIVE_TEST_DENY_PROJECTS` are refused |
+| `--region` | Only a region the script has a price for: `us-central1` |
+| `--cap-usd` | No default. Earlier runs on this machine plus the worst case of this one must stay under it |
+| `--hours` | Lifetime of each VM; GCP deletes it then, also if the script died |
+| `--scenario` | `smoke`: 2 VMs, SSH and the link. `move`: 4 VMs, Debian 12→13 and Ubuntu 22.04→24.04. `cluster`: 4 VMs, two workers, a reboot, a dead worker, a master move. `all` (default): `move`, then `cluster` |
+| `--shared-project ID` | Repeat the `--project` id. Needed when the project has VMs that are not live-test VMs. The run region must hold none of them. Other VMs, disks, networks and firewall rules are compared before and after: a change made by this account fails the run, others are only reported |
+| `--sweep` | With `--project` only: print the commands that remove what broken runs left. It deletes nothing |
+
+The script refuses to start when the Compute, IAP or IAM API is off or quota is
+short; it changes neither. It creates only names starting `two-live-<run>` (with
+the label `purpose=2server-live-test` on VMs and disks), in its own network whose
+only inbound rule is SSH from IAP, with a service account without roles. It uses
+its own SSH key, kept in the VM's metadata, so no project key or OS Login profile
+changes. It deletes only the names it recorded before creating them, on success,
+failure or Ctrl-C.
+
+Ledger, logs and `evidence.json` are in `~/.local/state/2server-live/`. The
+evidence lists what was proven, downtimes, what stays unproven (DNS and public
+HTTPS, among others) and whether anything was left. A run that leaves a resource
+fails; run `--sweep` for the commands, check each, then run them.
+
 ## Soot isolated checks
 
 Run `bun test tests/soot-template.test.ts tests/soot-deployment.test.ts` for offline

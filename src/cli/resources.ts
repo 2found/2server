@@ -10,6 +10,7 @@ import { serverResource } from "../modules/server/cli/resource";
 import { provision } from "../modules/server/infrastructure/provision";
 import { parseResource as parseRequest,type Request } from "../shared/cli/resource-request";
 import { operatorState } from "../shared/infrastructure/operator-state";
+import { coded,usageError } from '../shared/domain/codes';
 
 
 export const resourceHelp = `Resource commands (verb-first or resource-first):
@@ -43,7 +44,7 @@ export async function resourceCommand(args: string[]): Promise<boolean> {
     ["create", "update", "delete", "scale"].includes(r.verb)
   ) {
     if (!r.name || !["gcp", "aws"].includes(r.name))
-      throw new Error(
+      throw usageError(
         "VM create/update/delete/scale requires provider gcp|aws and -f original.tfvars",
       );
     await provision(r.name, r.file, r.apply, r.verb === "delete");
@@ -52,9 +53,9 @@ export async function resourceCommand(args: string[]): Promise<boolean> {
   const original = await Bun.file(r.file).text();
   const c = configSchema.parse(JSON.parse(original));
   if (r.resource === "vm" && r.name && r.name !== c.name)
-    throw new Error("VM name must match the manifest name");
+    throw usageError("VM name must match the manifest name");
   if (["postgres", "monitor", "backup-storage"].includes(r.resource) && r.name)
-    throw new Error(
+    throw usageError(
       `${r.resource} does not take a NAME; the manifest selects the target`,
     );
   const state = operatorState(c.name);
@@ -70,7 +71,7 @@ export async function resourceCommand(args: string[]): Promise<boolean> {
   try {
     await mkdir(lock);
   } catch {
-    throw new Error(`Another operation holds ${lock}`);
+    throw coded('E_LOCKED',`Another operation holds ${lock}`,{retryable:true});
   }
   try {
     confirmComposeMigrations(r.options["migrations-applied"] === "true");
@@ -88,6 +89,6 @@ async function dispatch(r: Request, c: Config, state: string, original: string) 
     case "webhook": case "extension": case "postgres": case "recovery": case "monitor":
       return extensionResource(r, c, state, original);
     case "backup-storage": case "vm": case "disk": return serverResource(r, c, state, original);
-    default: throw new Error(`Unsupported operation: ${r.verb} ${r.resource}`);
+    default: throw usageError(`Unsupported operation: ${r.verb} ${r.resource}`);
   }
 }

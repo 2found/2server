@@ -4,24 +4,41 @@ import type { Config } from "../../../../config/application/config";
 import { extensionProject,extensionRoot } from '../../../application/stateful';
 import { backupRoot,instanceName } from '../../../domain/instance';
 import { backupDestination,backupRetention } from "./backup-policy";
+import { s3Keys,s3Service } from "./s3";
 
 
 export const pgbackrestVersion = "2.59.2-1.pgdg12+1";
+// The live PGDG repository keeps only its newest packages; its archive keeps the
+// pinned one. The archive answers over HTTPS only, so certificates come first.
 export function postgresDockerfile(c: Config) {
   return `FROM ${c.extensions.postgres!.image}
-RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=${pgbackrestVersion} ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \\
+ && sed 's|http://apt.postgresql.org|https://apt-archive.postgresql.org|; s|bookworm-pgdg|bookworm-pgdg-archive|' /etc/apt/sources.list.d/pgdg.list > /etc/apt/sources.list.d/pgdg-archive.list \\
+ && apt-get update && apt-get install -y --no-install-recommends pgbackrest=${pgbackrestVersion} \\
+ && rm -rf /etc/apt/sources.list.d/pgdg-archive.list /var/lib/apt/lists/*
 `;
 }
+// The tag names what the image holds (base and package version), not where the
+// package comes from, so an instance that built it keeps it and is not rebuilt.
+// Change this text only to change what is installed.
+const imageContents = (c: Config) => `FROM ${c.extensions.postgres!.image}
+RUN apt-get update && apt-get install -y --no-install-recommends pgbackrest=${pgbackrestVersion} ca-certificates && rm -rf /var/lib/apt/lists/*
+`;
 export function postgresImage(c: Config) {
   return c.extensions.postgres?.backup?.engine === "pgbackrest"
-    ? `2server/postgres:${createHash("sha256").update(postgresDockerfile(c)).digest("hex").slice(0, 16)}`
+    ? `2server/postgres:${createHash("sha256").update(imageContents(c)).digest("hex").slice(0, 16)}`
     : c.extensions.postgres!.image;
 }
 export function pgbackrestConfig(c: Config) {
   const url = new URL(backupDestination(c));
   if (url.protocol === "s3:" && !c.extensions.postgres!.backup!.region)
     throw new Error("S3 pgBackRest requires a region");
-  const cloud = url.protocol === "gs:"
+  const s3 = s3Service(c);
+  // Static keys: the caller keeps this file readable by postgres only.
+  const keys = s3 ? s3Keys(c) : undefined;
+  const cloud = s3
+    ? `repo1-type=s3\nrepo1-s3-bucket=${url.hostname}\nrepo1-s3-region=${s3.region}\nrepo1-s3-endpoint=${s3.host}\nrepo1-s3-uri-style=${s3.uriStyle}\nrepo1-s3-key-type=shared\nrepo1-s3-key=${keys!.accessKey}\nrepo1-s3-key-secret=${keys!.secretKey}`
+    : url.protocol === "gs:"
     ? `repo1-type=gcs\nrepo1-gcs-bucket=${url.hostname}\nrepo1-gcs-key-type=auto`
     : `repo1-type=s3\nrepo1-s3-bucket=${url.hostname}\nrepo1-s3-region=${c.extensions.postgres!.backup!.region}\nrepo1-s3-endpoint=s3.${c.extensions.postgres!.backup!.region}.amazonaws.com\nrepo1-s3-key-type=auto`;
   return `[global]

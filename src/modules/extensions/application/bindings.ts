@@ -3,7 +3,7 @@ import { placementOf } from '../../apps/domain/placement';
 import { masterAddress } from '../../cluster/domain/placement';
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
-import { quote,remote } from '../../../shared/infrastructure/process';
+import { quote,remote,CommandError } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { Extension } from '../domain/types';
 import { enabledExtensions,extensionFor,extensionKey } from './registry';
@@ -123,7 +123,7 @@ ${targets.map(t => `timeout 5 bash -c ${quote(`exec 3<>/dev/tcp/${t.host}/${t.po
       if (closed) throw new CliError('E_FAILED', `${node} cannot connect to ${closed.name} at ${closed.host}:${closed.port}; apply its file so the port is published`);
     });
   } catch (error) {
-    if (error instanceof CliError) throw error;
+    if (error instanceof CliError && !(error instanceof CommandError)) throw error;
     throw new CliError('E_NODE_UNREACHABLE', `${node} does not answer as this node`, {exit: 4, retryable: true});
   }
 }

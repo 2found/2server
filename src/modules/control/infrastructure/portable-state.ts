@@ -3,10 +3,13 @@ import { join } from 'node:path';
 import { parseEnv } from 'node:util';
 import { portableStatePolicy } from "../application/state-policy";
 import { envSchema } from "../domain/secrets";
+import { registerSecrets } from '../../../shared/infrastructure/redact';
+import { coded } from '../../../shared/domain/codes';
 export async function envFile(path?: string) {
   if (!path) return {};
   const parsed = envSchema.safeParse(parseEnv(await Bun.file(path).text()));
-  if (!parsed.success) throw new Error('Invalid secret file; use uppercase environment keys and single-line values (maximum 65536 characters). Values hidden.');
+  if (!parsed.success) throw coded('E_INVALID_FILE', 'Invalid secret file; use uppercase environment keys and single-line values (maximum 65536 characters). Values hidden.');
+  registerSecrets(Object.values(parsed.data));
   return parsed.data; // Never execute or interpolate dotenv input.
 }
 export async function captureState(dir: string): Promise<Record<string, string>> {

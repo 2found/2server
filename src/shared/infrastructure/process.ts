@@ -1,12 +1,16 @@
 import { createHash } from "node:crypto";
 import { lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync } from "node:fs";
 import type { Config } from "../../modules/config/application/config";
+import { CliError } from "../domain/errors";
+import { failureCause,type Cause } from "./causes";
 export function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 // Tells a lost connection (ssh exits 255) from a command that failed on the VM.
-export class CommandError extends Error {
-  constructor(message: string, readonly command: string, readonly exitCode: number) { super(message); }
+export class CommandError extends CliError {
+  constructor(message: string, readonly command: string, readonly exitCode: number, cause?: Cause) {
+    super(cause?.code ?? 'E_FAILED', message, cause?.options ?? {});
+  }
 }
 export const connectionLost = (error: unknown): boolean =>
   error instanceof CommandError ? error.exitCode === 255 && /(^|\/)(ssh|gcloud)$/.test(error.command)
@@ -23,18 +27,19 @@ export async function run(
     stdout: "pipe",
     stderr: "pipe",
   });
-  const [out, , code] = await Promise.all([
+  const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
     p.exited,
   ]);
-  // Commands may handle secrets: never include argv, stdout or stderr in errors.
-  if (code !== 0)
-    throw new CommandError(
-      `${args[0]} failed (exit ${code}); inspect the operation on the target, no secret output logged`,
-      args[0]!, code,
-    );
+  // Commands may handle secrets: argv and stdout never reach an error, and
+  // stderr only after redaction.
+  if (code !== 0) throw commandFailure(args, code, err);
   return out;
+}
+function commandFailure(args: string[], code: number, stderr: string): CommandError {
+  const cause = failureCause(args, code, stderr);
+  return new CommandError(cause.message, args[0]!, code, cause);
 }
 let sessionTransport: Config['ssh'] | undefined;
 export function setSshTransport(ssh?: Config['ssh']) { sessionTransport = ssh; }
@@ -189,7 +194,10 @@ export async function remote(c: Config, script: string) {
 // Runs a script that prints one line and then waits for stdin to close, so what
 // it holds (a kernel lock) ends with this process, even on a crash or lost SSH.
 export async function hold(c: Config, script: string): Promise<{ line: string; alive: () => boolean; end: () => Promise<void> }> {
-  const p = Bun.spawn(sshArgs(c, `sudo -n bash -c ${quote(script)}`), { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const argv = sshArgs(c, `sudo -n bash -c ${quote(script)}`);
+  const p = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  // Read from the start, so a long hold cannot fill the pipe.
+  const errors = new Response(p.stderr).text().catch(() => "");
   const reader = p.stdout.getReader(), decoder = new TextDecoder();
   let line = "";
   while (!line.includes("\n")) {
@@ -200,7 +208,7 @@ export async function hold(c: Config, script: string): Promise<{ line: string; a
   const end = async () => { try { await p.stdin.end(); } catch { /* already closed */ } await p.exited; };
   if (!line.includes("\n")) {
     await end();
-    throw new CommandError("ssh failed; the connection closed before the VM answered", "ssh", p.exitCode ?? 255);
+    throw commandFailure(argv, p.exitCode ?? 255, (await errors) || "the connection closed before the VM answered");
   }
   return { line: line.split("\n")[0]!, alive: () => p.exitCode === null, end };
 }

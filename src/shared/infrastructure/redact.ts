@@ -1,0 +1,72 @@
+// What a failed tool printed is shown to the operator, so it passes through here.
+// Values enter the process in a few places; each of them calls registerSecrets.
+const known = new Set<string>();
+const marker = '[redacted]';
+
+const percent = (value: string) => encodeURIComponent(value).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+// Every form a tool is likely to echo: raw, base64, URL-encoded, and as quoted
+// in JSON or a shell script.
+function forms(value: string): string[] {
+  const bytes = Buffer.from(value);
+  const base64 = bytes.toString('base64');
+  return [value, base64, base64.replace(/=+$/, ''), bytes.toString('base64url'),
+    encodeURIComponent(value), percent(value), percent(value).replaceAll('%20', '+'),
+    JSON.stringify(value).slice(1, -1), value.replaceAll("'", "'\\''"),
+    // Compose writes a literal dollar twice.
+    value.split('$').join('$$')];
+}
+
+// A value that is itself the word a pattern looks for must not be replaced
+// first: `password=…` would then no longer be recognised.
+const triggers = /^(bearer|basic|token|secret|password|passwd|authorization|api[_-]?key|access[_-]?key)s?$/i;
+export const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|DATABASE_URL|WEBHOOK|DSN/i;
+const credentialUrl = /:\/\/[^\/\s]*:[^\/\s]*@/;
+
+// A whole environment, such as an adopted Compose service's: only what looks
+// secret, so that a host name or a port stays readable in an error.
+export function registerEnv(env: Record<string, string>): void {
+  registerSecrets(Object.entries(env).filter(([name, value]) => secretName.test(name) || credentialUrl.test(value)).map(([, value]) => value));
+}
+
+export function registerSecrets(values: string[]): void {
+  for (const value of values) {
+    if (typeof value !== 'string' || value.length < 4 || triggers.test(value)) continue;
+    for (const form of forms(value)) known.add(form);
+    // A multi-line value is also echoed one line at a time.
+    for (const line of value.split(/\r?\n/)) if (line.length >= 8) known.add(line);
+  }
+}
+
+const patterns: [RegExp, string][] = [
+  [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----[\s\S]*?(-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|$)/g, '[private key]'],
+  // The end of a key whose start was cut off by the tool that printed it.
+  [/^[\s\S]*-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----/g, '[private key]'],
+  [/AGE-SECRET-KEY-1[0-9A-Z]+/gi, marker],
+  [/\b(Bearer)\s+[^\s"',;]{4,}/gi, `$1 ${marker}`],
+  [/(Authorization["']?\s*[:=]\s*["']?(?:Basic|Token)\s+)[^\s"',;]+/gi, `$1${marker}`],
+  [/:\/\/[^\s/'"]+@/g, `://${marker}@`],
+  [/:\/\/[^\s/'":@]*:[^\s'"]+@/g, `://${marker}@`],
+  [/((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_-]*=)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi, `$1${marker}`],
+  [/("[A-Za-z0-9_-]*(?:password|passwd|secret|token)[A-Za-z0-9_-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi, `$1"${marker}"`],
+  [/^(\s*-?\s*[A-Za-z0-9_-]*(?:password|passwd|secret|token)[A-Za-z0-9_-]*:[ \t]+)\S+[ \t]*$/gim, `$1${marker}`],
+];
+
+export function redact(text: string): string {
+  let out = text;
+  // Longest first, so a value inside another one cannot leave a remainder.
+  for (const secret of [...known].sort((a, b) => b.length - a.length)) out = out.replaceAll(secret, marker);
+  for (const [pattern, replacement] of patterns) out = out.replace(pattern, replacement);
+  return out;
+}
+
+export const maxTailLines = 20, maxTailBytes = 4096;
+// Redacted as a whole, then cut: a cut first could leave half a secret.
+export function failureTail(stderr: string): string {
+  // Colour codes and terminal control characters carry nothing.
+  const clean = stderr.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
+  const lines = redact(clean).split('\n').map(line => line.trimEnd()).filter(Boolean);
+  let tail = lines.slice(-maxTailLines).join('\n');
+  while (Buffer.byteLength(tail) > maxTailBytes) tail = tail.slice(Math.max(1, Buffer.byteLength(tail) - maxTailBytes));
+  return tail;
+}

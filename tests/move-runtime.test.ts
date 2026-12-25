@@ -125,8 +125,8 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect(preview.json.data).toMatchObject({ state: 'preview', blockers: [], downtimeSeconds: null,
         from: { address: a.address, os: pairs[pair]![0] }, to: { address: b.address, os: pairs[pair]![1] },
         dns: [{ host, from: a.address, to: b.address }] });
-      expect(preview.json.data.dnsKept).toEqual([`staging.example.test: no configured domain uses this host; it keeps pointing to ${a.address}`,
-        'example.test: other records, not touched: 1 TXT, 1 MX, 1 A']);
+      expect(preview.json.data.dnsKept).toEqual([{host: 'staging.example.test', reason: `no configured domain uses this host; it keeps pointing to ${a.address}`},
+        {host: 'example.test', reason: 'other records, not touched: 1 TXT, 1 MX, 1 A'}]);
       expect(preview.json.data.units.map((u: any) => [u.name, u.start, u.bytes > 0])).toEqual(
         [['postgres', 'before-open', true], ['redis', 'before-open', true], ['api', 'after-open', true]]);
       expect([await onA(untouched), await onB(untouched)]).toEqual(before);

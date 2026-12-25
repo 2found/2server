@@ -6,6 +6,7 @@ import { type Config } from "../../config/application/config";
 import { provisionBackupStorage } from "../application/backup-storage";
 import { gcsBackupStorage } from "../domain/storage";
 import { initializeDisk,inspectDisk,resizeDisk,vmAction } from "../infrastructure/vm";
+import { usageError } from '../../../shared/domain/codes';
 export async function serverResource(r: Request, c: Config, state: string, original: string): Promise<void> {
   const { verb, resource, name, options } = r;
   const { inspect, dry, emit, needName, spec } = resourceContext(r, c.name);
@@ -13,14 +14,14 @@ export async function serverResource(r: Request, c: Config, state: string, origi
     if (inspect) emit(gcsBackupStorage(c));
     else if (["create", "update"].includes(verb))
       await provisionBackupStorage(c, r.apply, state);
-    else throw new Error("Backup storage supports get/create/update; bucket destruction is protected");
+    else throw usageError("Backup storage supports get/create/update; bucket destruction is protected");
     return;
   }
   if (resource === "vm") {
     if (inspect) {
       const nodes = c.cluster && nodeRows(c.cluster);
       // A server reached by plain SSH has no provider to ask, only its nodes.
-      if (nodes && c.ssh.kind === "ssh" && !c.vm) emit({ name: c.name, nodes });
+      if (c.ssh.kind === "ssh" && !c.vm) emit({ name: c.name, ...(nodes ? { nodes } : { address: c.originIp ?? c.ssh.host }) });
       else emit({ ...(await vmAction(c, "get")), ...(nodes ? { nodes } : {}) });
       return;
     }
@@ -36,7 +37,7 @@ export async function serverResource(r: Request, c: Config, state: string, origi
       return;
     }
     if (!["start", "stop"].includes(verb))
-      throw new Error(
+      throw usageError(
         "Use get/start/stop/reload/logs vm; create/update/delete/scale use provider + tfvars",
       );
     if (!dry()) emit(await vmAction(c, verb as "start" | "stop"));
@@ -45,7 +46,7 @@ export async function serverResource(r: Request, c: Config, state: string, origi
   if (resource === "disk") {
     const d = c.disks.find((d) => d.name === name);
     if (inspect) {
-      if (name && !d) throw new Error("Disk not found");
+      if (name && !d) throw usageError("Disk not found");
       emit(
         d
           ? { ...d, ...(await inspectDisk(c, d)), deviceCheck: undefined }
@@ -54,11 +55,11 @@ export async function serverResource(r: Request, c: Config, state: string, origi
       return;
     }
     if (!d)
-      throw new Error(
+      throw usageError(
         "Declare an attached disk in disks[] and provide its NAME",
       );
     if (!["create", "resize"].includes(verb))
-      throw new Error(
+      throw usageError(
         "Disk supports get/create/resize; data deletion is deliberately separate",
       );
     const size =
@@ -70,5 +71,5 @@ export async function serverResource(r: Request, c: Config, state: string, origi
     else await initializeDisk(c, d);
     return;
   }
-  throw new Error(`Unsupported operation: ${verb} ${resource}`);
+  throw usageError(`Unsupported operation: ${verb} ${resource}`);
 }

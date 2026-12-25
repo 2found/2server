@@ -1,4 +1,5 @@
-const verbs = [
+import { coded,usageError } from '../../shared/domain/codes';
+export const verbs = [
   "adopt",
   "deploy",
   "get",
@@ -19,7 +20,7 @@ const verbs = [
   "rollback",
   "test",
 ];
-const aliases: Record<string, string> = {
+export const aliases: Record<string, string> = {
   webhooks: "webhook",
   apps: "app",
   service: "app",
@@ -33,7 +34,7 @@ const aliases: Record<string, string> = {
   disks: "disk",
   monitoring: "monitor",
 };
-const nouns = [
+export const nouns = [
   "app",
   "pod",
   "domain",
@@ -88,27 +89,27 @@ export function parseResource(args: string[]): Request | undefined {
   while (rest.length) {
     const arg = rest.shift()!;
     if (arg === "--migrations-applied") {
-      if (options["migrations-applied"]) throw new Error("Duplicate --migrations-applied");
+      if (options["migrations-applied"]) throw usageError("Duplicate --migrations-applied");
       options["migrations-applied"]="true";
     } else if (arg === "--purge") {
-      if (options.purge) throw new Error("Duplicate --purge");
+      if (options.purge) throw usageError("Duplicate --purge");
       options.purge = "true";
     } else if (arg === "--apply") {
-      if (apply) throw new Error("Duplicate --apply");
+      if (apply) throw usageError("Duplicate --apply");
       apply = true;
     } else if (valueFlags.includes(arg)) {
       const value = rest.shift();
       if (!value || value.startsWith("--"))
-        throw new Error(`Missing value for ${arg}`);
+        throw usageError(`Missing value for ${arg}`);
       const key = ["-f", "--file"].includes(arg) ? "file" : arg.slice(2);
-      if (key in options) throw new Error(`Duplicate ${arg}`);
+      if (key in options) throw usageError(`Duplicate ${arg}`);
       options[key] = value;
     } else if (arg.startsWith("-") || name)
-      throw new Error(`Unexpected argument: ${arg}`);
+      throw usageError(`Unexpected argument: ${arg}`);
     else name = arg;
   }
   if (!options.file)
-    throw new Error("Resource commands require -f <manifest.json>");
+    throw coded('E_NOT_CONNECTED', "Resource commands require -f <manifest.json>", {hint: 'Or connect first: 2srv connect --ssh user@host'});
   const allowed = new Set(["file"]);
   if (
     ["create", "update", "adopt"].includes(verb) &&
@@ -129,9 +130,9 @@ export function parseResource(args: string[]): Request | undefined {
   }
   if (verb === "resize") allowed.add("size-gb");
   for (const key of Object.keys(options))
-    if (!allowed.has(key)) throw new Error(`--${key} is not valid for ${verb}`);
+    if (!allowed.has(key)) throw usageError(`--${key} is not valid for ${verb}`);
   if (name && !/^[a-z][a-z0-9-]{0,150}$/.test(name))
-    throw new Error("Invalid resource name");
+    throw usageError("Invalid resource name");
   return {
     verb: verb === "get-log" ? "logs" : verb,
     resource,

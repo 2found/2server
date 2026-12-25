@@ -136,7 +136,7 @@ export async function previewMove(m: MoveRun): Promise<CommandResult> {
   const from = addressOf(m.from), to = addressOf(m.to), workers = workersOf(config).map(n => n.name);
   return {command: 'server move', server: m.journal.server, warnings: [...m.warnings, ...check.inventory.notes], data: {
     state: 'preview', from: {address: from, os: check.oldState.os}, to: {address: to, os: check.newState.os}, units,
-    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), dnsKept: kept, blockers: [], notOnVm: elsewhere.map(e => e.name), ...(workers.length ? {workers} : {}),
+    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), dnsKept: kept.map(entry => { const [host, ...reason] = entry.split(': '); return {host, reason: reason.join(': ')}; }), blockers: [], notOnVm: elsewhere.map(e => e.name), ...(workers.length ? {workers} : {}),
     downtimeSeconds: estimate?.total ?? null,
   }, lines: [
     `Move ${m.journal.server}: ${from} (${check.oldState.osName}) → ${to} (${check.newState.osName})`, '', 'Moves',
@@ -147,8 +147,8 @@ export async function previewMove(m: MoveRun): Promise<CommandResult> {
     ...(changes.length ? ['Cloudflare records that change', ...changes.map(c => `  ${c.host.padEnd(18)} A  ${c.from} → ${c.to}`), ''] : []),
     ...(kept.length ? ['Cloudflare records that stay', ...kept.map(k => `  ${k}`), ''] : []),
     `Before the switch  installs rsync and wireguard-tools on both VMs, copies ${formatBytes(total)} while Apps run`,
-    `Downtime           ${estimate ? `about ${formatDuration(estimate.total)}` : 'unknown until a copy pass has run; use --copy-only --apply to measure it'}`,
-    'During downtime    visitors get a 503 maintenance page',
+    `Downtime           ${estimate ? `at most ${formatDuration(estimate.total)}` : 'unknown until a copy pass has run; use --copy-only --apply to measure it'}`,
+    `During downtime    ${domainsOf(m.from).length ? 'visitors get a 503 maintenance page' : 'there is no maintenance page: no Domain is configured'}`,
     `Afterwards         ${from} is locked and stopped, its data stays until \`server move finish\``,
     'App rollback       history starts again on the new VM; deploy an earlier image by digest if needed', '',
     'Nothing changed. Run again with --copy-only --apply, then with --apply.',

@@ -1,7 +1,4 @@
 #!/usr/bin/env bun
-import { commandLabel,main } from "./cli/main";
-import { emitError } from "./shared/cli/output";
+import { runCli } from "./cli/entry";
 
-main().catch((e) => {
-  process.exitCode = emitError(commandLabel(process.argv.slice(2)), e);
-});
+await runCli(process.argv.slice(2));

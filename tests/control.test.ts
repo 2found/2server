@@ -264,7 +264,7 @@ process.exit(await p.exited);
       cwd:project, env:{...process.env,PATH:`${join(project,'bin')}:${process.env.PATH}`}, stdout:'pipe',stderr:'pipe',
     });
     const [code,out,err] = await Promise.all([p.exited,new Response(p.stdout).text(),new Response(p.stderr).text()]);
-    if (args.includes('--apply=false')) { expect(code).toBe(1); expect(err).toContain('optional --apply'); }
+    if (args.includes('--apply=false')) { expect(code).toBe(2); expect(err).toContain('optional --apply'); }
     else { expect(code).toBe(0); expect(err).toBe(''); expect(out).toContain(args[0] === 'validate' ? 'Valid manifest: control-test' : args[0] === 'deploy' ? 'Pass --apply' : args[0] === 'server' ? '"locked": true' : '[]'); }
   }
   expect(await snapshot()).toEqual(before);

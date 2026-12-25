@@ -10,6 +10,7 @@ import { extensionFor,withExtensionDomains } from "../application/registry";
 import { extensionProject,removeStateful } from "../application/stateful";
 import { legacyExtensionResource } from "./legacy";
 import { serviceSchema } from "../domain/service";
+import { coded,usageError } from '../../../shared/domain/codes';
 export async function extensionResource(r: Request, c: Config, state: string, original: string): Promise<void> {
   const { verb, resource, name, options } = r;
   const { inspect, dry, emit, needName, spec } = resourceContext(r, c.name);
@@ -17,7 +18,7 @@ export async function extensionResource(r: Request, c: Config, state: string, or
   if (resource === "extension") {
     if (inspect) {
       const e = name ? extensionFor(c, name) : undefined;
-      if (name && !e) throw new Error("Extension not configured");
+      if (name && !e) throw usageError("Extension not configured");
       emit(
         name
           ? { name, config: e!.spec?.(c) ?? c.extensions[name as keyof Config["extensions"]] }
@@ -27,21 +28,21 @@ export async function extensionResource(r: Request, c: Config, state: string, or
     }
     needName();
     const ext = extensionFor(c, name!);
-    if (ext?.source) throw new Error('External apps use their source file for provider operations; VM lifecycle commands do not apply');
+    if (ext?.source) throw usageError('External apps use their source file for provider operations; VM lifecycle commands do not apply');
     // An unregistered name denotes a generic service extension instance;
     // existing services resolve through ext.spec as well.
     const isService = !ext || !!ext.spec;
     if (!ext && !["create", "update"].includes(verb))
-      throw new Error("Unknown extension");
+      throw usageError("Unknown extension");
     if (isService && ["create", "update"].includes(verb)) {
       const parsed = serviceSchema.parse(await spec());
       const existing = c.extensions.services[name!];
       if ((verb === "create") === !!existing)
-        throw new Error(
+        throw usageError(
           "Use create for absent extensions and update for configured extensions",
         );
       if (existing && existing.dataPath !== parsed.dataPath)
-        throw new Error(
+        throw coded('E_INVALID_FILE',
           "Changing dataPath requires explicit stateful data migration; refusing implicit replacement",
         );
       const updated = configSchema.parse({
@@ -56,13 +57,13 @@ export async function extensionResource(r: Request, c: Config, state: string, or
       await saveManifest(r.file, original, updated);
       return;
     }
-    if (!ext) throw new Error("Unknown extension");
+    if (!ext) throw usageError("Unknown extension");
     if (!["create", "update", "delete", "reload", "logs"].includes(verb))
-      throw new Error(`Unsupported extension operation: ${verb}`);
+      throw usageError(`Unsupported extension operation: ${verb}`);
     if (["create", "update"].includes(verb)) {
       const configured = c.extensions[ext.name as keyof Config["extensions"]];
       if ((verb === "create") === !!configured)
-        throw new Error(
+        throw usageError(
           "Use create for absent extensions and update for configured extensions",
         );
       const updated = configSchema.parse({
@@ -75,7 +76,7 @@ export async function extensionResource(r: Request, c: Config, state: string, or
       return;
     }
     if (!ext.spec?.(c) && !c.extensions[ext.name as keyof Config["extensions"]])
-      throw new Error("Extension not configured");
+      throw usageError("Extension not configured");
     if (verb === "logs") {
       const tail = count(options.tail ?? "100", 1, 10000, "--tail");
       const ctr = ext.logTarget?.(c) ?? extensionProject(c, ext.name);
@@ -109,5 +110,5 @@ export async function extensionResource(r: Request, c: Config, state: string, or
     if (purged) emit(purged);
     return;
   }
-  throw new Error(`Unsupported operation: ${verb} ${resource}`);
+  throw usageError(`Unsupported operation: ${verb} ${resource}`);
 }

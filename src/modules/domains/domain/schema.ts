@@ -78,3 +78,15 @@ export const domainSchema = z
       });
   });
 export type Domain = z.infer<typeof domainSchema>;
+
+// The path the origin and public checks ask for: the Domain's, else the health
+// path of the App it serves, so an API with nothing at "/" is not reported down.
+// `edgeHealthPath` is what the edge itself asks, so an outage behind the App
+// does not fail the domain.
+export function probePath(d: Pick<Domain, 'healthPath'|'cache'|'upstream'>,
+  apps: {name: string; healthPath: string; edgeHealthPath?: string; compose?: {upstreamName?: string}}[]): string {
+  const {upstream} = d;
+  const app = d.cache === 'app' && upstream.kind === 'import'
+    ? apps.find(a => upstream.name === `up_two_${a.name}` || upstream.name === a.compose?.upstreamName) : undefined;
+  return d.healthPath ?? app?.edgeHealthPath ?? app?.healthPath ?? '/';
+}

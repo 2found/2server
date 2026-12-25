@@ -6,11 +6,14 @@ import { masterAddress } from '../domain/placement';
 import { containersScript } from '../infrastructure/host';
 import { nodeConfig,nodeGuard } from './access';
 import { clusterOperations as ops } from './operations';
+import { enabledExtensions } from '../../extensions/application/registry';
+import { extensionProject } from '../../extensions/application/stateful';
 
 export { findNode,nodeConfig,nodeGuard } from './access';
 
 export interface NodeStatus { name: string; address: string; reachable: boolean; handshakeSecondsAgo?: number;
-  apps: {name: string; running: number; wanted: number; leftovers?: Leftover[]}[]; problem?: string }
+  apps: {name: string; running: number; wanted: number; leftovers?: Leftover[]}[]; problem?: string;
+  templates?: {name: string; container: string; state: string}[] }
 // A container of an App that gets no traffic. `recorded`: a failed rollout could
 // not remove it; without `state` the node did not answer, so it may be there.
 export interface Leftover { container: string; recorded: boolean; state?: string }
@@ -20,7 +23,19 @@ export const linkDownAfterSeconds = 180;
 export const linkDown = (handshakeSecondsAgo: number | undefined) => handshakeSecondsAgo === undefined || handshakeSecondsAgo > linkDownAfterSeconds;
 
 interface Container { owner: string; app: string; generation: string; name: string; state: string }
-async function apps(c: Config, node: string, config: Config, guard: string, records: AppRecord[]): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string}> {
+// Templates and services run on the master only and have no replicas to count,
+// so each of their containers is listed with its state instead.
+function templateContainers(c: Config, found: Container[]): NonNullable<NodeStatus['templates']> {
+  return enabledExtensions(c).flatMap(e => {
+    // A single-container service names no containers itself; its one is named for it.
+    const expected = e.containers?.(c) ?? (c.extensions.services?.[e.name] ? [extensionProject(c, e.name)] : []);
+    const there = found.filter(x => expected.includes(x.name));
+    // Some listed containers are optional, so only none at all is missing.
+    if (expected.length && !there.length) return [{name: e.name, container: expected[0]!, state: 'missing'}];
+    return there.map(x => ({name: e.name, container: x.name, state: x.state}));
+  });
+}
+async function apps(c: Config, node: string, config: Config, guard: string, records: AppRecord[]): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string; templates?: NodeStatus['templates']}> {
   let problem: string | undefined, reachable = true, found: Container[] | undefined;
   try {
     found = (await ops.remote(config, containersScript(guard))).split('\n').filter(Boolean).map(line => {
@@ -33,7 +48,8 @@ async function apps(c: Config, node: string, config: Config, guard: string, reco
   }
   // Templates and services carry no generation: they are not Apps with replicas.
   const names = new Set([...c.apps.map(a => a.name), ...records.map(r => r.app), ...(found ?? []).filter(x => x.owner === c.name && x.app && x.generation).map(x => x.app)]);
-  return {reachable, ...(problem ? {problem} : {}), apps: [...names].flatMap(name => {
+  const templates = node === 'master' && found ? templateContainers(c, found) : [];
+  return {reachable, ...(problem ? {problem} : {}), ...(templates.length ? {templates} : {}), apps: [...names].flatMap(name => {
     const app = c.apps.find(a => a.name === name), record = records.find(r => r.app === name);
     // An adopted container has no label until its first rollout, only its name.
     const adopted = Object.entries(app?.compose?.containers ?? {});

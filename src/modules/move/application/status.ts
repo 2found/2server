@@ -6,7 +6,7 @@ import { isOpenJournal,moveSteps,type MoveJournal } from '../domain/journal';
 import { formatBytes,nextStep,plural,withIdentity } from '../domain/steps';
 import { bare,door,locate,openTime } from './context';
 import { moveOperations as ops } from './operations';
-import { addresses,noMove } from './report';
+import { addresses,noMove,staleLines } from './report';
 
 // What the new VM holds that the old one does not. Null when it cannot be read.
 export async function lossSince(oldHost: Config, newHost: Config, since: string): Promise<UnitLoss[] | null> {
@@ -57,6 +57,7 @@ export async function statusResult(journal: MoveJournal, oldSsh: Config['ssh'], 
         ? `Visitors: ${visitors === 'maintenance' ? `maintenance page since ${clock(journal.frozenAt!)}.` : visitors === 'unreachable' ? noPage(journal) : 'no change.'} Rollback now loses nothing.`
         : opened ? `The new VM accepts writes since ${since}. Rollback drops them:` : `The new VM does not answer; it may accept writes since ${since}. Rollback drops them:`,
       ...(opened === false ? [] : lossLines(loss)),
+      ...(journal.done.dns ? staleLines(journal) : []),
     ]};
 }
 

@@ -252,6 +252,11 @@ else echo failed; fi`);
     else checked.push(`${blocker.subject} ${blocker.code}`);
   }
 
+  // A name that matches nothing is more likely a typo than something left behind.
+  const known = new Set([...blockers.map(b => b.subject), ...vm.containers.map(c => `container:${c.name}`),
+    ...(typeof vm.hosts === 'string' ? [] : vm.hosts.map(h => `host:${h}`))]);
+  for (const item of leaveBehind) if (!known.has(item) && !(item.startsWith('host:') && typeof vm.hosts === 'string'))
+    notes.push(`--leave-behind ${item} matches nothing on the old VM`);
   const left = (b: MoveBlocker) => b.code.startsWith('unmanaged-') && leaveBehind.includes(b.subject);
   for (const {code, subject} of blockers.filter(left)) notes.push(code === 'unmanaged-container'
     ? `${subject} is left behind: it stays on the old VM until server move finish stops it`

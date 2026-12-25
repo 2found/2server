@@ -10,7 +10,7 @@ import { moveTrees,unitTrees } from '../domain/trees';
 import { bare,locate } from './context';
 import { moveOperations as ops } from './operations';
 import { forgetWorkers } from './workers';
-import { addresses,noMove,sshFlagHere } from './report';
+import { addresses,noMove,sshFlagHere,staleLines } from './report';
 
 const command = 'server move finish';
 const refuse = (message: string) => new CliError('E_MOVE_INCOMPLETE', message, {exit: 3, hint: '2srv server move status'});
@@ -72,6 +72,7 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
       ...(left.length ? ['', 'Not copied by the move, and deleted too:', ...uncopiedLines(left),
         'Copy what you still need. To delete all of it, name it:', `  ${discardCommand(at.ssh, left)}`, ''] : []),
       ...(stays.length ? ['', 'Left behind and not wiped, but gone when you delete the VM:', ...uncopiedLines(stays), ''] : []),
+      ...staleLines(j),
       'After this there is no way back to this VM.',
       'Nothing changed. Pass --apply to run it.',
     ]};
@@ -103,6 +104,7 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
     return {command, server: j.server, data: {state: 'finished', leftBehind: stays, next: provider ? [provider] : []}, lines: [
       `Wiped ${from}. It still refuses 2server commands.`,
       ...(stays.length ? ['Left behind there, and gone when you delete the VM:', ...uncopiedLines(stays)] : []),
+      ...staleLines(j),
       ...(provider ? ['Deleted files can remain in disk blocks and provider snapshots. Delete the VM, its disk and snapshots:', `  ${provider}`]
         : ['Deleted files can remain in disk blocks and provider snapshots. Delete the VM, its disk and snapshots at your provider.']),
     ]};

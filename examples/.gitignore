@@ -1,0 +1,2 @@
+# The sample inputs are not operator files; the root ignore rule covers *.tfvars.
+!*.tfvars

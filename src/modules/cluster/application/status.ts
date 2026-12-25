@@ -54,12 +54,14 @@ export async function nodeStatus(ssh: Config['ssh'], name?: string): Promise<Com
   if (name && name !== 'master') findNode(c, name);
   const all = await nodeStatuses(c);
   const nodes = name ? all.filter(n => n.name === name) : all;
+  const down = nodes.flatMap(n => (n.templates ?? []).filter(t => t.state !== 'running').map(t => `${t.name} is not running on ${n.name}: ${t.container} is ${t.state}.`));
   const sick = nodes.filter(n => n.problem), leftovers = nodes.flatMap(n => leftoverLines(c, n));
   return {command: 'node status', server: c.name, data: {nodes},
     warnings: sick.map(n => `${n.name} ${n.problem === 'unreachable' ? 'is unreachable' : n.problem === 'link down' ? 'has no link to the master' : 'does not answer as this node'}`)
-      .concat(nodes.flatMap(n => n.apps.flatMap(a => (a.leftovers ?? []).filter(l => l.recorded).map(l => `${n.name}: ${l.container} was left by a release of ${a.name} that did not finish`)))),
+      .concat(down, nodes.flatMap(n => n.apps.flatMap(a => (a.leftovers ?? []).filter(l => l.recorded).map(l => `${n.name}: ${l.container} was left by a release of ${a.name} that did not finish`)))),
     lines: [...table([['NODE', 'ADDRESS', 'LINK', 'APPS'], ...nodes.map(n =>
       [n.name, n.address, linkText(n), n.apps.map(a => `${a.name} ${a.running}/${a.wanted}`).join(', ') || '-'])], [11, 13, 14]),
     ...sick.flatMap(n => explain(n, all)),
+    ...(down.length ? ['', ...down] : []),
     ...(leftovers.length ? ['', ...leftovers.flatMap(l => l.split('\n'))] : [])]};
 }

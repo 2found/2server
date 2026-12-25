@@ -6,6 +6,8 @@ import { quote,remote,run,ssh } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import type { AuthMap } from "../../extensions/domain/types";
 import { renderSite } from "./render";
+import { probePath } from '../domain/schema';
+import { coded } from '../../../shared/domain/codes';
 export const edgeRoot = "/opt/2server/edge";
 export async function preflightEdge(c: Config, checkRetirement = true) {
   const previous = await remote(
@@ -168,7 +170,7 @@ export function originProbeScript(
   return `set -euo pipefail
 if awk 'FNR==1' ${edgeRoot}/current/live/*.caddy 2>/dev/null | tr -d '{' | tr ', ' '\\n\\n' | grep -xF ${quote(host)} >/dev/null; then echo maintenance; exit 0; fi
 code=$(${input}if ${hostReachable(c.edge.network, quote(c.edge.container))}; then curl ${curl} --connect-to ${quote(`${host}:443:`)}"$probe_ip:443" ${url}; else docker run --rm ${authorization ? "-i " : ""}--network ${quote(c.edge.network)} curlimages/curl:8.12.1 ${curl} --connect-to ${quote(`${host}:443:${c.edge.container}:443`)} ${url}; fi)
-case "$code" in ${expected}) ;; *) exit 1;; esac
+case "$code" in ${expected}) ;; *) echo "origin answered $code, expected ${expected.replaceAll('*', 'xx')}" >&2; exit 1;; esac
 `;
 }
 // Digests of the live edge release's files for each domain, and its host list.
@@ -202,7 +204,7 @@ export async function verifyOrigin(c: Config, auth: AuthMap = {}) {
       if (d.requireAuth) {
         const credential = auth[d.name];
         if (!credential)
-          throw new Error(`Missing credentials to verify ${d.name}`);
+          throw coded('E_MISSING_SECRET', `Missing credentials to verify ${d.name}`);
         if (!(await probe("/-/ready", "401"))) { skipped(); continue; }
         const authorization =
           "Basic " +
@@ -210,7 +212,7 @@ export async function verifyOrigin(c: Config, auth: AuthMap = {}) {
             "base64",
           );
         await probe("/-/ready", "200", authorization);
-      } else if (!(await probe(d.healthPath ?? "/", d.cache === "app" ? "2*|3*" : "404"))) skipped();
+      } else if (!(await probe(probePath(d, c.apps), d.cache === "app" ? "2*|3*" : "404"))) skipped();
     }
 }
 
