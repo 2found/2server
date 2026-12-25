@@ -33,6 +33,16 @@ const redisDoc = (expose: boolean) => doc('Extension', 'redis', { template: 'red
 const appDoc = (name: string, more: object) => doc('App', name, { spec: { image: 'busybox:1.37', port: 8080, healthPath: '/', memoryMb: 64,
   cpus: 0.3, stopTimeoutSeconds: 10, drainSeconds: 3, progressDeadlineSeconds: 60, command, bindings: { REDIS_URL: { app: 'redis', output: 'url' } }, ...more } });
 
+const passwords = ['POSTGRES_PASSWORD', 'POSTGRES_ADMIN_PASSWORD', 'POSTGRES_MIGRATION_PASSWORD'];
+const postgresDoc = doc('Extension', 'postgres', { template: 'postgres', expose: { cluster: 5432 }, secrets: refs(...passwords),
+  spec: { image: 'postgres:18.6-bookworm', passwordEnv: passwords[0], adminPasswordEnv: passwords[1], migrationPasswordEnv: passwords[2], memoryMb: 256, cpus: 1 } });
+// Healthy only once this node wrote its name to Postgres through the binding.
+const jobsDoc = (placement: object) => doc('App', 'jobs', { spec: { kind: 'worker', port: 8080, image: 'postgres:18.6-bookworm', memoryMb: 64, cpus: 0.3, stopTimeoutSeconds: 10,
+  progressDeadlineSeconds: 90, command: ['sh', '-c', `trap 'exit 0' TERM
+until psql "$DATABASE_URL" -qc "insert into visits values ('$(hostname)')"; do sleep 1; done; touch /tmp/ok
+while :; do sleep 1 & wait $!; done`], healthCheck: { command: ['test', '-e', '/tmp/ok'], intervalSeconds: 10, timeoutSeconds: 5, startPeriodSeconds: 10 },
+  placement, bindings: { DATABASE_URL: { app: 'postgres', output: 'appUrl' } } } });
+
 integration('worker nodes on real hosts', () => {
   const password = crypto.randomUUID().replaceAll('-', '');
   let hosts: TestHosts, master: TestHost, w1: TestHost, w2: TestHost, spare: TestHost, fresh: TestHost;
@@ -77,6 +87,8 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
       return { requests: codes.length, failed: codes.filter(c => c !== '200') };
     };
   };
+  const psql = (query: string) => sh(serving, `docker exec two-${server}-postgres psql -X -U two_admin -d app -v ON_ERROR_STOP=1 -Atc ${JSON.stringify(query)}`);
+  const visits = async () => Number((await psql('select count(*) from visits')).trim());
   const nodes = async () => (await ok(['node', 'status', '--json'])).json.data.nodes as { name: string; state?: string; problem?: string }[];
   const reaches = async (address: string, port: number) =>
     (await sh(client, `timeout 3 bash -c 'exec 3<>/dev/tcp/${address}/${port}' 2>/dev/null && echo open || echo closed`)).trim();
@@ -94,6 +106,7 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
       serving = master;
       client = await hosts.neighbour('client', 'debian-13', 3600);
       await Promise.all([master, fresh].map(h => hosts.loadImage(h, 'caddy:2.10.2-alpine')));
+      await Promise.all([master, w1, w2, spare, fresh].map(h => hosts.loadImage(h, 'postgres:18.6-bookworm')));
       [dnsFile, dnsFail] = [join(dir, 'dns.json'), join(dir, 'dns.fail')];
       const records: DnsRecord[] = [{ id: 'owned', name: hostname, type: 'A', content: master.address, comment: `2server:${server}:api` }];
       await writeFile(dnsFile, JSON.stringify(records));
@@ -235,37 +248,69 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
     });
   }, 900_000);
 
-  test('AC5c a failed move rolls the worker back; the next one moves the master with it', async () => {
+  test('a dead worker is replaced: Apps with Postgres and Redis bindings run on the new host', async () => {
+    await part('kill and replace', async () => {
+      await ok(['secret', 'set', '--app', 'postgres', '--env-file', await envFile(dir, 'postgres.env',
+        Object.fromEntries(passwords.map(key => [key, crypto.randomUUID().replaceAll('-', '')]))), '--apply']);
+      await writeFile(join(dir, 'postgres.yaml'), JSON.stringify(postgresDoc));
+      await ok(['deploy', '-f', 'postgres.yaml', '--apply']);
+      await psql('create table visits(host text); grant all on visits to public');
+      // A removed worker can join again.
+      await ok(['node', 'add', 'worker-2', '--to', await nodeFile('worker-2', w2), '--apply']);
+      await ok(['deploy', '-f', 'api.yaml', '--apply']);
+      await writeFile(join(dir, 'jobs.yaml'), JSON.stringify(jobsDoc({ 'worker-1': 1, 'worker-2': 1 })));
+      await ok(['deploy', '-f', 'jobs.yaml', '--apply']);
+      expect(await visits()).toBe(2);
+      expect(await containers()).toBe(3);
+
+      await local(['docker', 'kill', w2.container]);
+      // The first host of worker-1 was cleaned when it was replaced, so it is free.
+      const replaced = await ok(['node', 'replace', 'worker-2', '--to', await nodeFile('replacement', w1), '--apply', '--json']);
+      expect(replaced.json.warnings).toEqual([expect.stringContaining('could not be cleaned')]);
+      expect(await containers()).toBe(3);
+      expect(await visits()).toBe(3);
+      expect((await nodes()).map(n => [n.name, n.problem])).toEqual([['master', undefined], ['worker-1', undefined], ['worker-2', undefined]]);
+    });
+  }, 900_000);
+
+  test('AC5c a failed move rolls the workers back; the next one moves the master with both', async () => {
     const target = hosts.config(fresh, server);
     await writeFile(join(dir, 'new.json'), JSON.stringify({ ssh: target.ssh, originIp: target.originIp }));
     const move = () => run(['server', 'move', '--to', 'new.json', '--apply', '--json']);
-    const endpoint = async () => (await sh(spare, 'wg show two0 endpoints')).trim().split('\t')[1];
+    const workers = [spare, w1];
+    const endpoints = () => Promise.all(workers.map(async h => (await sh(h, 'wg show two0 endpoints')).trim().split('\t')[1]));
+    const both = (h: TestHost) => [`${h.address}:51820`, `${h.address}:51820`];
     await part('move and rollback', async () => {
       await writeFile(dnsFail, master.address);
       const failed = await move();
       expect([failed.code, failed.json?.error?.step]).toEqual([5, 'dns']);
-      expect((await sh(spare, `docker ps -q --filter label=io.2server.owner=${server}`)).trim()).toBe('');
+      for (const h of workers) expect((await sh(h, `docker ps -q --filter label=io.2server.owner=${server}`)).trim()).toBe('');
       await ok(['server', 'move', 'rollback', '--apply', '--json']);
       await rm(dnsFail);
-      expect(await endpoint()).toBe(`${master.address}:51820`);
-      expect(await containers()).toBe(2);
+      expect(await endpoints()).toEqual(both(master));
+      expect(await containers()).toBe(3);
     });
     await part('move', async () => {
       const moved = await move();
-      expect([moved.code, moved.json?.error, moved.json?.warnings]).toEqual([0, undefined, expect.not.arrayContaining([expect.stringContaining('worker-1')])]);
+      expect([moved.code, moved.json?.error, moved.json?.warnings]).toEqual([0, undefined, expect.not.arrayContaining([expect.stringContaining('worker-')])]);
       serving = fresh;
-      expect(await endpoint()).toBe(`${fresh.address}:51820`);
+      expect(await endpoints()).toEqual(both(fresh));
       expect((await sh(spare, 'ip -4 -o addr show two0')).trim()).toContain('10.213.0.3/');
-      expect(await containers()).toBe(2);
+      expect(await containers()).toBe(3);
+      // The rows came along, and both jobs wrote to the moved Postgres when they started again.
+      const rows = await visits();
+      expect(rows).toBeGreaterThanOrEqual(5);
+      await ok(['deploy', '-f', 'jobs.yaml', '--apply']);
+      expect(await visits()).toBe(rows + 2);
       await ok(['server', 'move', 'finish', '--apply', '--json']);
-      expect(await containers()).toBe(2);
-      expect((await nodes()).map(n => n.name)).toEqual(['master', 'worker-1']);
+      expect(await containers()).toBe(3);
+      expect((await nodes()).map(n => [n.name, n.problem])).toEqual([['master', undefined], ['worker-1', undefined], ['worker-2', undefined]]);
     });
   }, 1_200_000);
 
   test('AC9 no 2server process stays on any node', async () => {
     // The metadata watch is a service that host hardening installs on every VM; no command leaves it.
-    for (const h of [master, fresh, spare, w1, w2])
+    for (const h of [master, fresh, spare, w1])
       expect({ host: h.name, found: (await sh(h, `ps -eo args= | grep -E '2srv|2server|src/cli' | grep -vE 'grep|/opt/2server/security/metadata-events' || true`)).trim() }).toEqual({ host: h.name, found: '' });
   }, 120_000);
 });

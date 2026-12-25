@@ -18,8 +18,9 @@ import { drainInBackground } from '../infrastructure/rollout';
 import { upstreamSnippet } from '../infrastructure/runtime';
 import {
   allocatePortsScript, appRoot, forgetPortsScript, makeCurrent, nodeScript, prepareScript, presentScript, reachScript,
-  removeAppScript, removeContainers, resumeScript, startContainers, startScript, stateScript, stopContainers, switchScript, tunnelScript, writeNodes,
+  removeAppScript, recordsScript, removeContainers, resumeScript, startContainers, startScript, stateScript, stopContainers, switchScript, tunnelScript, writeLeft, writeNodes,
 } from '../infrastructure/placed-scripts';
+import { placedNode } from './bind-workload';
 import { resolveEnv } from './environment';
 
 export const placedOperations = {
@@ -27,7 +28,7 @@ export const placedOperations = {
   assertBindingsReady: assertBindingsReady as (c: Config, bindings: Bindings, node?: string) => Promise<void>,
 };
 
-interface Generation { app: (Record<string, unknown> & { replicas?: number; kind?: string; stopTimeoutSeconds?: number }) | null; nodes: Record<string, number[]> }
+interface Generation { app: (Record<string, unknown> & { replicas?: number; kind?: string; stopTimeoutSeconds?: number }) | null; nodes: Record<string, number[]>; left?: Record<string, string[]> }
 interface AppState { current: Color | ''; previous: Color | ''; blue: Generation; green: Generation }
 // One node a step runs on. `node` is absent for the master.
 interface Target { name: string; config: Config; guard: string; node?: ClusterNode }
@@ -40,16 +41,11 @@ const members = (c: Config, names: string[]) => (c.cluster?.nodes ?? []).filter(
 const countOn = (g: Generation, node: string) => node === 'master' ? (g.app ? g.app.replicas ?? 1 : 0) : g.nodes[node]?.length ?? 0;
 const names = (c: Config, a: App, color: string, count: number) => replicaNames(c, { ...a, compose: undefined, replicas: count }, color);
 const savedApp = (g: Generation): App => appSchema.parse(g.app);
+const sorted = (nodes: Record<string, number[]>) => Object.entries(nodes).sort(([x], [y]) => x < y ? -1 : 1);
 const last = (output: string) => output.trim().split('\n').at(-1) ?? '';
 const run = (target: Target, script: string) => placedOperations.remote(target.config, script);
 const step = (target: Target, a: App, body: string) => run(target, nodeScript(a, target.guard, body));
 const reason = (error: unknown) => error instanceof Error ? error.message : 'the step failed';
-
-function workerOf(c: Config, a: App, name: string): ClusterNode {
-  const found = c.cluster?.nodes.find(node => node.name === name);
-  if (!found) throw new CliError('E_UNKNOWN_NODE', `${a.name}: placement names ${name}, which is not a node of ${c.name}`, { exit: 2 });
-  return found;
-}
 
 // Before any change: each worker answers over SSH as the node the config names.
 async function assertReachable(c: Config, nodes: ClusterNode[]): Promise<void> {
@@ -77,7 +73,7 @@ async function readState(c: Config, a: App): Promise<AppState> {
 export async function usesNodes(c: Config, a: App): Promise<boolean> {
   if (workerNodes(a).length) return true;
   if (!c.cluster) return false;
-  return last(await placedOperations.remote(c, `if [ -f ${appRoot(a)}/blue.nodes.json ] || [ -f ${appRoot(a)}/green.nodes.json ]; then echo nodes; fi`)) === 'nodes';
+  return last(await placedOperations.remote(c, `if [ -f ${appRoot(a)}/blue.nodes.json ] || [ -f ${appRoot(a)}/green.nodes.json ] || [ -f ${appRoot(a)}/blue.left.json ] || [ -f ${appRoot(a)}/green.left.json ]; then echo nodes; fi`)) === 'nodes';
 }
 
 async function allocate(c: Config, a: App, color: Color, wanted: Record<string, number>): Promise<Record<string, number[]>> {
@@ -132,7 +128,7 @@ async function committed(c: Config, a: App, color: Color): Promise<boolean> {
 export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   if (a.compose) throw new CliError('E_USAGE', `${a.name}: placement does not apply to an adopted Compose App`, { exit: 2 });
   const placement = placementOf(a), total = replicaTotal(a);
-  const wanted = Object.keys(placement).filter(name => name !== 'master' && placement[name]).map(name => workerOf(c, a, name));
+  const wanted = Object.keys(placement).filter(name => name !== 'master' && placement[name]).map(name => placedNode(c, a, name));
   const state = await readState(c, a);
   const old = state.current, color: Color = old === 'blue' ? 'green' : 'blue';
   const serving = old ? state[old] : empty, parked = state[color];
@@ -140,7 +136,7 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   const required = members(c, [...wanted.map(node => node.name), ...Object.keys(serving.nodes)]);
   await assertReachable(c, required);
   const nodes = ['master', ...wanted.map(node => node.name)];
-  if (total) for (const node of nodes) await placedOperations.assertBindingsReady(c, a.bindings, node);
+  if (total) await Promise.all(nodes.map(node => placedOperations.assertBindingsReady(c, a.bindings, node)));
 
   const release = crypto.randomUUID(), root = appRoot(a);
   const instance = Object.entries(instanceEnv(a, color)).map(([key, value]) => `${key}=${value}\n`).join('');
@@ -153,11 +149,14 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   // Remove what is parked under this colour and fetch the image, everywhere.
   const masterCount = placement.master ?? 0;
   const prepare = (target: Target) => prepareScript(c, a, color,
-    names(c, a, color, Math.max(countOn(parked, target.name), placement[target.name] ?? 0)),
+    [...new Set([...names(c, a, color, Math.max(countOn(parked, target.name), placement[target.name] ?? 0)), ...parked.left?.[target.name] ?? []])],
     !!placement[target.name] || (!target.node && !!a.preDeploy && total > 0));
   const targets = [master(c), ...required.map(node => on(c, node))];
   for (const failed of await startAll(targets, async target => { await step(target, a, prepare(target)); }))
     throw new CliError('E_FAILED', `${a.name} on ${failed.node}: ${reason(failed.error)}; the previous version keeps serving`);
+  // A failed candidate on a node this rollout does not use stays, and stays recorded.
+  const left = Object.fromEntries(Object.entries(parked.left ?? {}).filter(([name]) => !targets.some(target => target.name === name)));
+  let recorded = Object.keys(parked.left ?? {}).length > 0;
   const parkedOnly = members(c, Object.keys(parked.nodes)).filter(node => !required.includes(node)).map(node => on(c, node));
   warn(await bestEffort(parkedOnly, a, prepare), 'stopped containers of an earlier release stay');
 
@@ -169,11 +168,13 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   const stopTimeout = serving.app?.stopTimeoutSeconds ?? 60;
   const stopping = a.kind === 'worker' && old ? targets.filter(target => oldNames(target).length) : [];
   const candidates = (target: Target) => names(c, a, color, placement[target.name] ?? 0);
+  const started = (names: string[]) => Object.fromEntries(starting.filter(target => names.includes(target.name)).map(target => [target.name, candidates(target)]));
   const abandon = async (): Promise<string> => {
-    const left = await bestEffort(starting, a, target => removeContainers(c, a, color, candidates(target)));
+    const unremoved = await bestEffort(starting, a, target => removeContainers(c, a, color, candidates(target)));
+    if (recorded) await bestEffort([master(c)], a, () => writeLeft(color, { ...left, ...started(unremoved) }));
     const stopped = await bestEffort(stopping, a, target => startContainers(oldNames(target)));
     warn(stopped, 'the previous version could not be started again');
-    return left.length ? `candidates on ${left.join(', ')} could not be removed (the next deploy removes them)` : 'candidates removed';
+    return unremoved.length ? `candidates on ${unremoved.join(', ')} could not be removed and may still run (2srv node status shows them; the next deploy there removes them)` : 'candidates removed';
   };
   const kept = stopping.length ? 'the previous version is started again' : 'the previous version keeps serving';
 
@@ -181,6 +182,9 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
     // A worker App stops the previous version on every node before the new one starts.
     for (const failed of await startAll(stopping, async target => { await step(target, a, stopContainers(oldNames(target), stopTimeout)); }))
       throw new CliError('E_FAILED', `${a.name} on ${failed.node}: the previous version did not stop`);
+    // Written first, so what a killed run leaves running is known.
+    if (starting.length || recorded) await step(master(c), a, writeLeft(color, { ...left, ...started(starting.map(target => target.name)) }));
+    recorded = true;
     const failures = await startAll(starting, async target => {
       const node = target.node;
       const answer = last(await step(target, a, startScript(c, a, {
@@ -205,6 +209,7 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
     record: `cp "$root/releases/${release}/app.json" "$root/${color}.json"
 printf '%s\\n' ${release} > "$root/${color}.release"
 ${writeNodes(color, ports)}
+${writeLeft(color, left)}
 ${makeCurrent(color, old)}`,
     after: a.kind === 'service' && masterOld.length ? drainInBackground(a.name, a.drainSeconds, stopContainers(masterOld, stopTimeout)) : '',
   });
@@ -285,6 +290,12 @@ export function placedApps(c: Config, node: string): App[] {
   return c.apps.filter(a => placementOf(a)[node]);
 }
 
+// `nodes`: workers that hold a serving or a parked replica.
+export interface AppRecord { app: string; current: string; nodes: string[]; left: { node: string; containers: string[] }[] }
+export async function appRecords(c: Config): Promise<AppRecord[]> {
+  return JSON.parse(await placedOperations.remote(c, recordsScript)) as AppRecord[];
+}
+
 // `get pod` rows of the workers, each naming its node.
 export async function placedPods(c: Config, query: string): Promise<string[]> {
   const rows = await Promise.all((c.cluster?.nodes ?? []).filter(node => placedApps(c, node.name).length).map(async node => {
@@ -324,8 +335,8 @@ async function copyReplicas(c: Config, app: App, color: Color, count: number, re
 }
 
 // Moves the replicas of one App off `from`: onto `to`, or nowhere without it.
-// The caller holds the server lock. `from` may be dead.
-export async function relocateReplicas(c: Config, a: App, from: ClusterNode, to?: ClusterNode): Promise<void> {
+// The caller holds the server lock. `from` may be dead; `lost` never contacts it.
+export async function relocateReplicas(c: Config, a: App, from: ClusterNode, to?: ClusterNode, { lost = false } = {}): Promise<void> {
   if (a.compose) return;
   const state = await readState(c, a);
   const color = state.current;
@@ -335,7 +346,8 @@ export async function relocateReplicas(c: Config, a: App, from: ClusterNode, to?
   const app = serving.app ? savedApp(serving) : a;
   // Same name means a replacement host: its records are reused if it already holds them.
   const without = (nodes: Record<string, number[]>) => Object.fromEntries(Object.entries(nodes).filter(([name]) => name !== from.name));
-  const source = on(c, from);
+  const source = lost ? [] : [on(c, from)];
+  const list = names(c, app, color, count);
   const next = without(serving.nodes);
   if (to && to.name !== from.name && (serving.nodes[to.name] || parked.nodes[to.name])) throw new Error(`${a.name} already has replicas on ${to.name}`);
 
@@ -343,17 +355,30 @@ export async function relocateReplicas(c: Config, a: App, from: ClusterNode, to?
     if (to) {
       await assertReachable(c, [to]);
       await placedOperations.assertBindingsReady(c, app.bindings, to.name);
-      const list = names(c, app, color, count);
       // A worker App never runs in two places.
-      if (app.kind === 'worker') warn(await bestEffort([source], app, () => stopContainers(list, app.stopTimeoutSeconds)), `${a.name} may still run`);
+      if (app.kind === 'worker') warn(await bestEffort(source, app, () => stopContainers(list, app.stopTimeoutSeconds)), `${a.name} may still run`);
       try { next[to.name] = await copyReplicas(c, app, color, count, serving.nodes[to.name] ?? [], to, false); }
       catch (error) {
-        if (app.kind === 'worker') await bestEffort([source], app, () => startContainers(list));
+        if (app.kind === 'worker') await bestEffort(source, app, () => startContainers(list));
         throw rolloutError(app, [{ node: to.name, error }], `${from.name} keeps serving`);
       }
     }
     const script = switchScript(c, app, { current: color, snippet: snippetFor(c, app, color, countOn(serving, 'master'), next, to), record: writeNodes(color, next) });
-    if (last(await placedOperations.remote(c, script)) !== 'committed') throw new CliError('E_FAILED', `${a.name}: the traffic switch did not run`);
+    try {
+      if (last(await placedOperations.remote(c, script)) !== 'committed') throw new CliError('E_FAILED', `${a.name}: the traffic switch did not run`);
+    } catch (error) {
+      // The answer may be lost although the switch committed: the records tell.
+      const now = await readState(c, a).catch(() => {
+        throw new CliError('E_PARTIAL', `${a.name}: the master did not answer during the traffic switch`, { exit: 5, retryable: true, hint: 'Run the same command again' });
+      });
+      if (JSON.stringify(sorted(now[color].nodes)) !== JSON.stringify(sorted(next))) {
+        if (to && next[to.name] !== serving.nodes[to.name]) {
+          await bestEffort([on(c, to)], app, () => removeContainers(c, app, color, list));
+          if (app.kind === 'worker') await bestEffort(source, app, () => startContainers(list));
+        }
+        throw error;
+      }
+    }
   }
 
   if (parkedCount) {
@@ -365,22 +390,24 @@ export async function relocateReplicas(c: Config, a: App, from: ClusterNode, to?
     await step(master(c), app, writeNodes(spare, kept));
   }
 
-  // Old containers go last. A dead node is reported, not waited for.
+  // Old containers go last, once open requests had their time. A dead node is
+  // reported, not waited for.
   if (to?.name !== from.name || to.address !== from.address)
-    warn(await bestEffort([source], app, () => removeAppScript(c, app, false)), `${a.name}: old containers stay`);
+    warn(await bestEffort(source, app, () => app.kind === 'service' && count
+      ? drainInBackground(a.name, app.drainSeconds, `{ ${removeAppScript(c, app, false)}\n}`) : removeAppScript(c, app, false)), `${a.name}: old containers stay`);
 }
 
 // Retirement removes an App from every node that may hold it.
 export async function retirePlaced(c: Config, a: App): Promise<{ remove: () => Promise<void> } | undefined> {
   if (!await usesNodes(c, a)) return undefined;
   const state = await readState(c, a);
-  const holders = members(c, [...workerNodes(a), ...Object.keys(state.blue.nodes), ...Object.keys(state.green.nodes)]);
+  const holders = members(c, [...workerNodes(a), ...[state.blue, state.green].flatMap(g => [...Object.keys(g.nodes), ...Object.keys(g.left ?? {})])]);
   await assertReachable(c, holders);
   return {
     remove: async () => {
       const failed = await bestEffort(holders.map(node => on(c, node)), a, () => removeAppScript(c, a, true));
       if (failed.length) throw new CliError('E_PARTIAL', `${a.name}: its route is removed but containers stay on ${failed.join(', ')}`, { exit: 5, hint: 'Run the delete again' });
-      await step(master(c), a, 'rm -f "$root/blue.nodes.json" "$root/green.nodes.json"');
+      await step(master(c), a, 'rm -f "$root"/{blue,green}.{nodes,left}.json');
       await placedOperations.remote(c, forgetPortsScript(a));
     },
   };

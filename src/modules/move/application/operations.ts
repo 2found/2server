@@ -1,4 +1,5 @@
 import { remote } from '../../../shared/infrastructure/process';
+import { appRecords } from '../../apps/application/placed';
 import { clearMaintenance,readMaintenance,setMaintenance } from '../../domains/application/maintenance';
 import { applyOriginSwitch,planOriginSwitch,revertOriginSwitch,waitForMarker } from '../../domains/application/switch';
 import { resolveOrigin } from '../../domains/infrastructure/origin';
@@ -20,6 +21,6 @@ export const moveOperations = {
   acquire, release, fetchSnapshot, fetchRevision, storeSnapshot, saveConnection,
   setup, resolveOrigin, verifyPublic, extensionAuth,
   ensureLinkHost, setLinkPeers, waitForHandshake, removeLink,
-  workerScript: remote,
+  workerScript: remote, appRecords,
   now: () => new Date().toISOString(),
 };

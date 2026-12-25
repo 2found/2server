@@ -75,16 +75,29 @@ async function moveApps(apps: App[], move: (a: App) => Promise<void>): Promise<v
   }
 }
 
-function planRemove(m: Master, o: RemoveOptions) {
-  const node = findNode(m.host, o.name), apps = ops.placedApps(m.host, o.name);
-  assertOutage(m.host, o.name, apps, o.allowOutage, o.lost);
-  return {node, apps};
+// Apps placed on the node, and those that only keep their previous release there.
+async function appsOn(c: Config, node: string): Promise<{apps: App[]; parked: App[]}> {
+  const apps = ops.placedApps(c, node), records = await ops.appRecords(c);
+  return {apps, parked: c.apps.filter(a => !apps.includes(a) && records.some(r => r.app === a.name && r.nodes.includes(node)))};
+}
+// Each App's old replicas stop by themselves after its drain; the host is cleaned after the longest one.
+async function drained(apps: App[], node: string): Promise<void> {
+  const seconds = Math.max(0, ...apps.filter(a => a.kind === 'service').map(a => a.drainSeconds));
+  if (!seconds) return;
+  progress(`drain    ${seconds}s for open requests on ${node}`);
+  await ops.sleep(seconds * 1000);
+}
+
+async function planRemove(m: Master, o: RemoveOptions) {
+  const node = findNode(m.host, o.name), found = await appsOn(m.host, o.name);
+  assertOutage(m.host, o.name, found.apps, o.allowOutage, o.lost);
+  return {node, ...found};
 }
 
 export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
   const base = {command: 'node remove'};
   if (!o.apply) {
-    const m = await openMaster(o.ssh), {node, apps} = planRemove(m, o);
+    const m = await openMaster(o.ssh), {node, apps, parked} = await planRemove(m, o);
     if (!o.lost) await reach(m.host, node);
     return {...base, server: m.host.name, data: {node: o.name, apps: names(apps), lost: o.lost, applied: false}, lines: [
       `Remove ${o.name} from ${m.host.name}`,
@@ -93,17 +106,20 @@ export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
         return `  ${a.name.padEnd(9)}${here} of ${replicas(total(m.host, a))} runs there; ${elsewhere.length ? `${elsewhere.join(', ')} keeps serving` : 'it stops serving'}`;
       }),
       ...(apps.length ? [] : ['  No App runs there.']),
+      ...parked.map(a => `  ${a.name.padEnd(9)}only its previous release is there; app rollback loses those replicas`),
       o.lost ? `  The host is not cleaned: ${left(node)}` : '  Removes this server\'s containers, App env files and link there. Volumes and images stay.',
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
   return changeCluster(o.ssh, 'node remove', async m => {
-    const {node, apps} = planRemove(m, o), c = m.host;
+    const {node, apps, parked} = await planRemove(m, o), c = m.host;
     if (!o.lost) await reach(c, node);
     await moveApps(apps, async a => {
-      await ops.relocateReplicas(c, a, node, undefined);
-      progress(`${a.name.padEnd(9)}${o.name} drained`);
+      await ops.relocateReplicas(c, a, node, undefined, {lost: o.lost});
+      progress(`${a.name.padEnd(9)}traffic no longer goes to ${o.name}`);
     });
+    for (const a of parked) await ops.relocateReplicas(c, a, node, undefined, {lost: o.lost});
+    if (!o.lost) await drained(apps, o.name);
     const nodes = c.cluster!.nodes.filter(n => n.name !== o.name);
     await ops.setLinkPeers(c, nodes.map(n => peer(n, c.cluster!.port)));
     let warning = o.lost ? left(node) : await retireHost(c, node);
@@ -126,32 +142,35 @@ async function planReplace(m: Master, o: ReplaceOptions) {
     {exit: 3, hint: `To repair its link: 2srv node add ${o.name} --to FILE --apply`});
   const address = nextAddress(network(m.host).cidr, m.host.cluster);
   const join = await planJoin(m, o.name, o.target, o.endpoint, address);
-  return {old, join, apps: ops.placedApps(m.host, o.name)};
+  return {old, join, ...await appsOn(m.host, o.name)};
 }
 
 export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
   const base = {command: 'node replace'};
   if (!o.apply) {
-    const m = await openMaster(o.ssh), {old, join, apps} = await planReplace(m, o);
+    const m = await openMaster(o.ssh), {old, join, apps, parked} = await planReplace(m, o);
     return {...base, server: m.host.name, data: {node: join.node.name, address: join.node.address, endpoint: join.node.endpoint, apps: names(apps), applied: false}, lines: [
       `Replace ${o.name} (${old.endpoint}) with ${join.node.endpoint} (${join.osName}) in ${m.host.name}`,
       `  Sets up the new host as ${o.name} at ${join.node.address}`,
       ...apps.map(a => `  ${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} move: started on the new host first, then traffic switches`),
+      ...parked.map(a => `  ${a.name.padEnd(9)}its previous release is prepared there for app rollback`),
       '  Then removes this server\'s containers, App env files and link from the old host.',
       ...unsavedKey(m.host, o.name, o.target.ssh),
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
   return changeCluster(o.ssh, 'node replace', async m => {
-    const {old, join, apps} = await planReplace(m, o), c = m.host;
+    const {old, join, apps, parked} = await planReplace(m, o), c = m.host;
     const joined = await joinHost(m, join, c.cluster!.nodes);
     progress(`host     ${join.node.endpoint} ready, linked as ${join.node.address}`);
     const nodes = c.cluster!.nodes.map(n => n.name === o.name ? joined.node : n);
     const next: Config = {...c, cluster: {...joined.cluster, nodes}};
     await moveApps(apps, async a => {
       await ops.relocateReplicas(next, a, old, joined.node);
-      progress(`${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} started on the new host, traffic switched, old one drained`);
+      progress(`${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} started on the new host, traffic switched`);
     });
+    for (const a of parked) await ops.relocateReplicas(next, a, old, joined.node);
+    if (await reach(c, old).then(() => true, () => false)) await drained(apps, old.endpoint);
     await ops.setLinkPeers(c, nodes.map(n => peer(n, joined.cluster.port)));
     let warning = await retireHost(c, old);
     progress(warning ? `old      ${old.endpoint} not cleaned` : `old      ${old.endpoint} cleaned`);

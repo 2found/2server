@@ -74,7 +74,8 @@ Monitoring records `two_node_handshake_age_seconds` for every node and raises `C
 2srv node replace worker-1 --to new.json --apply
 ```
 
-`remove` takes the worker's replicas out of traffic, then removes this server's containers, App env
+`remove` takes the worker's replicas out of traffic, waits the longest `drainSeconds` of its Apps for
+open requests, then removes this server's containers, App env
 files, copied registry logins and link from it. Replicas are not recreated elsewhere; other nodes keep
 serving. Volumes, images and other containers stay on the VM. Then take the node out of `placement` in
 the App files it names.
@@ -86,15 +87,24 @@ a replica elsewhere, or accept the outage by naming exactly those Apps:
 2srv node remove worker-1 --allow-outage api --apply
 ```
 
-For a VM that is gone, add `--lost`. It does not wait for the host or clean it, and says what stays
-there: wipe or delete that VM. If the VM still answers, its replicas may be stopped as they leave
-traffic.
+For a VM that is gone, add `--lost`. It never contacts that host and says what stays there: wipe or
+delete that VM. If it is still on, its containers keep running, without traffic; a `kind: worker` App
+keeps doing work there until you do.
 
 `replace` sets up the new VM under the same node name with a new address, moves App by App (start,
-switch traffic, stop the old one), then cleans the old host. App files do not change.
+switch traffic, drain the old one), then cleans the old host. The previous release an App keeps for
+`app rollback` moves too. App files do not change.
 
 A run that stops part way reports `E_PARTIAL` with what moved and what is left. Run the same command
 again.
+
+## What a release leaves behind
+
+A deploy that fails removes its own containers. If a node stops answering before that, or the command
+is killed, they may stay there and Docker starts them again with the node. They get no traffic, but a
+`kind: worker` App would do its work twice. `2srv node status` lists them per node, also for a node that
+does not answer, with the command that removes them. Nothing removes them on its own; the next deploy
+of the App that uses the node, or deleting the App, does.
 
 ## When a worker dies
 
@@ -108,5 +118,7 @@ that node is down. Nothing moves automatically: replace the node, or remove it w
 [`server move`](move-master.md) works with workers attached. Workers keep their address and learn the
 new master's endpoint and key at the switch; their Apps stop for the switch and start after it. A
 worker that does not answer before the link is prepared blocks the move. One lost later is reported
-and does not stop it: repair it with `node add` using the same name and target.
-`server move rollback` returns the workers to the old master.
+and does not stop it: repair it with `node add` using the same name and target; the node keeps the
+endpoint it was added with unless you pass `--endpoint`.
+`server move rollback` returns the workers to the old master. An App deployed on the new master in the
+meantime does not start on its workers again; the command names it, deploy it from the old master.

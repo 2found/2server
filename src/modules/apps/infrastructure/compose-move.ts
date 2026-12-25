@@ -59,9 +59,10 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 [ "$ready" = true ] || { echo ${quote(`App ${app} failed its readiness check`)} >&2; exit 1; }`;
 
-// Compose reads $$ as one $. A service that a rollout rendered holds plain text,
-// all of it escaped then; one as adoption captured it came from `compose config`,
-// which wrote every field escaped except the environment taken from `inspect`.
+// Compose reads $$ as one $. A `literal` template holds plain text. In an older
+// one a service that a rollout rendered was escaped as a whole, and one as adoption
+// captured it came from `compose config`, which wrote every field escaped except the
+// environment taken from `inspect`. The new VM runs what the old one ran.
 const writeTemplate = (c: Config, a: App, color: Color) => `python3 - <<'PY'
 import json, os
 t = json.loads(json.load(open(${JSON.stringify(snapshotFile)}))['state'][${JSON.stringify(stateKey(a))}])
@@ -75,7 +76,7 @@ def literal(v):
 for key, value in t.items():
     if key != 'services': t[key] = literal(value)
 for service in t['services'].values():
-    for key in (list(service) if 'io.2server.runtime' in service.get('labels', {}) else ['environment']):
+    for key in (list(service) if meta.get('literal') or 'io.2server.runtime' in service.get('labels', {}) else ['environment']):
         if key in service: service[key] = literal(service[key])
 fd = os.open(${JSON.stringify(`/opt/2server/apps/${a.name}/move-compose.json`)}, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
 os.fchmod(fd, 0o600)

@@ -6,6 +6,7 @@ import { nodeCommand } from '../src/modules/cluster/cli/command';
 import { moveOperations } from '../src/modules/move/application/operations';
 import { clusterOperations } from '../src/modules/cluster/application/operations';
 import { nodeConfig, nodeGuard } from '../src/modules/cluster/application/access';
+import type { AppRecord } from '../src/modules/apps/application/placed';
 import { startAppsScript, stopAppsScript } from '../src/modules/cluster/infrastructure/host';
 import { nextAddress } from '../src/modules/cluster/domain/placement';
 import { configSchema, type Config } from '../src/modules/config/application/config';
@@ -25,8 +26,9 @@ const real = { ...clusterOperations };
 
 interface Host { facts: Record<string, string>; down?: boolean; running: string[]; node?: string; cleaned?: boolean; logins?: string }
 let hosts: Record<string, Host>, snapshot: Snapshot, log: string[], peers: Record<string, string[]>;
+let lostFlags: boolean[];
 let handshake: boolean, ages: Record<string, number | undefined>, failApp: string | undefined, dir: string;
-let commits: Snapshot[];
+let commits: Snapshot[], records: AppRecord[];
 
 const hostOf = (c: Config) => /root@([0-9.]+)/.exec(sshArgs(c, 'true').join(' '))![1]!;
 const freshHost = (): Host => ({ facts: { os: 'debian-13', osName: 'Debian 13', owner: '', node: '', control: '' }, running: [] });
@@ -42,7 +44,7 @@ function fakes() {
       if (script.includes('TWO_LOGINS')) host.logins = script;
       if (script.includes('rm -rf /opt/2server/apps')) { host.cleaned = true; log.push(`clean ${name}`); }
       if (script.includes('rm -f /opt/2server/node.json')) log.push(`forget ${name}`);
-      if (script.includes('.Label "io.2server.app"')) return host.running.join('\n');
+      if (script.includes('docker ps -a --format')) return host.running.join('\n');
       return '';
     },
     setupHost: async (c: Config) => { log.push(`setup ${hostOf(c)}`); },
@@ -67,7 +69,10 @@ function fakes() {
       log.push('commit');
     },
     resolveOrigin: async (c: Config) => { c.originIp ??= (c.ssh as { host: string }).host; },
-    relocateReplicas: async (c: Config, a: { name: string }, from: { name: string; endpoint: string }, to?: { endpoint: string }) => {
+    appRecords: async () => records,
+    sleep: async (ms: number) => { log.push(`drain ${ms / 1000}s`); },
+    relocateReplicas: async (c: Config, a: { name: string }, from: { name: string; endpoint: string }, to?: { endpoint: string }, o?: { lost?: boolean }) => {
+      lostFlags.push(!!o?.lost);
       if (failApp === a.name) throw new Error('did not pass /health');
       log.push(`relocate ${a.name} ${from.endpoint}->${to?.endpoint ?? '-'} among ${c.cluster!.nodes.map(n => n.endpoint).join(',')}`);
     },
@@ -86,6 +91,7 @@ function withNodes(nodes: ReturnType<typeof node>[], apps: ReturnType<typeof app
   ages = Object.fromEntries(nodes.map(n => [n.address, 12]));
 }
 
+const container = (name: string, color = 'blue', state = 'running') => `prod|${name}|${color}|two-prod-${name}-${color}|${state}`;
 const cli = (...args: string[]) => nodeCommand([...args, '--ssh', `root@${master}`]);
 async function failure(promise: Promise<unknown>): Promise<CliError> {
   try { await promise; } catch (error) { return error as CliError; }
@@ -101,7 +107,7 @@ beforeEach(async () => {
   dir ??= await mkdtemp(join(tmpdir(), '2server-cluster-test-'));
   hosts = { [master]: freshHost(), [one]: freshHost(), [two]: freshHost(), [three]: freshHost() };
   snapshot = { version: 1, revision: crypto.randomUUID(), config: configSchema.parse(base()), env: {}, state: {} };
-  [log, peers, ages, handshake, failApp, commits] = [[], {}, {}, true, undefined, []];
+  [log, peers, ages, handshake, failApp, commits, records, lostFlags] = [[], {}, {}, true, undefined, [], [], []];
   fakes();
 });
 afterAll(async () => {
@@ -183,8 +189,8 @@ describe('node status and list', () => {
   beforeEach(() => {
     withNodes([node('worker-1', one, '10.213.0.2'), node('worker-2', two, '10.213.0.3')],
       [app('api', { master: 1, 'worker-1': 1, 'worker-2': 1 })]);
-    hosts[master]!.running = ['api'];
-    hosts[one]!.running = ['api'];
+    hosts[master]!.running = [container('api')];
+    hosts[one]!.running = [container('api')];
   });
 
   test('names the dead node and the Apps it affects', async () => {
@@ -212,6 +218,37 @@ describe('node status and list', () => {
     expect((result.data as { nodes: { problem: string }[] }).nodes.map(n => n.problem)).toEqual(['link down']);
     expect(result.lines.join('\n')).toContain('DOWN, never');
     expect((await failure(cli('status', 'worker-9'))).code).toBe('E_UNKNOWN_NODE');
+  });
+
+  test('shows what a failed release left, also on a node that does not answer', async () => {
+    records = [{ app: 'api', current: 'blue', nodes: [], left: [{ node: 'worker-1', containers: ['two-prod-api-green'] }, { node: 'worker-2', containers: ['two-prod-api-green'] }] }];
+    snapshot.config.apps[0]!.kind = 'worker';
+    hosts[two]!.down = true;
+    // Already removed by hand on worker-1.
+    const result = await cli('status');
+    const rows = () => (result.data as { nodes: { apps: object[] }[] }).nodes.map(n => n.apps[0]);
+    expect(rows()[1]).toEqual({ name: 'api', running: 1, wanted: 1 });
+    expect(rows()[2]).toEqual({ name: 'api', running: 0, wanted: 1, leftovers: [{ container: 'two-prod-api-green', recorded: true }] });
+    expect(result.warnings).toContain('worker-2: two-prod-api-green was left by a release of api that did not finish');
+    expect(result.lines.slice(-2)).toEqual(['two-prod-api-green of api may still be on worker-2 without traffic: a release that did not finish left it. It does the same work as the serving one.',
+      '  Remove it on worker-2: docker rm -f two-prod-api-green']);
+    // The node is back, and Docker started the candidate again beside nothing recorded on worker-1.
+    hosts[two] = { ...freshHost(), running: [container('api'), container('api', 'green')] };
+    hosts[one]!.running.push(container('api', 'green'));
+    records[0]!.left.shift();
+    const back = (await cli('status')).data as { nodes: { apps: object[] }[] };
+    expect(back.nodes.slice(1).map(n => n.apps[0])).toEqual([
+      { name: 'api', running: 1, wanted: 1, leftovers: [{ container: 'two-prod-api-green', recorded: false, state: 'running' }] },
+      { name: 'api', running: 1, wanted: 1, leftovers: [{ container: 'two-prod-api-green', recorded: true, state: 'running' }] }]);
+  });
+
+  test('an adopted App counts by its container names', async () => {
+    const adopted = app('shop');
+    adopted.compose = { project: 'shop', services: { blue: 'b', green: 'g' }, containers: { blue: 'shop-b', green: 'shop-g' }, upstreamFile: '/u', upstreamName: 'up_x' } as never;
+    snapshot.config.apps = [adopted];
+    records = [{ app: 'shop', current: 'green', nodes: [], left: [] }];
+    hosts[master]!.running = ['|||shop-g|running', '|||shop-b|exited', '|||someone-else|running'];
+    expect(((await cli('status')).data as { nodes: { apps: object[] }[] }).nodes[0]!.apps).toEqual([{ name: 'shop', running: 1, wanted: 1 }]);
   });
 
   test('list reads the master only', async () => {
@@ -242,7 +279,7 @@ describe('node remove', () => {
     expect(preview.lines[2]).toBe('  reports  1 of 1 replica runs there; it stops serving');
     expect(log).toEqual([]);
     const result = await cli('remove', 'worker-1', '--allow-outage', 'reports', '--apply');
-    expect(log).toEqual(['lock', `relocate api ${one}->- among ${one},${two}`, `relocate reports ${one}->- among ${one},${two}`,
+    expect(log).toEqual(['lock', `relocate api ${one}->- among ${one},${two}`, `relocate reports ${one}->- among ${one},${two}`, 'drain 70s',
       `clean ${one}`, `unlink ${one}`, 'commit', `forget ${one}`, 'unlock']);
     expect(peers[master]).toEqual(['10.213.0.3']);
     expect(snapshot.config.cluster!.nodes.map(n => n.name)).toEqual(['worker-2']);
@@ -256,6 +293,7 @@ describe('node remove', () => {
     expect([error.code, error.options.exit]).toEqual(['E_NODE_UNREACHABLE', 4]);
     const result = await cli('remove', 'worker-1', '--lost', '--allow-outage', 'reports', '--apply');
     expect(result.warnings![0]).toContain('registry logins');
+    expect(lostFlags).toEqual([true, true]);
     expect(log.some(l => l.startsWith('clean') || l.startsWith('unlink'))).toBe(false);
     expect(snapshot.config.cluster!.nodes.map(n => n.name)).toEqual(['worker-2']);
   });
@@ -279,10 +317,20 @@ describe('node replace', () => {
     expect(log).toEqual([]);
     const result = await cli('replace', 'worker-1', '--to', file, '--apply');
     expect(log).toEqual(['lock', `setup ${three}`, `link ${three} 10.213.0.4`, `link ${master} 10.213.0.1`,
-      `relocate api ${one}->${three} among ${three},${two}`, `clean ${one}`, `unlink ${one}`, 'commit', `forget ${one}`, 'unlock']);
+      `relocate api ${one}->${three} among ${three},${two}`, 'drain 70s', `clean ${one}`, `unlink ${one}`, 'commit', `forget ${one}`, 'unlock']);
     expect(peers[master]).toEqual(['10.213.0.4', '10.213.0.3']);
     expect(snapshot.config.cluster!.nodes[0]).toEqual(node('worker-1', three, '10.213.0.4'));
     expect(result.lines).toEqual(['Replaced worker-1. App files do not change.']);
+  });
+
+  test('an App that only keeps its previous release there is moved for rollback, and removal says it is lost', async () => {
+    snapshot.config.apps.push(app('old', { master: 1 }));
+    records = [{ app: 'old', current: 'blue', nodes: ['worker-1'], left: [] }];
+    const file = await hostFile(three);
+    expect((await cli('replace', 'worker-1', '--to', file)).lines.join('\n')).toContain('old      its previous release is prepared there for app rollback');
+    expect((await cli('remove', 'worker-1')).lines.join('\n')).toContain('old      only its previous release is there; app rollback loses those replicas');
+    await cli('replace', 'worker-1', '--to', file, '--apply');
+    expect(log.filter(l => l.startsWith('relocate')).map(l => l.split(' ')[1])).toEqual(['api', 'old']);
   });
 
   test('a dead old host does not stop it', async () => {
@@ -337,6 +385,16 @@ describe('node commands: what a rerun, a second machine and a half-removed App m
     expect(log.indexOf('commit')).toBeLessThan(log.indexOf(`forget ${one}`));
   });
 
+  test('repairing a link keeps the endpoint the node was added with', async () => {
+    withNodes([{ ...node('worker-1', one, '10.213.0.2'), endpoint: '10.0.0.7' }]);
+    const file = await hostFile(one);
+    expect((await cli('add', 'worker-1', '--to', file)).lines.join('\n')).toContain('Keeps the endpoint 10.0.0.7');
+    await cli('add', 'worker-1', '--to', file, '--apply');
+    expect(snapshot.config.cluster!.nodes[0]!.endpoint).toBe('10.0.0.7');
+    await cli('add', 'worker-1', '--to', file, '--endpoint', one, '--apply');
+    expect(snapshot.config.cluster!.nodes[0]!.endpoint).toBe(one);
+  });
+
   test('a key path is not saved, and a node without one gets the connection key', async () => {
     const file = join(dir, 'keyed.json');
     await writeFile(file, JSON.stringify({ ssh: { ...ssh(one), identityFile: '/keys/worker' }, originIp: one }));
@@ -357,15 +415,15 @@ test('a move restarts only what it stopped, never a generation that was deployed
 cd '${root}'
 case "$1" in
   ps) app=; for a in "$@"; do case "$a" in label=io.2server.app=*) app="\${a##*=}";; esac; done
-      for n in $(ls up); do read -r a g < "all/$n"; if [ -z "$app" ]; then echo "$n"; elif [ "$a" = "$app" ]; then echo "$g"; fi; done;;
-  inspect) n="\${@: -1}"; [ -f "all/$n" ] || exit 1; [ "$2" != -f ] || cat "all/$n";;
+      for n in $(ls up); do read -r a g id < "all/$n"; if [ -z "$app" ]; then case "$*" in *Label*app*) echo "$n|$id|$a|$g";; *) echo "$n";; esac; elif [ "$a" = "$app" ]; then echo "$g"; fi; done;;
+  inspect) n="\${@: -1}"; [ -f "all/$n" ] || exit 1; read -r a g id < "all/$n"; case "$*" in *.Id*) echo "$id";; *-f*) echo "$a $g";; esac;;
   stop) rm -f "up/$2";;
   start) touch "up/$2";;
 esac
 `);
     await chmod(join(root, 'bin/docker'), 0o755);
-    const container = async (name: string, generation: string) => {
-      await writeFile(join(root, 'all', name), `api ${generation}\n`);
+    const container = async (name: string, generation: string, id = name) => {
+      await writeFile(join(root, 'all', name), `api ${generation} id-${id}\n`);
       await writeFile(join(root, 'up', name), '');
     };
     const bash = async (text: string) => {
@@ -373,21 +431,32 @@ esac
         stdin: new Blob([text.replaceAll('/opt/2server', root)]), stdout: 'pipe', stderr: 'pipe' });
       const err = await new Response(p.stderr).text();
       expect(await p.exited, err).toBe(0);
+      return (await new Response(p.stdout).text()).trim();
     };
     const up = async () => [...new Bun.Glob('*').scanSync(join(root, 'up'))].sort();
     await container('blue', 'blue');
-    await bash(stopAppsScript('prod', '', 'first'));
+    // Left by a failed release: stopped with the rest, never started in place of what served.
+    await container('a-candidate', 'green');
+    await bash(stopAppsScript('prod', '', 'first', { api: 'blue' }));
     expect(await up()).toEqual([]);
+    expect(await Bun.file(join(root, 'move-stopped')).text()).toBe('blue id-blue\n');
+    await rm(join(root, 'all/a-candidate'));
     // The worker was lost at the end of that move, and the App was deployed again.
     await container('green', 'green');
     await bash(startAppsScript(''));
     expect(await up()).toEqual(['green']);
-    await writeFile(join(root, 'move-stopped'), 'blue\n');
+    await writeFile(join(root, 'move-stopped'), 'blue id-blue\n');
     await writeFile(join(root, 'move-stopped.move'), 'first\n');
-    await bash(stopAppsScript('prod', '', 'second'));
+    await bash(stopAppsScript('prod', '', 'second', { api: 'green' }));
     expect(await up()).toEqual([]);
-    await bash(startAppsScript(''));
+    expect(await bash(startAppsScript(''))).toBe('');
     expect(await up()).toEqual(['green']);
+    // Two deploys on the new master made another container under the recorded name.
+    await bash(stopAppsScript('prod', '', 'third', { api: 'green' }));
+    await container('green', 'green', 'newer');
+    await rm(join(root, 'up/green'));
+    expect(await bash(startAppsScript(''))).toBe('api');
+    expect(await up()).toEqual([]);
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
@@ -401,6 +470,7 @@ describe('server move with workers', () => {
   const lostError = () => new CommandError('ssh exited 255', 'ssh', 255);
 
   Object.assign(moveFakes, {
+    appRecords: () => [],
     workerScript: (c: Config, text: string) => {
       const host = address(c), worker = workers[host]!;
       const what = text.includes('move-stopped.new') ? 'stop' : text.includes('mv /opt/2server/move-started /opt/2server/move-stopped') ? 'reopen'

@@ -35,7 +35,7 @@ const appCompose = (name: string) => {
     networks: { web: { external: true, name: 'web' } }, volumes: { files: { external: true, name: `${name}-files` } } };
 };
 const caddyProject = { name: 'edge', services: { caddy: { image: 'caddy:2.10.2-alpine', container_name: 'caddy', restart: 'unless-stopped', ports: ['80:80', '443:443'],
-  volumes: ['./Caddyfile:/etc/caddy/Caddyfile:ro', './upstreams:/etc/caddy/upstreams:ro', './certs:/certs:ro', 'caddy_data:/data'], networks: ['web'] } },
+  volumes: ['./Caddyfile:/etc/caddy/Caddyfile:ro', './upstreams:/etc/caddy/upstreams:ro', './certs:/certs:ro', 'caddy_data:/data', '/config'], networks: ['web'] } },
   volumes: { caddy_data: {} }, networks: { web: { external: true, name: 'web' } } };
 const caddyfile = `import /etc/caddy/upstreams/*.caddy
 
@@ -198,9 +198,13 @@ docker run -d --name cron-runner --restart unless-stopped busybox:1.37 sleep 864
     await serves(b, ['first', 'second']);
     await part('finish', async () => {
       const listed = ok(await run(['server', 'move', 'finish', '--json'])).json.data;
-      // Nothing of 2server's own is reported as not copied.
-      expect(listed.uncopied).toEqual([]);
-      ok(await run(['server', 'move', 'finish', '--apply', '--json']));
+      // The Caddy project gives /config a volume without a name, where Caddy saves its config.
+      // Nothing else is reported: neither 2server's own data nor the moved containers.
+      expect(listed.uncopied).toEqual([{ item: expect.stringMatching(/^volume:[0-9a-f]{64}$/), bytes: expect.any(Number), what: 'unnamed volume of caddy at /config' }]);
+      const refused = await run(['server', 'move', 'finish', '--apply', '--json']);
+      expect([refused.code, refused.json.error.code]).toEqual([3, 'E_CONFIRM']);
+      expect((await onA('ls -A /opt/edge | wc -l')).trim()).not.toBe('0');
+      ok(await run(['server', 'move', 'finish', '--discard', listed.uncopied[0].item, '--apply', '--json']));
     });
     expect((await onA('ls -A /opt/edge | wc -l')).trim()).toBe('0');
     expect(await running(a)).not.toContain('prod-shop-blue');

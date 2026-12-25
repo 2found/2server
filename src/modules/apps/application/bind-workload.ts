@@ -1,18 +1,24 @@
 import { join } from 'node:path';
 import { CliError } from '../../../shared/domain/errors';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
+import type { ClusterNode } from '../../cluster/domain/schema';
 import { type Config } from '../../config/application/config';
 import { resolveBindings } from '../../extensions/application/bindings';
 import { workerNodes } from '../domain/placement';
 import { appSchema,type App } from '../domain/schema';
 
 import { volumeName,type Color } from "../domain/workload";
+export function placedNode(c:Config,a:Pick<App,'name'>,node:string):ClusterNode {
+ const found=c.cluster?.nodes.find(n=>n.name===node);
+ if(!found)throw new CliError('E_UNKNOWN_NODE',`${a.name}: placement names ${node}, which is not a node of ${c.name}`,{exit:2,hint:'List them with 2srv node list'});
+ return found;
+}
 // Placement names infrastructure the schema cannot see. Checked here, so a
 // source plan fails on an unknown node or an unexposed binding.
 export function assertPlacement(c:Config,a:App):void {
  for(const node of workerNodes(a)) {
-  if(!c.cluster?.nodes.some(n=>n.name===node))throw new CliError('E_UNKNOWN_NODE',`${a.name}: placement names ${node}, which is not a node of ${c.name}`,{exit:2});
-  if(Object.keys(a.bindings).length)resolveBindings(c,a.bindings,node);
+  placedNode(c,a,node);
+  if(Object.keys(a.bindings).length)resolveBindings(c,a.bindings,node,a.name);
  }
 }
 // Only infrastructure identities are inherited from VM state. Desired fields

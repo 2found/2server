@@ -4,9 +4,10 @@ import { acquire,commitSnapshot,fetchSnapshot,release } from '../../control/appl
 import { resolveOrigin } from '../../domains/infrastructure/origin';
 import { setupHost } from '../../server/application/setup';
 import { ensureLinkHost,linkStatus,removeLink,setLinkPeers,waitForHandshake } from '../infrastructure/link';
-import { placedApps,relocateReplicas } from '../../apps/application/placed';
+import { appRecords,placedApps,relocateReplicas } from '../../apps/application/placed';
 
 export const clusterOperations = {
   remote, setupHost, ensureLinkHost, setLinkPeers, waitForHandshake, linkStatus, removeLink,
-  acquire, release, fetchSnapshot, commitSnapshot, resolveOrigin, placedApps, relocateReplicas,
+  sleep: (ms: number) => Bun.sleep(ms),
+  acquire, release, fetchSnapshot, commitSnapshot, resolveOrigin, placedApps, relocateReplicas, appRecords,
 };

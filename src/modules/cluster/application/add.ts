@@ -15,7 +15,7 @@ async function plan(m: Master, o: AddOptions): Promise<{join: JoinPlan; existing
   const found = m.host.cluster?.nodes.find(n => n.name === o.name);
   if (found && !sameMachine(found.ssh, o.target.ssh))
     throw new CliError('E_NODE_IN_USE', `${o.name} is already a node at another SSH target`, {exit: 3, hint: `To move it to new hardware: 2srv node replace ${o.name} --to FILE --apply`});
-  return {join: await planJoin(m, o.name, o.target, o.endpoint, found?.address), existing: !!found};
+  return {join: await planJoin(m, o.name, o.target, o.endpoint ?? found?.endpoint, found?.address), existing: !!found};
 }
 
 const data = ({join}: {join: JoinPlan}) => ({
@@ -33,6 +33,8 @@ export async function addNode(o: AddOptions): Promise<CommandResult> {
       `  Opens an encrypted link: master ${masterAddress(join.network.cidr)}, ${o.name} ${join.node.address} (UDP ${join.network.port}, outbound only)`,
       join.registries.length ? `  Copies registry logins for: ${join.registries.join(', ')}` : '  Copies no registry logins: the master has none stored',
       first ? '  First worker: also installs wireguard-tools on the master. Running Apps are not restarted.' : '  Running Apps are not restarted.',
+      ...(planned.existing && o.target.originIp && o.target.originIp !== join.node.endpoint
+        ? [`  Keeps the endpoint ${join.node.endpoint}; pass --endpoint ${o.target.originIp} to use the file's address`] : []),
       ...unsavedKey(m.host, o.name, o.target.ssh),
       'Nothing changed. Pass --apply to run it.',
     ]};

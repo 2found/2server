@@ -179,8 +179,11 @@ def uncopied(name, trees, keep, edge):
             size = weigh(path, mounted)
             if size is not None:
                 items.append({'item': 'path:' + path, 'bytes': size, 'what': ''})
-    original = json.loads(read_file(CONTROL + '/move.json') or '{}').get('originalRevision')
+    journal = json.loads(read_file(CONTROL + '/move.json') or '{}')
+    original = journal.get('originalRevision')
     config = read_file(CONTROL + '/revisions/' + original + '/snapshot.json') if original else None
+    # A wipe that got past its check has deleted that revision; containers were settled then.
+    wiping = bool(original) and config is None
     moved = json.loads(config)['config'] if config else {}
     disks = [d['mountPath'] for d in moved.get('disks', [])]
     # The listing is asked with the saved connection only, which names no edge container.
@@ -189,7 +192,11 @@ def uncopied(name, trees, keep, edge):
     adopted = {n for a in moved.get('apps', []) for n in (a.get('compose') or {}).get('containers', {}).values()}
     def project(c):
         return (c['Config'].get('Labels') or {}).get('com.docker.compose.project')
-    proxy = next((project(c) for c in containers() if is_edge(c, edge)), None) if moved.get('edge', {}).get('mode') == 'existing' else None
+    existing = moved.get('edge', {}).get('mode') == 'existing'
+    proxy = next((project(c) for c in containers() if is_edge(c, edge)), None) if existing else None
+    # The move stopped it; one that was down before was never asked about.
+    def carried(c):
+        return c['State']['Running'] or (c['State'].get('FinishedAt') or '')[:19] >= (journal.get('frozenAt') or '')[:19]
     for folder in [ROOT] + [d for d in disks if not d.startswith(ROOT + '/')]:
         if os.path.isdir(folder):
             scan(folder)
@@ -197,14 +204,16 @@ def uncopied(name, trees, keep, edge):
     used, unnamed = set(), {}
     for c in containers():
         # Stopped before the move, so nothing asked about it.
-        if not staying(c, edge, keep) and not is_edge(c, edge) and not ours(name, c) and container_name(c) not in adopted and not (proxy and project(c) == proxy):
+        if not wiping and not staying(c, edge, keep) and not is_edge(c, edge) and not ours(name, c) \
+                and container_name(c) not in adopted and not (proxy and project(c) == proxy and carried(c)):
             items.append({'item': 'container:' + container_name(c), 'bytes': 0, 'what': 'a stopped container 2server does not manage'})
         for m in c['Mounts']:
             if m['Type'] != 'volume':
                 continue
             if staying(c, edge, keep):
                 used.add(m.get('Name'))
-            elif is_edge(c, edge):
+            # Our own Caddy keeps nothing there; an operator's may.
+            elif is_edge(c, edge) and not existing:
                 listed.add(m.get('Name'))
             elif hashed.fullmatch(m.get('Name') or ''):
                 unnamed[m['Name']] = container_name(c) + ' at ' + m['Destination']

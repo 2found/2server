@@ -40,13 +40,19 @@ async function each(m: MoveRun, nodes: ClusterNode[], failed: string, step: (nod
 }
 
 export async function stopWorkers(m: MoveRun): Promise<void> {
-  await each(m, workersOf(m.from), 'did not stop its Apps', (node, guard) => run(m.from, node, stopAppsScript(m.journal.server, guard, m.journal.id)));
+  const nodes = workersOf(m.from);
+  if (!nodes.length) return;
+  const serving = Object.fromEntries((await ops.appRecords(m.from)).filter(r => r.current).map(r => [r.app, r.current]));
+  await each(m, nodes, 'did not stop its Apps', (node, guard) => run(m.from, node, stopAppsScript(m.journal.server, guard, m.journal.id, serving)));
 }
 export async function reopenWorkers(m: MoveRun): Promise<void> {
   await each(m, workersOf(m.from), 'did not stop the Apps it ran on the new VM', (node, guard) => run(m.from, node, reopenAppsScript(m.journal.server, guard)));
 }
 export async function startWorkers(m: MoveRun, nodes: ClusterNode[]): Promise<void> {
-  await each(m, nodes, 'did not start its Apps', (node, guard) => run(m.from, node, startAppsScript(guard)));
+  await each(m, nodes, 'did not start its Apps', async (node, guard) => {
+    const replaced = [...new Set((await run(m.from, node, startAppsScript(guard))).split('\n').filter(Boolean))];
+    if (replaced.length) warn(m, `${node.name}: ${replaced.join(', ')} ${replaced.length === 1 ? 'was' : 'were'} deployed again since the move and did not start there; deploy ${replaced.length === 1 ? 'it' : 'them'} from here`);
+  });
 }
 
 // Points each worker at `master`, and reports the ones whose handshake does not come.

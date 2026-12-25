@@ -66,7 +66,7 @@ test('a worker without an exposed port is told what to add', () => {
   withSecrets();
   const c = configSchema.parse(server({ cluster, extensionApps: { cache: redis() }, apps: [app] }));
   try {
-    resolveBindings(c, c.apps[0]!.bindings, 'worker-1');
+    resolveBindings(c, c.apps[0]!.bindings, 'worker-1', 'api');
     throw new Error('expected E_NOT_EXPOSED');
   } catch (error) {
     expect((error as CliError).code).toBe('E_NOT_EXPOSED');

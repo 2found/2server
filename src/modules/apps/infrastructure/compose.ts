@@ -9,7 +9,7 @@ import { preDeployScript } from './pre-deploy';
 import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from './rollout';
 import { desiredService,ensureVolume } from './workload';
 
-type Template = {name: string; services: Record<string, any>; networks?: Record<string, any>; volumes?: Record<string, any>; 'x-2server': {owner: string; app: string; current: string; previous: string; specs: Record<string, App>}};
+type Template = {name: string; services: Record<string, any>; networks?: Record<string, any>; volumes?: Record<string, any>; 'x-2server': {owner: string; app: string; current: string; previous: string; specs: Record<string, App>; literal?: true}};
 export const composeOperations = {remote, upload};
 const root = (a: App) => `/opt/2server/apps/${a.name}`;
 const stateFile = (c: Config, a: App) => join(operatorState(c.name), 'compose', a.name, 'template.json');
@@ -22,6 +22,31 @@ async function saveTemplate(c: Config, a: App, t: Template) {
 async function template(c: Config, a: App): Promise<Template> {
   const t = await Bun.file(stateFile(c,a)).json() as Template;
   if (t['x-2server']?.owner !== c.name || t['x-2server']?.app !== a.name) throw new Error('Compose template ownership mismatch');
+  return literalTemplate(t);
+}
+// `docker compose config` writes every dollar twice. A template holds plain text
+// and is escaped once, when it is rendered.
+function plain(v: any): any {
+  if (typeof v === 'string') return v.replaceAll('$$', () => '$');
+  if (Array.isArray(v)) return v.map(plain);
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, plain(x)]));
+  return v;
+}
+const plainService = (s: any) => ({...plain(s), ...(s.environment === undefined ? {} : {environment: s.environment})});
+// Templates saved before `literal` keep what adoption captured, still doubled,
+// except the environment (taken from the container) and the services a source
+// file has replaced since.
+function literalTemplate(t: Template): Template {
+  const meta = t['x-2server'];
+  if (meta.literal) return t;
+  const replaced = !!meta.specs[meta.current]?.compose?.runtime;
+  for (const color of ['blue','green'] as const) {
+    const p = meta.specs[color]?.compose, name = (p ?? Object.values(meta.specs)[0]?.compose)?.services[color];
+    const s = name ? t.services[name] : undefined;
+    if (!s || replaced || (s.labels?.['io.2server.runtime'] === 'compose' && (p?.generated || p?.runtime))) continue;
+    t.services[name!] = plainService(s);
+  }
+  meta.literal = true;
   return t;
 }
 export function ownership(c: Config, a: App) {
@@ -121,7 +146,7 @@ active_env=dict(row.split('=',1) for row in active['Config']['Env'])
 source_env=services[p['services'][color]].get('environment',{})
 for other in p['services'].values():
     declared=services[other].get('environment',{})
-    overrides={k:v for k,v in declared.items() if k in source_env and v!=source_env[k]}
+    overrides={k:v.replace('$$','$') if isinstance(v,str) else v for k,v in declared.items() if k in source_env and v!=source_env[k]}
     services[other]['environment']={**active_env,**overrides}
 services[p['services'][color]]['environment']=active_env
 image=json.loads(output(['docker','image','inspect',active['Image']]))[0]
@@ -140,14 +165,15 @@ PY`);
   const a=appSchema.parse({...input,image:captured.image,compose:{...p,sourceFiles:undefined}});
   const color=captured.color as 'blue'|'green';
   delete captured.color; delete captured.image;
-  const t: Template={...captured,'x-2server':{owner:c.name,app:a.name,current:color,previous:'',specs:{[color]:a}}};
+  captured.services=Object.fromEntries(Object.entries(captured.services).map(([name,s])=>[name,plainService(s)]));
+  const t: Template={...captured,'x-2server':{owner:c.name,app:a.name,current:color,previous:'',specs:{[color]:a},literal:true}};
   validateTemplate(t,a);
   await composeOperations.remote(c, `set -euo pipefail
 ${composeProbe(c,a,p.containers[color])}
 if test -f ${root(a)}/owner; then test "$(cat ${root(a)}/owner)" = ${quote(c.name)}; fi
 if test -f ${root(a)}/current; then test "$(cat ${root(a)}/current)" = ${quote(color)}; fi`);
   await saveTemplate(c,a,t);
-  await composeOperations.upload(c, {'compose.json':JSON.stringify(t),'owner':c.name,'current':color,'previous':'',[`${color}.json`]:JSON.stringify(a)},root(a));
+  await composeOperations.upload(c, {'compose.json':renderCompose(t),'owner':c.name,'current':color,'previous':'',[`${color}.json`]:JSON.stringify(a)},root(a));
   // Recheck after capture so concurrent legacy rollout cannot become the desired baseline.
   await composeOperations.remote(c, `set -euo pipefail
 ${ownership(c,a)}
@@ -368,7 +394,7 @@ export async function deployCompose(c: Config,a: App,env: string,hookSecrets='\n
   // escape them only in the rendered runtime document below.
   if(!p.runtime && !p.generated) for (const row of env.split('\n').filter(Boolean)) { const i=row.indexOf('='); service.environment ??={}; service.environment[row.slice(0,i)]=row.slice(i+1); }
   service.labels={...service.labels,'io.2server.owner':c.name,'io.2server.app':a.name,'io.2server.generation':color,'io.2server.runtime':'compose','io.2server.cloud-metadata':(a.labels['cloud-metadata']==='allow')?'allow':'deny'};
-  t['x-2server']={owner:c.name,app:a.name,current:color,previous:old,specs:{...t['x-2server'].specs,[color]:a}};
+  t['x-2server']={owner:c.name,app:a.name,current:color,previous:old,specs:{...t['x-2server'].specs,[color]:a},literal:true};
   validateTemplate(t,a);
   // Older adopted templates get the native baseline on their next rollout.
   // Only the candidate is recreated; the running generation is untouched.

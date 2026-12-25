@@ -36,15 +36,26 @@ function explain(node: NodeStatus, all: NodeStatus[]): string[] {
   return ['', [what, ...effects].join(' '), ...(node.problem === 'unreachable' ? [`Remove it: 2srv node remove ${node.name} --lost --apply`] : [])];
 }
 
+const doubled = (c: Config, app: string) => c.apps.find(a => a.name === app)?.kind === 'worker' ? ' It does the same work as the serving one.' : '';
+function leftoverLines(c: Config, node: NodeStatus): string[] {
+  return node.apps.flatMap(a => (a.leftovers ?? []).map(l => {
+    const there = l.state === undefined ? 'may still be' : l.state === 'running' ? 'still runs' : `is still (${l.state})`;
+    const what = l.recorded ? 'a release that did not finish left it' : 'an earlier release still draining, or one that did not finish';
+    return `${l.container} of ${a.name} ${there} on ${node.name} without traffic: ${what}.${l.state === 'running' || l.state === undefined ? doubled(c, a.name) : ''}\n  Remove it on ${node.name}: docker rm -f ${l.container}`;
+  }));
+}
+
 export async function nodeStatus(ssh: Config['ssh'], name?: string): Promise<CommandResult> {
   const {host: c} = await openMaster(ssh);
   if (name && name !== 'master') findNode(c, name);
   const all = await nodeStatuses(c);
   const nodes = name ? all.filter(n => n.name === name) : all;
-  const sick = nodes.filter(n => n.problem);
+  const sick = nodes.filter(n => n.problem), leftovers = nodes.flatMap(n => leftoverLines(c, n));
   return {command: 'node status', server: c.name, data: {nodes},
-    warnings: sick.map(n => `${n.name} ${n.problem === 'unreachable' ? 'is unreachable' : n.problem === 'link down' ? 'has no link to the master' : 'does not answer as this node'}`),
+    warnings: sick.map(n => `${n.name} ${n.problem === 'unreachable' ? 'is unreachable' : n.problem === 'link down' ? 'has no link to the master' : 'does not answer as this node'}`)
+      .concat(nodes.flatMap(n => n.apps.flatMap(a => (a.leftovers ?? []).filter(l => l.recorded).map(l => `${n.name}: ${l.container} was left by a release of ${a.name} that did not finish`)))),
     lines: [...table([['NODE', 'ADDRESS', 'LINK', 'APPS'], ...nodes.map(n =>
       [n.name, n.address, linkText(n), n.apps.map(a => `${a.name} ${a.running}/${a.wanted}`).join(', ') || '-'])], [11, 13, 14]),
-    ...sick.flatMap(n => explain(n, all))]};
+    ...sick.flatMap(n => explain(n, all)),
+    ...(leftovers.length ? ['', ...leftovers.flatMap(l => l.split('\n'))] : [])]};
 }

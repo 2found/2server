@@ -1,6 +1,4 @@
-import { placementOf } from '../../apps/domain/placement';
 import { defaultNetwork,masterAddress } from '../../cluster/domain/placement';
-import { resolveBindings } from '../../extensions/application/bindings';
 import { lstat,mkdir,mkdtemp,open,readdir,rm,writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -267,8 +265,6 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    const provisional=await bindWorkload(c,authoritativeApp(doc,'example/app@sha256:'+'a'.repeat(64),runtime),old);
    assertBindings(old,provisional);
    await fileOperations.resolveEnv(provisional,c);
-   // A worker reaches a service only through an exposed port: say so before any change.
-   for(const node of Object.keys(placementOf(provisional)))if(node!=='master')resolveBindings({...c,apps:[provisional]},provisional.bindings,node);
    if(provisional.preDeploy)await fileOperations.resolveEnv({name:provisional.name,env:{},secrets:provisional.preDeploy.secrets??{}},c);
    // Check cross-resource collisions before any registry download.
    configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),provisional]});

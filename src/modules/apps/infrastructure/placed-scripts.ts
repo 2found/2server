@@ -30,6 +30,22 @@ ${body}
 `;
 }
 
+// `left` names containers a failed rollout could not remove, per node.
+export const leftFile = (color: Color) => `$root/${color}.left.json`;
+const writeRecord = (file: string, nodes: Record<string, unknown[]>) =>
+  Object.keys(nodes).length ? `printf '%s\\n' ${quote(JSON.stringify(nodes))} > "${file}"` : `rm -f "${file}"`;
+export const writeLeft = (color: Color, nodes: Record<string, string[]>) => writeRecord(leftFile(color), nodes);
+export const writeNodes = (color: Color, nodes: Record<string, number[]>) => writeRecord(`$root/${color}.nodes.json`, nodes);
+// What the master recorded of every App: the serving colour, and what was left.
+export const recordsScript = `set -euo pipefail
+for d in /opt/2server/apps/*/; do
+  jq -cn --arg app "$(basename "$d")" --arg current "$(cat "$d/current" 2>/dev/null || true)" \\
+    --slurpfile blue <(cat "$d/blue.left.json" 2>/dev/null || true) --slurpfile green <(cat "$d/green.left.json" 2>/dev/null || true) \\
+    --slurpfile nodes <(cat "$d/blue.nodes.json" "$d/green.nodes.json" 2>/dev/null || true) \\
+    '{app: $app, current: $current, nodes: ([$nodes[] | keys[]] | unique), left: [($blue[], $green[]) | to_entries[] | {node: .key, containers: .value}]}'
+done | jq -cs .
+`;
+
 // Removes containers of one colour by name, refusing any this server does not own.
 export function removeContainers(c: Config, a: App, color: Color, names: string[]): string {
   return `for n in ${words(names)}; do
@@ -133,13 +149,13 @@ ${deleteRoot ? 'rm -rf "$root"' : ''}`;
 }
 
 export function stateScript(a: App): string {
-  const files = ['blue', 'green'].flatMap(color => [[color, `${color}.json`], [`${color}Nodes`, `${color}.nodes.json`]]);
+  const files = ['blue', 'green'].flatMap(color => [[color, `${color}.json`], [`${color}Nodes`, `${color}.nodes.json`], [`${color}Left`, `${color}.left.json`]]);
   return `set -euo pipefail
 root=${appRoot(a)}
 saved() { if [ -s "$root/$1" ]; then cat "$root/$1"; else echo null; fi; }
 jq -cn --arg current "$(cat "$root/current" 2>/dev/null || true)" --arg previous "$(cat "$root/previous" 2>/dev/null || true)" \\
   ${files.map(([key, file]) => `--slurpfile ${key} <(saved ${file})`).join(' ')} \\
-  '{current: $current, previous: $previous, blue: {app: $blue[0], nodes: ($blueNodes[0] // {})}, green: {app: $green[0], nodes: ($greenNodes[0] // {})}}'
+  '{current: $current, previous: $previous, blue: {app: $blue[0], nodes: ($blueNodes[0] // {}), left: ($blueLeft[0] // {})}, green: {app: $green[0], nodes: ($greenNodes[0] // {}), left: ($greenLeft[0] // {})}}'
 `;
 }
 
@@ -166,9 +182,6 @@ export const forgetPortsScript = (a: App) => `${portsLock}
 ${writePorts('del(.[$app])', `--arg app ${a.name}`)}
 `;
 
-export function writeNodes(color: Color, nodes: Record<string, number[]>): string {
-  return Object.keys(nodes).length ? `printf '%s\\n' ${quote(JSON.stringify(nodes))} > "$root/${color}.nodes.json"` : `rm -f "$root/${color}.nodes.json"`;
-}
 export function makeCurrent(color: Color, previous: string): string {
   return `printf '%s\\n' ${color} > "$root/current.next"
 printf '%s\\n' ${quote(previous)} > "$root/previous.next"

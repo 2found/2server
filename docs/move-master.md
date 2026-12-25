@@ -154,7 +154,8 @@ secrets, certificates, App env files, data directories, volumes and the containe
 that were part of the server. Disks stay mounted.
 
 Some data is never copied: volumes of Apps you deleted, kept data of removed
-templates, unnamed volumes, and stopped containers that 2server does not manage.
+templates, unnamed volumes (also those of an existing Caddy),
+and containers that 2server does not manage and that were stopped before the move.
 It would be lost with the old VM, so `finish` lists it with sizes and deletes
 nothing until you name every item. Copy what you still need first.
 

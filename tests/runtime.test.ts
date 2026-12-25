@@ -232,8 +232,6 @@ integration(
         "--name",
         ctr,
         "-v",
-        `${root}:/etc/2server:ro`,
-        "-v",
         `${root}/Caddyfile:/etc/caddy/Caddyfile:ro`,
         "caddy:2-alpine",
       ]);
@@ -248,12 +246,16 @@ integration(
       // Run the production switch script against real Docker/Caddy. GNU mv is
       // required on macOS, where BSD mv does not support -T.
       const mv = process.platform === "darwin" ? "gmv" : "mv";
+      // The tree is copied in, as a Linux host's bind mount would show it: file
+      // sharing on macOS cannot read a symlink that was just renamed over
+      // another, and Caddy takes the sites it cannot see for none at all.
+      const sync = `tar -C ${root} -cf - apps releases current | docker exec -i ${ctr} sh -c 'mkdir -p /etc/2server && tar -C /etc/2server -xf -'`;
       const script = (release: string, merge = false) =>
         activateScript(c, release, merge)
           .replaceAll("/opt/2server/edge", root)
           .replace("/var/lock/2server-edge.lock", join(root, "edge.lock"))
           .replaceAll("mv -Tf", `${mv} -Tf`)
-          .replace("docker exec", "sleep 1\ndocker exec");
+          .replace("docker exec", `${sync}\ndocker exec`);
       await expect(run(["bash", "-se"], script("bad"))).rejects.toThrow();
       expect(await readlink(join(root, "current"))).toBe("releases/initial");
       await run(["bash", "-se"], script("good"));

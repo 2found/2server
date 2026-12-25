@@ -33,7 +33,7 @@ export function validateBindings(c: Config) {
   // Dropping an expose must not silently cut off the workers that use it.
   for (const a of c.apps) for (const node of c.cluster?.nodes ?? []) {
     if (!placementOf(a)[node.name]) continue;
-    for (const [key, ref] of Object.entries(a.bindings)) if (provider(c, ref).output.type !== 'secret') clusterAddress(c, a.bindings, key, node.name);
+    for (const [key, ref] of Object.entries(a.bindings)) if (provider(c, ref).output.type !== 'secret') clusterAddress(c, a.bindings, key, node.name, a.name);
   }
   orderedExtensions(c);
 }
@@ -58,23 +58,23 @@ export function assertExtensionUnused(c: Config, name: string) {
   if (consumers.length) throw new Error(`Extension ${name} is used by ${consumers.map(a => a.name).join(', ')}; remove its bindings first`);
 }
 // The port a binding connects to from a worker, on the master's cluster address.
-function clusterAddress(c: Config, bindings: Bindings, key: string, node: string): {host: string; port: number} {
+function clusterAddress(c: Config, bindings: Bindings, key: string, node: string, app = key): {host: string; port: number} {
   const ref = bindings[key]!, name = keyOf(ref.extension, c), port = exposedPort(c, name);
   if (port !== undefined && c.cluster) return {host: masterAddress(c.cluster.cidr), port};
   const ext = extensionFor(c, name), output = ext?.outputs?.[ref.output];
   const exposable = !!output && output.type !== 'secret' && !!(c.extensions.services[name]
     || c.extensionApps[name] && Object.values(ext!.outputs ?? {}).some(o => o.type === 'connection'));
-  const app = c.apps.find(a => a.bindings === bindings)?.name ?? key;
   throw new CliError('E_NOT_EXPOSED', `${app} on ${node} binds to ${ref.extension}, which only the master can reach`,
     {exit: 2, hint: exposable && 'port' in output! ? `Add to ${ref.extension}.yaml:  expose: {cluster: ${output.port}}`
       : `${ref.extension} cannot be exposed to workers; place this App on the master`});
 }
 
-export function resolveBindings(c: Config, bindings: Bindings, node = 'master'): Record<string, string> {
+// `app` names the App in an error; without it the binding's key does.
+export function resolveBindings(c: Config, bindings: Bindings, node = 'master', app?: string): Record<string, string> {
   return Object.fromEntries(Object.entries(bindings).map(([key, ref]) => {
     // A worker hears that a target is not exposed, configured or not.
     const target = extensionFor(c, keyOf(ref.extension,c));
-    if (node !== 'master' && !(target && extensionSpec(c, target))) clusterAddress(c, bindings, key, node);
+    if (node !== 'master' && !(target && extensionSpec(c, target))) clusterAddress(c, bindings, key, node, app);
     const { ext, output } = provider(c, ref);
     const spec = extensionSpec(c, ext) as Record<string, unknown>;
     const field = (name: string) => {
@@ -86,7 +86,7 @@ export function resolveBindings(c: Config, bindings: Bindings, node = 'master'):
     // On the master a container name; from a worker the exposed cluster port.
     const {host, port} = node === 'master'
       ? {host: extensionProject(ext.context?.(c)??c, output.container ?? (ext.context?.(c).instance?.template??ext.name)), port: output.port}
-      : clusterAddress(c, bindings, key, node);
+      : clusterAddress(c, bindings, key, node, app);
     let credentials = '', path = '';
     if (output.type === 'connection') {
       const user = encodeURIComponent(output.usernameField ? field(output.usernameField) : output.username ?? '');

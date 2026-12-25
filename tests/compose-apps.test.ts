@@ -61,6 +61,49 @@ test('adoption persists private exact env; migration gate rejects new image befo
   expect(saved.services['api-blue'].cap_drop).toBeUndefined(); // no active-generation rewrite
  }finally{Object.assign(composeOperations,original);setSessionState();confirmComposeMigrations(false);await rm(dir,{recursive:true,force:true});}
 });
+// What a container gets: Compose reads $$ as one $.
+const compose=(v:any):any=>JSON.parse(JSON.stringify(v).replaceAll('$$',()=>'$'));
+for(const saved of ['captured now','saved by an earlier version'] as const)test(`a command with dollars stays the same over two deploys: ${saved}`,async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'two-compose-dollars-'));const original={...composeOperations};setSessionState(dir);
+ const command=['sh','-c','exec serve "$PORT" $$'],health={test:['CMD-SHELL','test "$PORT"']};
+ const doubled=(v:any):any=>JSON.parse(JSON.stringify(v).replaceAll('$',()=>'$$'));
+ try{
+  const captured=template();
+  for(const s of Object.values(captured.services) as any[])Object.assign(s,{command:doubled(command),healthcheck:doubled(health),environment:{SECRET:'literal-$test'}});
+  const uploads:any[]=[];let live:'blue'|'green'='blue',current:any=appSchema.parse({...a,compose:{...a.compose,sourceFiles:undefined}});
+  composeOperations.upload=async(_c,files)=>{uploads.push(JSON.parse(files['compose.json']));};
+  if(saved==='captured now'){
+   delete captured['x-2server'];
+   composeOperations.remote=async(_c,script)=>script.includes('import json,subprocess')?JSON.stringify({...captured,color:'blue',image:a.image}):'';
+   current=await adoptCompose(c,a);
+   // What adoption leaves on the VM is a file Compose reads as the same App.
+   expect(compose(uploads.pop()).services['api-blue']).toMatchObject({command,healthcheck:health,environment:{SECRET:'literal-$test'}});
+  } else {
+   // The first deploy of the earlier version labelled green and kept its doubled command.
+   captured.services['api-green'].labels={'io.2server.runtime':'compose'};
+   captured['x-2server']={owner:'test',app:'api',current:'green',previous:'blue',specs:{blue:current,green:current}};live='green';
+   await mkdir(join(dir,'compose/api'),{recursive:true});await Bun.write(join(dir,'compose/api/template.json'),JSON.stringify(captured));
+  }
+  composeOperations.remote=async(_c,script)=>isLiveRead(script)?liveReply(live,current):'';
+  for(let i=0;i<3;i++){
+   await deployCompose(c,current,'');live=live==='blue'?'green':'blue';
+   expect(compose(uploads.pop()).services[`api-${live}`]).toMatchObject({command,healthcheck:health,environment:{SECRET:'literal-$test'}});
+  }
+ }finally{Object.assign(composeOperations,original);setSessionState();await rm(dir,{recursive:true,force:true});}
+});
+test('a service rendered from a source file by an earlier version is already plain text',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'two-compose-plain-'));const original={...composeOperations};setSessionState(dir);
+ try{
+  const t=template(),generated=appSchema.parse({...a,compose:{...a.compose,sourceFiles:undefined,generated:true}});
+  Object.assign(t.services['api-blue'],{command:['echo','$$'],labels:{'io.2server.runtime':'compose'}});t.services['api-green'].command=['echo','$$HOME'];
+  t['x-2server'].specs={blue:generated};
+  await mkdir(join(dir,'compose/api'),{recursive:true});await Bun.write(join(dir,'compose/api/template.json'),JSON.stringify(t));
+  let uploaded:any;composeOperations.upload=async(_c,files)=>{uploaded=JSON.parse(files['compose.json']);};
+  composeOperations.remote=async(_c,script)=>isLiveRead(script)?liveReply('blue',generated):'';
+  await deployCompose(c,appSchema.parse({...a,compose:{...a.compose,sourceFiles:undefined}}),'');
+  expect(uploaded.services['api-blue'].command).toEqual(['echo','$$$$']);expect(uploaded.services['api-green'].command).toEqual(['echo','$$HOME']);
+ }finally{Object.assign(composeOperations,original);setSessionState();await rm(dir,{recursive:true,force:true});}
+});
 const dockerTest=process.env.DOCKER_TESTS === '1' ? test : test.skip;
 dockerTest('Compose JSON keeps literal secret dollars in an actual container',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'two-compose-render-'));

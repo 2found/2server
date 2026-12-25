@@ -16,7 +16,6 @@ const app = (more: object = {}): App => appSchema.parse({ name: 'api', image, po
 const key = `${'A'.repeat(43)}=`;
 const node = (n: number) => ({ name: `worker-${n}`, ssh: { kind: 'ssh' as const, host: `w${n}.test`, user: 'root', port: 22 },
   address: `10.213.0.${n + 1}`, endpoint: `198.51.100.${n}`, publicKey: key });
-// config.ts refuses `cluster` until cluster-nodes lands, so it is added after the parse.
 const config = (apps: App[] = []): Config => ({ ...configSchema.parse({ version: 1, name: 'prod', edge: { mode: 'managed' },
   ssh: { kind: 'ssh', host: 'master.test', user: 'root' } }), apps,
   cluster: clusterSchema.parse({ cidr: '10.213.0.0/24', port: 51820, endpoint: '203.0.113.10', publicKey: key, nodes: [node(1), node(2)] }) });
@@ -24,9 +23,9 @@ const config = (apps: App[] = []): Config => ({ ...configSchema.parse({ version:
 interface Call { host: string; kind: string; script: string }
 let calls: Call[], lines: string[];
 // What the fake VMs answer; a test overrides one step on one host.
-let state: object, answers: (call: Call) => string | undefined;
+let state: ReturnType<typeof serving>, answers: (call: Call) => string | undefined;
 const original = { ...placedOperations };
-const generation = (saved: object | null = null, nodes: Record<string, number[]> = {}) => ({ app: saved, nodes });
+const generation = (saved: object | null = null, nodes: Record<string, number[]> = {}): { app: object | null; nodes: Record<string, number[]>; left?: Record<string, string[]> } => ({ app: saved, nodes });
 const serving = (more: object = {}) => ({ current: 'blue', previous: '', green: generation(),
   blue: generation({ ...app(more), replicas: 1 }, { 'worker-1': [20000], 'worker-2': [20001, 20002] }) });
 
@@ -205,6 +204,59 @@ describe('afterwards', () => {
     expect(route).toContain('two-prod-api-blue:8080 10.213.0.2:20000 {');
     expect(route).not.toContain('10.213.0.3');
     expect(lines.join('\n')).toContain('old containers stay on worker-2');
+  });
+  test('a node declared lost is never contacted', async () => {
+    for (const more of [{}, { kind: 'worker' as const, healthCheck: { command: ['true'] } }]) {
+      state = serving(more); calls = [];
+      await relocateReplicas(config(), app(more), node(2), undefined, { lost: true });
+      expect(of('switch')).toHaveLength(1);
+      expect(calls.filter(c => c.host === 'w2')).toEqual([]);
+    }
+  });
+  test('a candidate that could not be removed is recorded until a deploy on that node removes it', async () => {
+    state = serving();
+    let gone = false;
+    answers = call => {
+      if (call.host === 'w2' && call.kind === 'start') { gone = true; return 'unhealthy\n'; }
+      if (gone && call.host === 'w2') throw new Error('ssh failed (exit 255)');
+      return undefined;
+    };
+    await expect(rolloutPlaced(config(), app())).rejects.toThrow('candidates on worker-2 could not be removed and may still run');
+    const names = ['two-prod-api-green', 'two-prod-api-green-2'];
+    const record = calls.filter(c => c.kind !== 'state' && c.host === 'master' && c.script.includes('green.left.json'));
+    // Once before anything starts, so a killed run is known; once with what stayed.
+    expect(record).toHaveLength(2);
+    expect(record[0]!.script).toContain(JSON.stringify({ master: names.slice(0, 1), 'worker-1': names.slice(0, 1), 'worker-2': names }));
+    expect(calls.indexOf(record[0]!)).toBeLessThan(calls.findIndex(c => c.kind === 'start'));
+    expect(record[1]!.script).toContain(JSON.stringify({ 'worker-2': names }));
+
+    // worker-2 is back and gets fewer replicas; worker-9 is not part of this rollout.
+    answers = () => undefined; calls = [];
+    state = { ...serving(), green: { ...generation(), left: { 'worker-2': names, 'worker-9': ['two-prod-api-green'] } } };
+    await rolloutPlaced(config(), app({ placement: { master: 1, 'worker-1': 1, 'worker-2': 1 } }));
+    for (const name of names) expect(of('prepare').find(c => c.host === 'w2')!.script).toContain(`'${name}'`);
+    expect(of('switch')[0]!.script).toContain(JSON.stringify({ 'worker-9': ['two-prod-api-green'] }));
+    expect(of('switch')[0]!.script).not.toContain('"worker-2":["two-');
+  });
+  test('a relocation whose answer is lost after the switch goes on; before the switch it fails and undoes the copy', async () => {
+    for (const switched of [true, false]) {
+      state = serving(); calls = [];
+      answers = call => {
+        if (call.kind !== 'switch') return undefined;
+        if (switched) state = { ...state, blue: { ...state.blue, nodes: { 'worker-1': [20000] } } };
+        throw new Error('ssh failed (exit 255)');
+      };
+      const done = relocateReplicas(config(), app(), node(2));
+      if (switched) await done; else await expect(done).rejects.toThrow('ssh failed');
+      expect(calls.some(c => c.host === 'w2')).toBe(switched);
+    }
+  });
+  test('open requests on the old node get the drain time before its containers go', async () => {
+    state = serving({ drainSeconds: 45 });
+    await relocateReplicas(config(), app(), node(2));
+    const last = calls.filter(c => c.host === 'w2').at(-1)!.script;
+    expect(last.indexOf('sleep 45')).toBeGreaterThan(0);
+    expect(last.indexOf('sleep 45')).toBeLessThan(last.indexOf('docker rm'));
   });
   test('replacing a node starts there first, then switches to its address', async () => {
     state = serving();
