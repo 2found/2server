@@ -130,6 +130,11 @@ function secretFragments() {
   return fragments = { runs, short: [...short].filter(Boolean) };
 }
 
+// `user:token` in base64, as a registry login is stored.
+function hideEncoded(line: string): string {
+  return line.replace(/[A-Za-z0-9+\/_-]{12,}/g, text => hideFragments(Buffer.from(text, 'base64').toString()).includes(marker) ? marker : text);
+}
+
 function hideFragments(line: string): string {
   const { runs, short } = secretFragments(), at: number[] = [];
   for (let i = 0; i < line.length; i++) if (line[i] !== '\\') at.push(i);
@@ -152,9 +157,16 @@ function redactQuoted(lines: string[]): string[] {
     if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?![\s\S]*-----END )/.test(line)) for (let n = i + 1; body(text[n]); n++) key[n] = true;
     if (/^(?![\s\S]*-----BEGIN )[\s\S]*-----END [A-Z0-9 ]*PRIVATE KEY/.test(line)) for (let n = i - 1; n >= 0 && body(text[n]); n--) key[n] = true;
   });
-  return text.map((line, i) => key[i] ? keyMark : hideFragments(redact(line)))
+  return text.map((line, i) => key[i] ? keyMark : ownLine.test(line) ? line : hideFragments(hideEncoded(redact(line))))
     .filter((line, i, all) => line !== keyMark || all[i - 1] !== keyMark)
     .map(line => quotedMark + line);
+}
+
+// The lines `candidateReport` adds itself, whole: numbers and a state, never a secret.
+const ownLine = /^(?:container [a-z]+, exit code \d+(?:, out of memory)?, restarts \d+|\(a line of \d+ characters is left out\)|\d+ log lines? mentioning a password, token or secret not shown\. The failed container is removed; to read the full log, run the image with the same settings elsewhere\.)$/;
+// How many lines `candidateReport` counted instead of showing.
+export function hiddenLogLines(text: string): number {
+  return [...text.matchAll(/^(?:\| )?(\d{1,2}) log lines? mentioning a password, token or secret not shown\./gm)].reduce((sum, m) => sum + Number(m[1]), 0);
 }
 
 export const maxTailLines = 20, maxTailBytes = 4096, maxQuotedLine = 300;

@@ -5,7 +5,7 @@ import type { Bindings } from '../../../shared/domain/schema';
 import { progress } from '../../../shared/cli/output';
 import { unhealthyHint } from '../../../shared/infrastructure/causes';
 import { remote } from '../../../shared/infrastructure/process';
-import { failureTail } from '../../../shared/infrastructure/redact';
+import { failureTail,hiddenLogLines } from '../../../shared/infrastructure/redact';
 import { nodeConfig, nodeGuard, onHost } from '../../cluster/application/access';
 import type { ClusterNode } from '../../cluster/domain/schema';
 import type { Config } from '../../config/application/config';
@@ -110,7 +110,8 @@ function rolloutError(a: App, failures: { node: string; error: unknown }[], afte
     : error.reason === 'tunnel' ? `${a.name} on ${node} is not reachable from the master through the tunnel`
       : `${a.name} on ${node} did not pass ${a.kind === 'worker' ? 'its health check' : a.healthPath}`);
   const reports = failures.flatMap(({ node, error }) => error instanceof Unready && error.report ? [`${node}:\n${error.report}`] : []);
-  return new CliError(known ? 'E_ROLLOUT_UNHEALTHY' : 'E_FAILED', [`${what.join('; ')}; ${after}`, ...reports].join('\n'), { ...(known ? { hint: unhealthyHint } : {}), details: { nodes: failures.map(f => f.node) } });
+  const hidden = hiddenLogLines(reports.join('\n'));
+  return new CliError(known ? 'E_ROLLOUT_UNHEALTHY' : 'E_FAILED', [`${what.join('; ')}; ${after}`, ...reports].join('\n'), { ...(known ? { hint: unhealthyHint } : {}), details: { nodes: failures.map(f => f.node), ...(hidden ? { hiddenLogLines: hidden } : {}) } });
 }
 // Runs `start` on every target at once and waits for all of them, so a cleanup
 // never races a start still running.

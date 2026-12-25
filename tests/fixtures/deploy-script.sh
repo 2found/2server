@@ -190,7 +190,10 @@ fi
   done
   [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
     { { docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "$new"
-    docker logs --tail 12 "$new" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | awk '{ if (length($0) > 4000) print "(a line of " length($0) " characters is left out)"; else print }'; } 2>/dev/null | sed 's/^/| /' || true; } >&2
+    docker logs --tail 12 "$new" 2>&1 | awk 'tolower($0) ~ /password|secret|token|api[_-]?key|authorization|bearer/ { hidden++; next }
+      length($0) > 4000 { print "(a line of " length($0) " characters is left out)"; next }
+      { print }
+      END { if (hidden) print hidden " log line" (hidden > 1 ? "s" : "") " mentioning a password, token or secret not shown. The failed container is removed; to read the full log, run the image with the same settings elsewhere." }'; } 2>/dev/null | sed 's/^/| /' || true; } >&2
     false; }
 done
 exec 9>/var/lock/2server-edge.lock
@@ -352,7 +355,10 @@ fi
   done
   [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
     { { docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "$new"
-    docker logs --tail 12 "$new" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | awk '{ if (length($0) > 4000) print "(a line of " length($0) " characters is left out)"; else print }'; } 2>/dev/null | sed 's/^/| /' || true; } >&2
+    docker logs --tail 12 "$new" 2>&1 | awk 'tolower($0) ~ /password|secret|token|api[_-]?key|authorization|bearer/ { hidden++; next }
+      length($0) > 4000 { print "(a line of " length($0) " characters is left out)"; next }
+      { print }
+      END { if (hidden) print hidden " log line" (hidden > 1 ? "s" : "") " mentioning a password, token or secret not shown. The failed container is removed; to read the full log, run the image with the same settings elsewhere." }'; } 2>/dev/null | sed 's/^/| /' || true; } >&2
     false; }
 done
 

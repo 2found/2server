@@ -45,10 +45,15 @@ export function containerRunScript(c:Config,a:App,o:{name:string;color:string;re
 
 // Why a candidate is not ready, before it is removed: its state and last lines.
 // Each line is marked, so a caller that reads stdout can tell it from an answer.
+// A line about a password, token or secret is only counted: the App may log a
+// value that was never given to 2server, which redaction cannot know.
 // Never cut a line here: half a secret is no longer recognised. An overlong one
 // is left out, and `failureTail` shortens the marked lines after redaction.
 export const candidateMark = quotedMark;
 export function candidateReport(variable: string): string {
   return `{ docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "${variable}"
-    docker logs --tail 12 "${variable}" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | awk '{ if (length($0) > 4000) print "(a line of " length($0) " characters is left out)"; else print }'; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
+    docker logs --tail 12 "${variable}" 2>&1 | awk 'tolower($0) ~ /password|secret|token|api[_-]?key|authorization|bearer/ { hidden++; next }
+      length($0) > 4000 { print "(a line of " length($0) " characters is left out)"; next }
+      { print }
+      END { if (hidden) print hidden " log line" (hidden > 1 ? "s" : "") " mentioning a password, token or secret not shown. The failed container is removed; to read the full log, run the image with the same settings elsewhere." }'; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
 }

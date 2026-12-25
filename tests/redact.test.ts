@@ -198,7 +198,8 @@ describe('what registration leaves recognisable', () => {
     const shown = (...log: string[]) => failureTail(['Candidate failed health check', ...log.map(l => `| ${l}`)].join('\n'));
     for (const [line, secret] of [[`{"db":"${u(go)}"}`, '45ff22988fcc'], [JSON.stringify(`{"db":"${u(go)}"}`), '45ff22988fcc'], [`"${u('pä55-wörd-9')}"`, '55-w'],
       [`${token.slice(2)} after`, 'Hq8Rn3Vb'], ['first-line-41', 'first-line'], ['second-line-52', 'second-line'], [`{ host: 'db', pw: '${pass}' }`, 'Zk7Q'],
-      [token.toUpperCase(), 'HQ8RN3VB'], [Buffer.from(token).toString('hex'), Buffer.from('Hq8Rn3Vb').toString('hex')], ['got hook9Zx8Cv7', '9Zx8']] as const) {
+      [token.toUpperCase(), 'HQ8RN3VB'], [Buffer.from(token).toString('hex'), Buffer.from('Hq8Rn3Vb').toString('hex')], ['got hook9Zx8Cv7', '9Zx8'],
+      [`{"auth":"${Buffer.from(`bot:${token}`).toString('base64')}"}`, Buffer.from(`bot:${token}`).toString('base64').slice(4, 20)]] as const) {
       const out = shown(line);
       expect(out).not.toContain(secret);
       expect(out).toContain('[redacted]');
@@ -210,7 +211,7 @@ describe('what registration leaves recognisable', () => {
   });
   test('a private key in the log does not hide the cause beside it', () => {
     const body = Array.from({length: 4}, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us${'aBcD'[i]}/x+`), end = 'c2hvcnQ=';
-    const begin = '-----BEGIN PRIVATE KEY-----', stop = '-----END PRIVATE KEY-----', state = 'container exited, exit code 3', cause = 'KeyError: DATABASE_HOST is not set';
+    const begin = '-----BEGIN PRIVATE KEY-----', stop = '-----END PRIVATE KEY-----', state = 'container exited, exit code 3, restarts 2', cause = 'KeyError: DATABASE_HOST is not set';
     for (const log of [[begin, ...body, end, stop], [...body, end, stop], [begin, ...body], body, [`{"key":"${[begin, ...body, end, stop].join('\\n')}"}`]]) {
       const out = failureTail(['Candidate failed health check', ...[state, ...log, cause].map(l => `| ${l}`)].join('\n'));
       expect(out).toContain(`Candidate failed health check\n| ${state}\n`);

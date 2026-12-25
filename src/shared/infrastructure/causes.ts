@@ -2,7 +2,7 @@
 // Causes are matched on the raw stderr; only its redacted tail is ever printed.
 import type { CliErrorOptions } from '../domain/errors';
 import { exitCodes,type Code } from '../domain/codes';
-import { failureTail,redact } from './redact';
+import { failureTail,hiddenLogLines,redact } from './redact';
 
 export interface Cause { code: Code; message: string; options: CliErrorOptions }
 
@@ -69,7 +69,10 @@ export function failureCause(args: string[], exit: number, stderr: string): Caus
     const block = terraformError(stderr);
     if (block) return cause('E_TERRAFORM', block, {step: 'terraform'});
   }
-  if (viaSsh && unhealthy.test(stderr)) return cause('E_ROLLOUT_UNHEALTHY', tail, {hint: unhealthyHint});
+  if (viaSsh && unhealthy.test(stderr)) {
+    const hidden = hiddenLogLines(tail);
+    return cause('E_ROLLOUT_UNHEALTHY', tail, {hint: unhealthyHint, ...(hidden ? {details: {hiddenLogLines: hidden}} : {})});
+  }
   const code: Code = tool === 'terraform' ? 'E_TERRAFORM' : 'E_FAILED';
   return cause(code, `${tool} failed (exit ${exit})${tail ? `:\n${tail}` : ' and printed no error'}`);
 }
