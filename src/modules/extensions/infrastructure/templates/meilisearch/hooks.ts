@@ -1,5 +1,6 @@
 import { quote } from '../../../../../shared/infrastructure/process';
 import { extensionProject, requiredSecret } from '../../../application/stateful';
+import type { Config } from '../../../../config/application/config';
 import type { ExtensionSpecs } from '../../../domain/specs.generated';
 import type { ExtensionHooks } from '../../../domain/types';
 import { serviceDataOwnership } from '../../service';
@@ -8,6 +9,18 @@ import { serviceDataOwnership } from '../../service';
 // and releases as root; these hooks hand the runtime exactly what it needs.
 export const MEILISEARCH_USER = '65532:65532';
 
+// The master key stays in the container: curl reads the header from the mounted
+// verify.conf through stdin.
+const api = (c: Config, path: string) => `docker exec ${extensionProject(c, 'meilisearch')} sh -c ${quote(`sed -n '/^header/p' /run/secrets/verify.conf | curl --silent --fail --max-time 30 --config - "http://127.0.0.1:7700${path}"`)}`;
+// Counts only settle once the task queue is empty, on either VM.
+const facts = (c: Config) => `for attempt in $(seq 1 150); do
+  left=$(${api(c, '/tasks?statuses=enqueued,processing&limit=1')} | jq -r .total)
+  [ "$left" = 0 ] && break
+  sleep 2
+done
+[ "$left" = 0 ] || { echo 'Meilisearch is still processing tasks' >&2; exit 1; }
+${api(c, '/stats')} | jq -r '.indexes | to_entries | map("index \\(.key) documents \\(.value.numberOfDocuments)") | sort[]'`;
+
 export const meilisearchHooks = {
   refineSpec(value, ctx) {
     const spec = value as NonNullable<ExtensionSpecs['meilisearch']>;
@@ -15,6 +28,7 @@ export const meilisearchHooks = {
       ctx.addIssue({code:'custom', message:'Meilisearch indexing memory must leave at least 50% container overhead'});
   },
   stateful: {
+    move: {start: "before-open", facts},
     files(c, files) {
       const spec = c.extensions.meilisearch!;
       const key = requiredSecret(spec.masterKeyEnv, c);

@@ -29,6 +29,11 @@ variable "disk_gb" {
   type    = number
   default = 30
 }
+variable "image" {
+  type        = string
+  default     = "debian-cloud/debian-12"
+  description = "Boot image, e.g. debian-cloud/debian-13. Changing it on an existing VM replaces the VM and its boot disk."
+}
 resource "google_compute_network" "main" {
   depends_on              = [google_project_service.required]
   name                    = var.name
@@ -88,7 +93,7 @@ resource "google_compute_instance" "main" {
   tags                = [var.name]
   boot_disk {
     initialize_params {
-      image = "debian-cloud/debian-12"
+      image = var.image
       size  = var.disk_gb
       type  = "pd-balanced"
     }

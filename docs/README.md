@@ -16,6 +16,7 @@ evidence belong to the repository using 2server.
 | Provision a VM, configure Cloudflare, adopt Compose, retire resources | [Operator guide](operator-guide.md) |
 | Create a token with the correct Account/Zone permissions and resources | [Cloudflare tokens](cloudflare-tokens.md) |
 | Connect from another machine, inspect locks, back up or restore control state | [Control state](control-state.md) |
+| Move a running server to a new VM, resume, roll back or finish the move | [Move a server](move-master.md) |
 | Concurrent releases, snapshot conflicts and interrupted work | [Locking](locking.md) |
 | Readiness, capacity, monitoring and Redis/NATS durability | [Reliability](reliability.md) |
 | PostgreSQL credentials, backup and isolated restore | [PostgreSQL](postgres.md) |

@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { bindingsSchema,envKey,envValue,healthCheckSchema,name,path,secretsSchema } from "../../../shared/domain/schema";
+import { placementSchema } from "./placement";
 export const appSchema = z
   .object({
     name,
@@ -8,6 +9,7 @@ export const appSchema = z
       .string()
       .regex(/^[a-zA-Z0-9][a-zA-Z0-9._/:\-]+@sha256:[a-f0-9]{64}$/),
     replicas: z.number().int().min(0).max(32).default(1),
+    placement: placementSchema.optional(),
     port: z.number().int().min(1).max(65535),
     healthPath: path.default("/healthz"),
     // The edge's active probe, which decides whether the serving upstream stays
@@ -50,6 +52,7 @@ export const appSchema = z
     }).strict().optional(),
   })
   .strict()
+  .refine(a => a.placement === undefined, {path: ['placement'], message: 'placement is not available in this version'})
   .refine(a => a.labels['cloud-metadata'] === undefined || ['allow','deny'].includes(a.labels['cloud-metadata']), 'cloud-metadata label must be allow or deny')
   .refine(a => Object.keys(a.instanceEnv).every(k => !(k in a.env) && !(k in a.secrets) && !(k in a.bindings)), 'instanceEnv keys must not overlap env, secrets or bindings')
   .refine(a => Object.keys(a.bindings).every(k => !(k in a.env) && !(k in a.secrets)), 'Binding keys must not overlap env or secrets')

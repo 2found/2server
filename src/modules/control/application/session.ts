@@ -29,6 +29,29 @@ export function mutatesControl(args: string[], config?: Config): boolean {
   return ['app-action', 'file-action', 'setup', 'domains', 'deploy', 'rollback', 'extensions'].includes(args[0]);
 }
 
+// The VM's values win over this machine's environment; an absent one is unset,
+// never a local fallback. Returns the restore.
+function setSecretEnv(keys: string[], values: Record<string, string>): () => void {
+  const previous = keys.map(key => [key, process.env[key]] as const);
+  const apply = (entries: (readonly [string, string | undefined])[]) => {
+    for (const [key, value] of entries) if (value === undefined) delete process.env[key]; else process.env[key] = value;
+  };
+  apply(keys.map(key => [key, values[key]] as const));
+  return () => apply(previous);
+}
+// Runs `fn` with a snapshot's secrets loaded, outside a connected command. Not
+// for nesting inside one: VM secrets are cleared afterwards, not stacked.
+export async function withSnapshotValues<T>(snapshot: Snapshot, fn: () => T | Promise<T>, config: Config = snapshot.config): Promise<T> {
+  const restore = setSecretEnv(secretKeys(config), selectSecrets(config, snapshot.env));
+  try {
+    setVmSecrets(structuredClone(snapshot.appSecrets ?? {}));
+    return await fn();
+  } finally {
+    setVmSecrets();
+    restore();
+  }
+}
+
 export async function connectedCommand(args: string[], execute: (args: string[], session?: {prepareDomains: () => Promise<void>}) => Promise<void>, sessionOptions: {resources?: string[]} = {}): Promise<boolean> {
   if (!args.includes('--ssh') && !args.includes('--connection')) {
     // Explicit legacy manifests and provider workflows retain their existing meaning.
@@ -67,7 +90,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   let domainToken: string | undefined;
   let temp: string | undefined;
   let preserve = false;
-  const previousEnv = new Map<string, string | undefined>();
+  let restoreEnv: (() => void) | undefined;
   try {
     let snapshot = await fetchSnapshot(transport);
     if(rest[0]==='file-action')console.log(`VM revision: ${snapshot.revision}`);
@@ -157,11 +180,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     if(secretApp) {appSecrets[secretApp]={...appSecrets[secretApp],...overrides};overrides={};}
     if (Object.keys(overrides).some(k => !keys.includes(k))) throw new Error('--env-file contains keys not referenced by this manifest/spec');
     const env = selectSecrets(secretConfig, {...snapshot.env, ...overrides});
-    for (const key of keys) {
-      previousEnv.set(key, process.env[key]);
-      if (env[key] === undefined) delete process.env[key];
-      else process.env[key] = env[key]; // Server values win over stale machine-local .env.
-    }
+    restoreEnv = setSecretEnv(keys, env);
     temp = await mkdtemp(join(tmpdir(), '2server-session-'));
     await chmod(temp, 0o700);
     const state = join(temp, 'state');
@@ -221,9 +240,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     setVmSecrets();
     setSessionState();
     setSshTransport();
-    for (const [key, value] of previousEnv) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
+    restoreEnv?.();
     if (temp && !preserve) await rm(temp, {recursive: true, force: true});
     let releaseFailed = false;
     for (const held of [domainToken,token]) {

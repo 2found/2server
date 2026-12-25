@@ -15,7 +15,7 @@ variable "name" {
 }
 variable "ami_id" {
   type        = string
-  description = "Verified Debian 12 or Ubuntu 24.04 amd64 AMI in this region"
+  description = "Verified Debian 12 or 13, or Ubuntu 24.04, amd64 AMI in this region"
 }
 variable "ssh_public_key" { type = string }
 variable "ssh_cidrs" {

@@ -12,6 +12,8 @@ export const redisHooks = {
       ctx.addIssue({code:"custom", message:"Redis maxmemory must leave at least 50% container overhead for AOF rewrite"});
   },
   stateful: {
+    // Plain copy of the AOF directory. Key counts are not compared: keys expire.
+    move: {start: "before-open"},
     files(c, files, service) {
       const r = c.extensions.redis!;
       files["password"] = requiredSecret(r.passwordEnv,c);

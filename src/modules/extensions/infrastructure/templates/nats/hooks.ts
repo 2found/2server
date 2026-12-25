@@ -12,6 +12,11 @@ export const natsHooks = {
       ctx.addIssue({code:"custom", message:"JetStream memory must leave at least 50% container overhead"});
   },
   stateful: {
+    move: {
+      start: "before-open",
+      facts: c => `docker exec ${extensionProject(c, "nats")} wget -T 10 -qO- 'http://127.0.0.1:8222/jsz?accounts=true&streams=true' \
+  | jq -r '[.account_details[]? | .name as $account | .stream_detail[]? | "stream \\($account)/\\(.name)"] | sort[]'`,
+    },
     files(c, files, service) {
       const n = c.extensions.nats!;
       files["nats.conf"] = JSON.stringify({

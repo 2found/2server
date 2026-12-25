@@ -15,6 +15,21 @@ run "default_protection" {
     error_message = "IAP must remain reachable while a targeted deny overrides permissive default-network rules."
   }
 }
+run "default_boot_image_is_unchanged" {
+  command = plan
+  assert {
+    condition     = google_compute_instance.main.boot_disk[0].initialize_params[0].image == "debian-cloud/debian-12"
+    error_message = "A new default image would replace existing VMs."
+  }
+}
+run "chosen_boot_image" {
+  command = plan
+  variables { image = "debian-cloud/debian-13" }
+  assert {
+    condition     = google_compute_instance.main.boot_disk[0].initialize_params[0].image == "debian-cloud/debian-13"
+    error_message = "The VM must boot the chosen image."
+  }
+}
 run "reject_world_open_web" {
   command = plan
   variables { web_cidrs = ["0.0.0.0/0"] }

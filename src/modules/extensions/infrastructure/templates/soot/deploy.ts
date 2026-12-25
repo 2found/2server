@@ -13,7 +13,7 @@ import { z } from 'zod';
 export const factsSchema=z.object({phase:z.enum(['absent','installed']),control_revision:z.string().regex(/^revisions\/[a-f0-9-]{36}$/),
   current:z.string(),image:z.string(),running:z.boolean()}).strict();
 export type HostFacts=z.infer<typeof factsSchema>;
-const hostCode=readFileSync(new URL('./host.py',import.meta.url),'utf8');
+export const hostCode=readFileSync(new URL('./host.py',import.meta.url),'utf8');
 export function identity(c:Config) {
   if(!c.instance)throw new Error('Soot requires an explicitly bound named instance');
   const spec=c.extensions.soot!;

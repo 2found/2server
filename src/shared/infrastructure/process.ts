@@ -4,6 +4,16 @@ import type { Config } from "../../modules/config/application/config";
 export function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
+// Tells a lost connection (ssh exits 255) from a command that failed on the VM.
+export class CommandError extends Error {
+  constructor(message: string, readonly command: string, readonly exitCode: number) { super(message); }
+}
+export const connectionLost = (error: unknown): boolean =>
+  error instanceof CommandError ? error.exitCode === 255 && /(^|\/)(ssh|gcloud)$/.test(error.command)
+    : error instanceof Error && error.cause instanceof CommandError && connectionLost(error.cause);
+// Options for an error that replaces `error`: only a lost connection is passed on,
+// because any other cause may quote command output.
+export const lostCause = (error: unknown): ErrorOptions => connectionLost(error) ? { cause: error } : {};
 export async function run(
   args: string[],
   input?: string | Uint8Array,
@@ -20,17 +30,26 @@ export async function run(
   ]);
   // Commands may handle secrets: never include argv, stdout or stderr in errors.
   if (code !== 0)
-    throw new Error(
+    throw new CommandError(
       `${args[0]} failed (exit ${code}); inspect the operation on the target, no secret output logged`,
+      args[0]!, code,
     );
   return out;
 }
 let sessionTransport: Config['ssh'] | undefined;
 export function setSshTransport(ssh?: Config['ssh']) { sessionTransport = ssh; }
+// A second VM (a move target, a worker) keeps its own SSH target while a session
+// is bound to the master. The symbol survives `{...config}`, never a parse.
+const directTarget = Symbol('2server.direct-ssh');
+type Bound = { [directTarget]?: Config['ssh'] };
+export function directHost(c: Config, ssh: Config['ssh']): Config {
+  return { ...c, ssh, [directTarget]: ssh } as Config;
+}
+const target = (c: Config) => (c as Bound)[directTarget] ?? sessionTransport ?? c.ssh;
 // The logical command for a transport. It is also an identity (connectionDigest),
 // so connection reuse adds its options through `extra` and never changes this form.
 export function sshArgs(config: Config, command: string, extra: string[] = []): string[] {
-  const s = sessionTransport ?? config.ssh;
+  const s = target(config);
   if (s.kind === "gcp")
     return [
       "gcloud",
@@ -145,7 +164,7 @@ async function reusable(mux: Mux): Promise<string[] | undefined> {
   }
 }
 export async function ssh(c: Config, command: string, input?: string | Uint8Array): Promise<string> {
-  const s = sessionTransport ?? c.ssh;
+  const s = target(c);
   const mux = multiplexer(s);
   if (!mux) return run(sshArgs(c, command), input);
   if (s.kind === "ssh") return run(sshArgs(c, command, mux.options), input);
@@ -166,4 +185,22 @@ export async function ssh(c: Config, command: string, input?: string | Uint8Arra
 }
 export async function remote(c: Config, script: string) {
   return ssh(c, "sudo -n bash -se", script);
+}
+// Runs a script that prints one line and then waits for stdin to close, so what
+// it holds (a kernel lock) ends with this process, even on a crash or lost SSH.
+export async function hold(c: Config, script: string): Promise<{ line: string; alive: () => boolean; end: () => Promise<void> }> {
+  const p = Bun.spawn(sshArgs(c, `sudo -n bash -c ${quote(script)}`), { stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  const reader = p.stdout.getReader(), decoder = new TextDecoder();
+  let line = "";
+  while (!line.includes("\n")) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    line += decoder.decode(value, { stream: true });
+  }
+  const end = async () => { try { await p.stdin.end(); } catch { /* already closed */ } await p.exited; };
+  if (!line.includes("\n")) {
+    await end();
+    throw new CommandError("ssh failed; the connection closed before the VM answered", "ssh", p.exitCode ?? 255);
+  }
+  return { line: line.split("\n")[0]!, alive: () => p.exitCode === null, end };
 }

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Config } from "../../config/application/config";
 import type { Domain } from "../../domains/domain/schema";
+import type { MoveBlocker,MoveUnit } from "./move";
 import type { ExtensionOutput } from "./outputs";
 
 // Extension authoring standard — see docs/extensions.md.
@@ -19,6 +20,25 @@ export type Credentials = {
   passwordHash: string;
 };
 export type AuthMap = Record<string, Credentials>;
+
+// What a master move does differently for a stateful extension. Without any of
+// these the extension's files are copied while it is stopped and its saved
+// bundle is started again (application/move.ts). Declaring `move`, even empty,
+// is the template author's statement that this is enough.
+export interface StatefulMove {
+  start?: 'before-open';                                   // default after-open
+  timers?(c: Config): string[];
+  paths?(c: Config): string[];                             // beyond extensionRoot, dataPath, backupRoot
+  settle?(c: Config): string;
+  beforeStart?(c: Config): string;                         // new VM, after the copy, before compose up
+  extraArgs?(c: Config): string[];                         // appended to the engine command until its next deploy
+  open?(c: Config): string;
+  facts?(c: Config): string;
+  blockers?(from: Config, to: Config): MoveBlocker[];
+  // A read-only check that only the new VM can answer: `script` runs there
+  // before the move stops anything, and a failure reports the blocker.
+  probe?(c: Config): (MoveBlocker & {script: string}) | undefined;
+}
 
 // Hooks for extensions whose lifecycle is the shared stateful engine
 // (src/modules/extensions/application/stateful.ts): postgres, redis, nats. All shell strings run under
@@ -60,6 +80,7 @@ export interface StatefulHooks {
   afterDeploy?(c: Config): Promise<void>;
   // Extra shell at the start of removal, before `compose down`. Default: "".
   teardown?(c: Config): string;
+  move?: StatefulMove;
 }
 
 export interface Extension {
@@ -126,6 +147,10 @@ export interface Extension {
   validate?(c: Config, ctx: z.RefinementCtx): void;
   // Stateful extensions declare their engine hooks here.
   stateful?: StatefulHooks;
+  // What a master move carries for a workload the stateful engine does not run.
+  // Every VM workload needs this or `stateful.move`; external runtimes are
+  // answered by `source`.
+  move?(from: Config, to: Config): {unit?: MoveUnit; blockers: MoveBlocker[]; note?: string};
   // Host data paths that must be distinct and non-overlapping across
   // extensions (checked by config.ts). Stateful extensions return dataPath.
   dataPaths?(c: Config): string[];
@@ -138,7 +163,7 @@ export interface Extension {
 }
 
 // Native modules contain behavior only; declarations are owned by YAML.
-export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "controlState" | "sourceDeployment" | "sourceSlice"> & {
+export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "controlState" | "sourceDeployment" | "sourceSlice" | "move"> & {
   refineSpec?(value: unknown, ctx: z.RefinementCtx): void;
 };
 

@@ -1,4 +1,5 @@
 import { connectionOptions,options } from "../../../shared/cli/control-options";
+import { CliError } from '../../../shared/domain/errors';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
 import { type Config } from '../../config/application/config';
 import { readConfig } from '../../config/infrastructure/file';
@@ -20,6 +21,7 @@ export const controlHelp = `Stateless VM configuration:
   2srv server env --ssh user@host --env-file secrets.env [--apply]
   2srv server config --output .2server/server.json [--ssh user@host]
   2srv server backup --ssh user@host --output .2server/server.age --recipient-file /private/recipients.txt
+  2srv server move --to server.json [--copy-only] [--apply] | move status | move rollback | move finish
   2srv server restore -f replacement.json --backup .2server/server.age --backup-identity /private/age-key [--apply]
   2srv server lock [--ssh user@host | --connection FILE | -f server.json]
   2srv server harden [--ssh user@host | --connection FILE | -f server.json] [--apply]  # audit; --apply sets the SSH/fail2ban/sysctl/update baseline
@@ -78,6 +80,7 @@ export async function controlCommand(args: string[]): Promise<boolean> {
       result = JSON.parse(await controlOperations.remote(c, controlLockScript(c, action,
         {lockId: o['--lock-id'], operator: lockOperator('server unlock')})));
     } catch { throw new Error('Cannot inspect/break VM control lock; check SSH, ownership and control directory permissions'); }
+    if (result.code === 'E_MOVE_INCOMPLETE') throw new CliError('E_MOVE_INCOMPLETE', 'This lock belongs to an unfinished server move; it ends when the move finishes or is rolled back', {exit: 3, hint: '2srv server move status'});
     if (result.error) throw new Error(result.error);
     console.log(JSON.stringify(result, null, 2));
     if (args[1] === 'unlock' && !o['--apply']) console.log('Dry run. After confirming the prior operator/CI operation stopped, use server unlock --lock-id ID --apply.');

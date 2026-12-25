@@ -31,6 +31,28 @@ docker exec ${quote(c.edge.container)} grep -F '/etc/2server/current/sites/*.cad
 `,
   );
 }
+// Maintenance keeps the published site in live/<name>.caddy and serves a 503
+// site in its place. The held site is also appended as comments, so the guards
+// that grep sites/ for upstreams (retire, purge, proxy removal) still see it.
+export const holdFunction = `two_hold() {
+  (umask 077; { head -n1 "$1/live/$2.caddy"; cat "$1/maintenance/$2.caddy"; printf '# Published site, held while maintenance is on:\\n'; sed 's/^/# /' "$1/live/$2.caddy"; } > "$1/sites/$2.caddy")
+}`;
+// Points `current` at a release, validates and reloads; `$old` is restored on
+// failure. Runs under the edge lock, in the edge root.
+export function switchScript(c: Config, release: string) {
+  return `rm -f current.next current.restore
+restore() {
+  ln -s "$old" current.restore
+  mv -Tf current.restore current
+}
+trap 'restore' ERR
+ln -s ${quote(`releases/${release}`)} current.next
+mv -Tf current.next current
+docker exec ${quote(c.edge.container)} caddy validate --config ${quote(c.edge.configPath)} >/dev/null
+docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.configPath)} >/dev/null
+trap - ERR
+printf '%s\\n' "$old" > previous`;
+}
 // Payloads travel over SSH stdin. No private key or secret appears in argv.
 export async function upload(
   c: Config,
@@ -76,6 +98,21 @@ flock -w 120 9
 cd ${edgeRoot}
 test "$(cat owner)" = ${quote(c.name)}
 old=$(readlink current)
+if [ -f current/maintenance.json ]; then
+  # A held domain stays held: its new site goes to live/.
+  ${holdFunction}
+  new=releases/${release}
+  mkdir -p "$new/sites" "$new/live"
+  cp -a current/maintenance current/maintenance.json "$new/"
+  for held in current/live/*.caddy; do
+    [ -f "$held" ] || continue
+    n=$(basename "$held" .caddy)
+    if [ -f "$new/sites/$n.caddy" ]; then
+      mv "$new/sites/$n.caddy" "$new/live/$n.caddy"
+      two_hold "$new" "$n"
+    fi
+  done
+fi
 ${
   merge
     ? `# Merge under the host lock so extension-only changes retain every live site.
@@ -90,19 +127,8 @@ trap - ERR
 `
     : ""
 }
-rm -f current.next current.restore
-restore() {
-  ln -s "$old" current.restore
-  mv -Tf current.restore current
-}
-trap 'restore' ERR
-ln -s ${quote(`releases/${release}`)} current.next
-mv -Tf current.next current
-docker exec ${quote(c.edge.container)} caddy validate --config ${quote(c.edge.configPath)} >/dev/null
-docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.configPath)} >/dev/null
-trap - ERR
-printf '%s\n' "$old" > previous
-printf '%s\n' ${quote(release)}
+${switchScript(c, release)}
+printf '%s\\n' ${quote(release)}
 `;
 }
 export async function installDomains(
@@ -138,7 +164,9 @@ export function originProbeScript(
   const url = quote(`https://${host}${path}`);
   // Host curl to the edge's address when the host can reach it, as app
   // readiness does; the header still arrives on stdin, never in argv.
+  // A held host answers 503 on purpose; report it instead of probing.
   return `set -euo pipefail
+if awk 'FNR==1' ${edgeRoot}/current/live/*.caddy 2>/dev/null | tr -d '{' | tr ', ' '\\n\\n' | grep -xF ${quote(host)} >/dev/null; then echo maintenance; exit 0; fi
 code=$(${input}if ${hostReachable(c.edge.network, quote(c.edge.container))}; then curl ${curl} --connect-to ${quote(`${host}:443:`)}"$probe_ip:443" ${url}; else docker run --rm ${authorization ? "-i " : ""}--network ${quote(c.edge.network)} curlimages/curl:8.12.1 ${curl} --connect-to ${quote(`${host}:443:${c.edge.container}:443`)} ${url}; fi)
 case "$code" in ${expected}) ;; *) exit 1;; esac
 `;
@@ -153,7 +181,10 @@ export async function readEdgeDigests(c: Config, names: string[]) {
 cd ${edgeRoot}
 test "$(cat owner)" = ${quote(c.name)}
 for f in ${files.map(quote).join(" ")}; do
-  if [ -f "current/$f" ]; then sha256sum < "current/$f" | cut -d' ' -f1; else echo -; fi
+  p="current/$f"
+  # While maintenance holds a domain, its published site is in live/.
+  case "$f" in sites/*) if [ -f "current/live/\${f#sites/}" ]; then p="current/live/\${f#sites/}"; fi ;; esac
+  if [ -f "$p" ]; then sha256sum < "$p" | cut -d' ' -f1; else echo -; fi
 done
 if [ -f current/domains.json ]; then cat current/domains.json; else printf '[]'; fi
 `,
@@ -165,25 +196,21 @@ if [ -f current/domains.json ]; then cat current/domains.json; else printf '[]';
 export async function verifyOrigin(c: Config, auth: AuthMap = {}) {
   for (const d of c.domains)
     for (const host of d.hosts) {
+      const probe = async (path: string, expected: string, authorization?: string) =>
+        (await remote(c, originProbeScript(c, host, path, expected, authorization))).trim() !== "maintenance";
+      const skipped = () => console.warn(`warning: ${host} shows the maintenance page; origin check skipped`);
       if (d.requireAuth) {
         const credential = auth[d.name];
         if (!credential)
           throw new Error(`Missing credentials to verify ${d.name}`);
-        await remote(c, originProbeScript(c, host, "/-/ready", "401"));
+        if (!(await probe("/-/ready", "401"))) { skipped(); continue; }
         const authorization =
           "Basic " +
           Buffer.from(`${credential.username}:${credential.password}`).toString(
             "base64",
           );
-        await remote(
-          c,
-          originProbeScript(c, host, "/-/ready", "200", authorization),
-        );
-      } else
-        await remote(
-          c,
-          originProbeScript(c, host, d.healthPath ?? "/", d.cache === "app" ? "2*|3*" : "404"),
-        );
+        await probe("/-/ready", "200", authorization);
+      } else if (!(await probe(d.healthPath ?? "/", d.cache === "app" ? "2*|3*" : "404"))) skipped();
     }
 }
 

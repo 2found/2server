@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
-import { main } from "./cli/main";
+import { commandLabel,main } from "./cli/main";
+import { emitError } from "./shared/cli/output";
 
 main().catch((e) => {
-  console.error(e instanceof Error ? e.message : "Operation failed");
-  process.exitCode = 1;
+  process.exitCode = emitError(commandLabel(process.argv.slice(2)), e);
 });

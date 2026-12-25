@@ -12,6 +12,7 @@ import type { ExtensionHooks } from "../../../domain/types";
 import { catalogDefinition } from "../../catalog";
 import { extensionAlertRules } from "../../../application/contributions";
 import { monitoringControlState } from "./domain/state";
+import { monitoringMove } from "./move";
 import { runtimeAlertRules,runtimeHealthFiles,runtimeHealthInstall } from "./runtime-health";
 import { securityAlertRules,securityPostureFiles,securityPostureInstall,securityPostureRemove } from "./security-posture";
 import { monitoringNameFor } from './settings';
@@ -126,6 +127,7 @@ ${securityPostureInstall(c)}
 
 export const monitoringHooks = {
   controlState: monitoringControlState,
+  move: monitoringMove,
   summary(c,state) {
     const m = monitoringSettings(c);
     if (!m) return [];

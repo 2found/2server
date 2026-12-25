@@ -1,3 +1,4 @@
+import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { quote,remote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
@@ -48,7 +49,8 @@ export function assertExtensionUnused(c: Config, name: string) {
   ].filter(a => Object.values(a.bindings).some(r => keyOf(r.extension,c) === target));
   if (consumers.length) throw new Error(`Extension ${name} is used by ${consumers.map(a => a.name).join(', ')}; remove its bindings first`);
 }
-export function resolveBindings(c: Config, bindings: Bindings): Record<string, string> {
+export function resolveBindings(c: Config, bindings: Bindings, node = 'master'): Record<string, string> {
+  if (node !== 'master') throw new CliError('E_NOT_EXPOSED', `Bindings are not available on node ${node}: no service is exposed to it`, {exit: 2});
   return Object.fromEntries(Object.entries(bindings).map(([key, ref]) => {
     const { ext, output } = provider(c, ref);
     const spec = extensionSpec(c, ext) as Record<string, unknown>;

@@ -1,0 +1,81 @@
+import { dirname } from 'node:path';
+import { CliError } from '../../../shared/domain/errors';
+import type { Config } from '../../config/application/config';
+import { connection } from '../../control/infrastructure/connection';
+import { findConnection } from '../../control/infrastructure/files';
+import { afterOpen,plural,sameMachine,secondsBetween,startOrder,stripIdentity,unitTimers } from '../domain/steps';
+import { domainAuth,domainsOf,openTime,save,tombstone,unlock,withSecrets,type MoveRun } from './context';
+import { moveOperations as ops } from './operations';
+import { withExtensionDomains } from '../../extensions/application/registry';
+
+type Ssh = Config['ssh'];
+export async function savedConnection(): Promise<{file: string; ssh: Ssh} | undefined> {
+  const file = await findConnection();
+  if (!file) return;
+  try { return {file, ssh: await connection({'--connection': file})}; }
+  catch { return; }
+}
+// Moves the operator's saved connection from `from` to `to`; one that names
+// some other server, or already points at `to`, is left alone.
+export async function pointConnection(to: Ssh, from: Ssh): Promise<void> {
+  const saved = await savedConnection();
+  if (saved && sameMachine(saved.ssh, from)) await ops.saveConnection(to, dirname(saved.file));
+}
+
+// The commit point. `storeSnapshot` puts control/current on the new VM; from
+// then on the move is open and only goes forward.
+export async function open(m: MoveRun): Promise<string> {
+  const token = m.journal.lockToken!;
+  await ops.acquire(m.newHost, 'server move', ['server'], 0, token);
+  const openAt = await publish(m, token);
+  m.journal.openedAt = openAt;
+  await save(m);
+  for (const unit of m.units) if (unit.scripts.open) await ops.runUnitScript(m.to, `open ${unit.name}`, unit.scripts.open);
+  for (const unit of afterOpen(m.units)) await ops.runUnitScript(m.to, `start ${unit.name}`, unit.scripts.start);
+  await ops.setTimers(m.to, unitTimers(m.units), true);
+  if (domainsOf(m.to).length) await withSecrets(m, () => ops.clearMaintenance(m.to));
+  m.journal.measured.downtimeSeconds = secondsBetween(m.journal.frozenAt!, ops.now());
+  await save(m);
+  const old = await ops.readHost(m.oldHost);
+  await ops.updateTombstone(m.from, tombstone(m, old.revision!, openAt, true));
+  // Recorded before the lock goes: a rerun after someone else deployed there
+  // must not start the moved generation over theirs.
+  m.journal.done.open = ops.now();
+  await save(m);
+  await unlock(m.newHost, token);
+  return `new VM accepts writes since ${openAt}`;
+}
+
+async function publish(m: MoveRun, token: string): Promise<string> {
+  const state = await ops.readHost(m.newHost);
+  if (state.control !== 'live') {
+    if (state.control === 'tombstone' || m.journal.openedAt)
+      throw new CliError('E_FAILED', 'The new VM was opened and no longer has control state; inspect it, or go back with server move rollback');
+    await ops.writeOrigin(m.newHost, {version: 1, id: m.journal.id, from: stripIdentity(m.oldHost.ssh)});
+    if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM');
+    try { await ops.storeSnapshot(m.newHost, {...m.snapshot, revision: m.journal.id, config: m.target}, token); }
+    catch (error) {
+      // A lost answer is settled by reading the VM.
+      if ((await ops.readHost(m.newHost).catch(() => undefined))?.control !== 'live') throw error;
+    }
+  }
+  const published = await ops.readHost(m.newHost);
+  if (published.control !== 'live' || published.origin?.id !== m.journal.id)
+    throw new CliError('E_FAILED', 'The new VM has control state from another source; nothing was published by this move');
+  return openTime(m.journal, published);
+}
+
+export async function verify(m: MoveRun): Promise<string> {
+  // Left held when a run stopped between recording `open` and releasing.
+  await unlock(m.newHost, m.journal.lockToken!);
+  const state = await ops.readHost(m.newHost);
+  if (state.control !== 'live' || state.origin?.id !== m.journal.id) throw new CliError('E_FAILED', 'The new VM no longer serves this move; inspect it');
+  const domains = domainsOf(m.to);
+  if (domains.length) {
+    const config = withExtensionDomains(m.to);
+    await withSecrets(m, async () => ops.verifyPublic(config, undefined, undefined, undefined, await domainAuth(m, config)));
+  }
+  for (const unit of startOrder(m.units)) await ops.runUnitScript(m.to, `verify ${unit.name}`, unit.scripts.verify);
+  await pointConnection(m.newSsh, m.oldHost.ssh);
+  return `${plural(domains.flatMap(d => d.hosts).length, 'domain')} answer, ${plural(m.units.length, 'unit')} ready`;
+}

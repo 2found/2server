@@ -1,0 +1,124 @@
+# Move a server to a new VM
+
+`server move` moves a running server to another VM: Apps, templates, volumes,
+secrets, certificates, domains and DNS records. Use it to change the operating
+system, machine size, region or provider. The server keeps its name and settings.
+
+Most data is copied while Apps run. Visitors then see a 503 maintenance page
+while the last changes are copied and DNS switches. The old VM keeps its data,
+locked, until you run `server move finish`.
+
+## Before you start
+
+- A new, empty VM with Debian 12/13 or Ubuntu 22.04/24.04 and the same CPU
+  architecture, reachable over SSH with passwordless sudo.
+- A bootstrap manifest for it, from `init server` or `provision --output`. Only
+  `ssh`, `originIp`, `vm` and `disks` are read; its `name` is ignored.
+- Every data disk of the old server attached and mounted at the same path.
+- Outbound UDP 51820 allowed on both VMs. The copy runs through a WireGuard link
+  between them. If your provider blocks replies, also allow it inbound from the
+  other VM's address.
+
+The command installs `rsync` and `wireguard-tools` on both VMs.
+
+## Run the move
+
+```sh
+2srv server move --to new.server.json                       # preview, changes nothing
+2srv server move --to new.server.json --copy-only --apply   # copy while Apps run
+2srv server move --to new.server.json --apply               # move
+```
+
+The preview lists what moves, the DNS records that change and everything that
+cannot move. Each blocker names its fix, and nothing changes until all are solved.
+Containers and Caddy hosts that 2server does not manage block the move until you
+name them: `--leave-behind host:legacy.example.com,container:cron-runner`.
+
+`--copy-only` is optional. It touches no App, can run days earlier and prints the
+expected downtime. Before a first copy the preview cannot know it.
+
+| Step | What happens | Visitors |
+| --- | --- | --- |
+| `prepare` `copy` `images` | New VM is set up, data and images are copied | See no change |
+| `freeze` | Server lock, maintenance page, everything on the old VM stops, old VM is locked | Maintenance page |
+| `sync` | Last changes are copied, then changed files are compared by checksum | Maintenance page |
+| `start` | Postgres (read-only), Redis and other engines start on the new VM | Maintenance page |
+| `dns` | Records switch; waits until public HTTPS reaches the new VM | Maintenance page |
+| `open` | The new VM becomes the server; Apps, timers and jobs start | Normal again |
+| `verify` | Every domain, App and template is checked | Normal |
+
+The command ends with the measured downtime. It updates your saved connection
+file if that file points at the old VM. Update CI and other machines with the
+printed `2srv connect` command.
+
+App rollback history starts again on the new VM. To return to an earlier image,
+deploy it by digest.
+
+## When a step fails
+
+Run the same command again. It continues where it stopped, also after a lost SSH
+connection or a closed terminal. To see where a move stands:
+
+```sh
+2srv server move status
+```
+
+Exit code 5 means the move is unfinished, 3 that it was refused and nothing
+changed. With `--json`, `error.step` names the step, `error.details.cause` the
+reason and `error.details.opened` whether the new VM already accepts writes
+(`null`: it does not answer, so it may).
+
+A failed DNS switch returns the records to the old VM. The maintenance page stays
+until you continue or go back. If the locked old VM reboots in between, visitors
+get no page at all until then.
+
+While a move is unfinished, other changes to the server are refused, and
+`server unlock` does not release the move's lock. Finish the move or roll it back.
+
+## Go back
+
+```sh
+2srv server move rollback           # preview
+2srv server move rollback --apply
+```
+
+| When | What you lose |
+| --- | --- |
+| Before `open` | Nothing. The old VM starts again and the records return. |
+| After `open` | Everything written on the new VM since it opened. The command lists the changes per service and asks for the exact time: `rollback --discard-since TIME --apply`. |
+| After `finish` | There is no way back; the old VM is empty. |
+
+To go back after `open` and keep the new data, run `finish`, then move again with
+the old VM's manifest as `--to`. A finished old VM is accepted as a target.
+
+A rollback that stops part way must be completed: run it again. Until then the
+move cannot continue.
+
+If the new VM does not answer after the DNS switch, a rollback needs the same
+confirmation and leaves that VM alone. Shut it down yourself: its Apps start again
+if it comes back.
+
+## The old VM
+
+After the move the old VM refuses every 2server command, from this CLI and from
+older ones. All its containers are stopped with restart policy `no` and its timers
+are off, so a reboot starts nothing. It still holds all data and secrets.
+
+```sh
+2srv server move finish --ssh deploy@OLD_ADDRESS           # preview
+2srv server move finish --ssh deploy@OLD_ADDRESS --apply
+```
+
+`finish` works only after `verify` passed and while the new VM serves. It deletes
+secrets, certificates, App env files, data directories, volumes and the containers
+that were part of the server. Disks stay mounted. Deleted files can remain in disk
+blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
+
+## Limits
+
+- Servers with `edge.mode: existing`, adopted Compose Apps or volumes with another
+  driver than `local` cannot move yet.
+- Workloads that run outside the VM, such as Cloudflare Workers, stay where they
+  are. The preview lists them.
+- If the old VM is lost between `freeze` and `open`, restore from your
+  [backups](postgres.md) instead.

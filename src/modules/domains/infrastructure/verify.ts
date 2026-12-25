@@ -38,18 +38,32 @@ export async function httpsRequest(
     return { status, body: out.slice(0, at) };
   }
 }
-async function probeViaResolvedIp(url: string): Promise<number | undefined> {
+export const maintenanceHeader = "x-2server-maintenance";
+export type Probe = { status: number; marker?: string };
+async function probeViaResolvedIp(url: string): Promise<Probe | undefined> {
   const host = new URL(url).hostname;
   const ip = await resolveIPv4(host);
   if (!ip) return undefined;
   const out = await run([
-    "curl", "-s", "-o", "/dev/null", "-w", "%{http_code}",
+    "curl", "-s", "-o", "/dev/null", "-D", "-", "-w", "%{http_code}",
     "--resolve", `${host}:443:${ip}`,
     "--connect-timeout", "10", "--max-time", "15",
     url,
   ]).catch(() => "");
-  const status = Number.parseInt((typeof out === "string" ? out : "").trim(), 10);
-  return Number.isFinite(status) && status > 0 ? status : undefined;
+  const text = typeof out === "string" ? out.trim() : "";
+  const status = Number.parseInt(text.slice(text.lastIndexOf("\n") + 1), 10);
+  const marker = new RegExp(`^${maintenanceHeader}:[ \t]*(\\S+)`, "im").exec(text)?.[1];
+  return Number.isFinite(status) && status > 0 ? { status, marker } : undefined;
+}
+// Status and maintenance marker of one public request; status 0 is unreachable.
+export async function probePublic(url: string): Promise<Probe> {
+  try {
+    const r = await fetch(url, { redirect: "manual", signal: AbortSignal.timeout(15000) });
+    await r.body?.cancel();
+    return { status: r.status, marker: r.headers.get(maintenanceHeader) ?? undefined };
+  } catch {
+    return (await probeViaResolvedIp(url)) ?? { status: 0 };
+  }
 }
 export async function verifyPublic(
   c: Config,
@@ -71,10 +85,16 @@ export async function verifyPublic(
             redirect: "manual",
             signal: AbortSignal.timeout(15000),
           }).catch(async () => {
-            const status = await probeViaResolvedIp(url);
-            if (status === undefined) throw new Error("unreachable");
-            return new Response(null, { status });
+            const probe = await probeViaResolvedIp(url);
+            if (probe === undefined) throw new Error("unreachable");
+            return new Response(null, { status: probe.status, headers: probe.marker ? { [maintenanceHeader]: probe.marker } : {} });
           });
+          if (response.status === 503 && response.headers.has(maintenanceHeader)) {
+            console.warn(`warning: ${host} shows the maintenance page; public check skipped`);
+            healthy = true;
+            await response.body?.cancel();
+            break;
+          }
           healthy = d.requireAuth
             ? response.status === 401
             : d.cache === "app"

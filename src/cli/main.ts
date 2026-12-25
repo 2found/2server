@@ -13,6 +13,7 @@ import { withExtensionDomains } from "../modules/extensions/application/registry
 import { extensionSummaries } from "../modules/extensions/application/contributions";
 import { setup } from "../modules/server/application/setup";
 import { fileCommand,fileHelp } from "../modules/source/cli/command";
+import { emit,setJson } from "../shared/cli/output";
 import { operatorState } from "../shared/infrastructure/operator-state";
 import { remote } from "../shared/infrastructure/process";
 
@@ -20,9 +21,25 @@ import { provision } from "../modules/server/infrastructure/provision";
 import { resourceCommand,resourceHelp } from "./resources";
 
 import { connectedCommand,mutatesControl } from "../modules/control/application/session";
+import { moveCommand } from "../modules/move/cli/command";
 import { controlCommand,controlHelp } from "../modules/control/cli/command";
 
+// Commands that print a result envelope with --json, wherever the flag is.
+function resultCommand(args: string[]): string[] | undefined {
+  const rest = args.filter(a => a !== "--json");
+  return rest[0] === "server" && ["move", "maintenance"].includes(rest[1]!) ? rest : undefined;
+}
+// How an error envelope names the command: never a flag or its value.
+export function commandLabel(args: string[]): string {
+  const rest = resultCommand(args);
+  if (!rest) return args[0] ?? "help";
+  const flag = rest.findIndex(a => a.startsWith("-"));
+  return rest.slice(0, flag < 0 ? 3 : Math.min(flag, 3)).join(" ");
+}
+
 export async function main(args = process.argv.slice(2)) {
+  const rest = resultCommand(args);
+  if (rest && rest.length < args.length) { setJson(true); args = rest; }
   const [command, file, ...flags] = args;
   if (!command || command === "help" || command === "--help") {
     if(file==='legacy') console.log(fileHelp+'\n'+controlHelp+'\n'+resourceHelp);
@@ -35,6 +52,7 @@ Use 2srv (2server is a compatibility alias).
   ${appHelp}
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
   server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
+  server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
   connect --ssh user@host | --connection FILE
   provision <gcp|aws> TFVARS [--output FILE] [--ssh-user USER] [--apply]
 
@@ -44,6 +62,7 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
   }
   if (await appCommand(args,main)) return;
   if (await fileCommand(args)) return;
+  if (command === "server" && file === "move") { emit(await moveCommand(args.slice(2))); return; }
   if (await controlCommand(args)) return;
   if (await connectedCommand(args, main)) return;
   if(command === "app-action")throw new Error("No VM connection; connect before using app commands");

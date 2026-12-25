@@ -3,6 +3,7 @@ import { z } from "zod";
 import { backupCalendar,envKey,hostname,name,path,webhookSchema } from "../../../shared/domain/schema";
 import { zonePolicySchema,zoneSchema } from '../../zones/domain/schema';
 import { appSchema } from "../../apps/domain/schema";
+import { clusterSchema } from "../../cluster/domain/schema";
 import { domainSchema } from "../../domains/domain/schema";
 import { validateBindings } from "../../extensions/application/bindings";
 import { enabledExtensions,extensionForCliName,extensionRegistry,extensionSchemas } from "../../extensions/application/registry";
@@ -57,12 +58,14 @@ export const configSchema = z
       }),
     domains: z.array(domainSchema).default([]),
     apps: z.array(appSchema).default([]),
+    cluster: clusterSchema.optional(),
     extensionApps: z.record(name,z.object({
       template:name, spec:z.record(z.string(),z.unknown()),
       secrets:z.record(envKey,z.object({provider:z.literal('vm'),key:envKey}).strict()).default({}),
       webhooks:z.array(webhookSchema).default([]),
       // Omitted when empty so snapshots stay readable by CLIs without it.
       configFiles:z.array(configFileSchema).min(1).max(8).refine(uniqueMountPaths,'Config file mount paths must be unique').optional(),
+      expose:z.object({cluster:z.number().int().min(1).max(65535)}).strict().optional(),
     }).strict()).default({}),
     // All definition schemas are mounted automatically. The remaining keys
     // are manifest-level receiver settings and arbitrary Service instances.
@@ -80,6 +83,10 @@ export const configSchema = z
   })
   .strict()
   .superRefine((c, ctx) => {
+    // Parsed so the shape is settled, refused until the commands that use them ship.
+    if (c.cluster) ctx.addIssue({code:'custom',path:['cluster'],message:'cluster is not available in this version'});
+    for (const [app,entry] of Object.entries(c.extensionApps))
+      if (entry.expose) ctx.addIssue({code:'custom',path:['extensionApps',app,'expose'],message:'expose is not available in this version'});
     for(const [zone,policy] of Object.entries(c.cloudflare.zones??{})){
       if(!zoneSchema.safeParse({zone,...policy}).success)ctx.addIssue({code:'custom',message:`Invalid Cloudflare zone policy: ${zone}`});
     }

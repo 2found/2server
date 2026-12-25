@@ -161,6 +161,13 @@ def release_meta(q, path):
     return meta
 
 
+def current_release(q):
+    target = os.readlink(Path(q["root"]) / "current")
+    if not re.fullmatch(r"releases/[a-f0-9-]{36}", target):
+        fail("release_pointer_invalid")
+    return release_path(q, target.split("/")[1])
+
+
 def inspect(q):
     if read("/opt/2server/edge/owner").decode().strip() != q["server"]:
         fail("foreign_server")
@@ -492,6 +499,28 @@ def mutate(q):
         if action == "purge":
             return purge(q, lock)
         owner(q)
+        # A master move. The new VM has no control snapshot yet, so nothing here
+        # calls inspect(); the copied release and env files are used as they are.
+        if action == "move-stop":
+            if container(q):
+                stop_join(q)
+            return {"stopped": True}
+        if action == "move-start":
+            c = container(q)
+            if not (c and c["State"]["Running"]):
+                start(q, current_release(q))
+            command(["docker", "update", "--restart=unless-stopped", q["container"]])
+            return {"started": True}
+        if action == "move-verify":
+            line = read(Path(q["root"]) / "credentials" / "operator.env").decode()
+            for attempt in range(60):
+                try:
+                    if api({**q, "path": "/readyz", "token": line.split("=", 1)[1].strip()}).get("ready"):
+                        return {"ready": True}
+                except Exception:
+                    pass
+                time.sleep(2)
+            fail("runtime_not_ready")
         if action == "release":
             # Package-only upgrade: a new release beside the running one.
             if inspect(q) != q["expected"]:

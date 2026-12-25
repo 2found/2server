@@ -1,0 +1,63 @@
+import { quote } from "../../../../../shared/infrastructure/process";
+import type { Config } from "../../../../config/application/config";
+import { extensionProject } from "../../../application/stateful";
+import { instanceName } from '../../../domain/instance';
+import type { StatefulMove } from "../../../domain/types";
+import { backupDestination } from "./backup-policy";
+import { pgbackrestConfig,postgresDockerfile } from "./pgbackrest";
+
+// Postgres reaches the new VM as a read-only standby (no write is accepted until
+// the move opens) and is promoted onto a new timeline there, so the old cluster
+// can still archive after a rollback. Starting it as a primary would not.
+const psql = (c: Config, args: string) =>
+  `docker exec --user postgres ${extensionProject(c, "postgres")} psql -X -U two_admin -d postgres -v ON_ERROR_STOP=1 ${args}`;
+const usesPgbackrest = (c: Config) => c.extensions.postgres?.backup?.engine === "pgbackrest";
+
+function derivedDestination(c: Config) {
+  try { return backupDestination(c); } catch { return undefined; }
+}
+
+export const postgresMove = {
+  start: "before-open",
+  timers: c => ["metrics", "backup", "restore-check"].map(t => `${extensionProject(c, "postgres")}-${t}.timer`),
+  // A checkpoint while it still serves leaves little to flush at shutdown.
+  settle: c => psql(c, "-qc CHECKPOINT"),
+  beforeStart: c => `cluster=${quote(`${c.extensions.postgres!.dataPath}/18/docker`)}
+test -f "$cluster/PG_VERSION"
+touch "$cluster/standby.signal"
+chown --reference="$cluster/PG_VERSION" "$cluster/standby.signal"
+chmod 600 "$cluster/standby.signal"`,
+  extraArgs: c => ["-c", "recovery_target_timeline=current",
+    ...(usesPgbackrest(c) ? ["-c", 'restore_command=pgbackrest --stanza=main archive-get %f "%p"'] : [])],
+  open: c => `test "$(${psql(c, "-Atc 'SELECT CASE WHEN pg_is_in_recovery() THEN pg_promote(true, 60) ELSE true END'")})" = t`,
+  facts: c => psql(c, `-At -c "SELECT 'system_identifier ' || system_identifier FROM pg_control_system()" -c "SELECT 'database ' || datname FROM pg_database WHERE NOT datistemplate ORDER BY datname"`),
+  // A derived bucket is named after the VM's project and region.
+  blockers(from, to) {
+    const backup = from.extensions.postgres?.backup;
+    if (!backup || backup.destination) return [];
+    const current = backupDestination(from), next = derivedDestination(to);
+    if (current === next) return [];
+    const subject = instanceName(from, "postgres");
+    return [{code: "backup-destination", subject,
+      reason: `backup destination would change: ${current} → ${next ?? "none on the new VM"}`,
+      fix: `Set spec.backup.destination of ${subject} to ${current} and deploy it`}];
+  },
+  // The repository is read with the VM's own identity, which only the new VM can
+  // prove. pgBackRest is built there under a throwaway tag, so the image copied
+  // from the old VM is never replaced by this one.
+  probe(c) {
+    if (!usesPgbackrest(c)) return undefined;
+    const subject = instanceName(c, "postgres"), destination = backupDestination(c);
+    const tag = `two-move-probe-${subject}`;
+    return {code: "backup-repository", subject,
+      reason: `the new VM cannot read the backup repository ${destination}`,
+      fix: `Give the new VM's identity access to ${destination}`,
+      script: `dir=$(mktemp -d)
+trap 'rm -rf "$dir"; docker rmi ${tag} >/dev/null 2>&1 || true' EXIT
+printf '%s' ${quote(postgresDockerfile(c))} > "$dir/Dockerfile"
+printf '%s' ${quote(pgbackrestConfig(c))} > "$dir/pgbackrest.conf"
+chmod 755 "$dir"; chmod 644 "$dir/pgbackrest.conf"
+docker build -q -t ${tag} "$dir" >/dev/null
+docker run --rm --network host --user postgres --security-opt no-new-privileges:true -v "$dir/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" --entrypoint pgbackrest ${tag} --stanza=main repo-ls >/dev/null`};
+  },
+} satisfies StatefulMove;

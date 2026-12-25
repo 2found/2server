@@ -25,6 +25,7 @@ export function serviceExtension(svc: string, spec: ServiceSpec): Extension {
     outputs: spec.port ? { endpoint: { type: 'endpoint', protocol: 'http', port: spec.port } } : {},
     immutable: ["dataPath"],
     stateful: {
+      move: {}, // The data directory is copied while the service is stopped.
       async files(c, files, service) {
         const { resolveEnvMap } = await import("../../apps/application/environment");
         service.command = spec.command;

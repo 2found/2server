@@ -5,7 +5,7 @@ import { type App } from "../domain/schema";
 import { instanceEnv,volumeName } from '../domain/workload';
 import { preDeployScript } from './pre-deploy';
 import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from './rollout';
-import { ensureVolume } from './workload';
+import { containerRunScript,ensureVolume } from './workload';
 export { appLock };
 function runtimeHelpers(c: Config, a: App) {
   return `root=/opt/2server/apps/${a.name}
@@ -22,7 +22,7 @@ stop_generation() { local n; for n in $(containers "$1"); do docker stop -t "$(j
 start_generation() { local n; for n in $(containers "$1"); do docker start "$n" >/dev/null; done; }
 `;
 }
-function probe(c: Config, a: App, variable: string, bounded=false) {
+export function probe(c: Config, a: App, variable: string, bounded=false) {
   const docker=bounded?'timeout --signal=KILL "$remaining" docker':'docker';
   return a.kind === "worker"
     ? `[ "$(${docker} inspect -f '{{.State.Health.Status}}' "${variable}")" = healthy ]`
@@ -55,8 +55,6 @@ export function upstreamSnippet(a: App, names: string[]) {
 export function deployScript(c: Config, a: App, release: string): string {
   const root = `/opt/2server/apps/${a.name}`;
   const snippet = `/opt/2server/edge/apps/${a.name}.caddy`;
-  const health=a.healthCheck;
-  const healthFlags=health?`--health-cmd ${quote(health.command.map(quote).join(' '))} --health-interval ${health.intervalSeconds}s --health-timeout ${health.timeoutSeconds}s --health-start-period ${health.startPeriodSeconds}s --health-retries ${health.failureThreshold}`:'';
   const volumes=(['blue','green'] as const).flatMap(color=>replicaNames(c,a,color).map((container,i)=>{
     const setup=a.volumeMounts.map(m=>{
       const name=volumeName(c,a,m.name,color)+(i?`-${i+1}`:'');
@@ -126,12 +124,7 @@ ${a.kind === "worker" ? 'if [ -n "$old" ]; then stop_generation "$old"; fi' : ""
 for new in "\${new_names[@]}"; do
   mount_args=()
   ${volumes}
-  docker run -d --name "$new" --restart unless-stopped --init --stop-timeout ${a.stopTimeoutSeconds} --network ${quote(c.edge.network)} \
-    --label io.2server.owner=${c.name} --label io.2server.app=${a.name} --label io.2server.generation="$color" \
-    --label io.2server.cloud-metadata=${(a.labels['cloud-metadata']==='allow')?'allow':'deny'} \
-    --memory ${a.memoryMb}m --cpus ${a.cpus} --pids-limit 256 --security-opt no-new-privileges:true --cap-drop ALL \
-    --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-    ${healthFlags} ${a.capabilities.map(v=>`--cap-add ${quote(v)}`).join(' ')} ${Object.entries(a.labels).map(([k,v])=>`--label ${quote(`${k}=${v}`)}`).join(' ')} "\${mount_args[@]}" --env-file ${root}/releases/${release}/app.env ${quote(a.image)} ${(a.command ?? []).map(quote).join(" ")} >/dev/null
+  ${containerRunScript(c, a, {name: '"$new"', color: '"$color"', release, volumes: '"${mount_args[@]}"'})}
   if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py; fi
   ready=false
   deadline=$((SECONDS + ${a.progressDeadlineSeconds}))

@@ -1,15 +1,25 @@
 import { quote,remote } from "../../../../../shared/infrastructure/process";
 import { upload } from "../../../../domains/infrastructure/edge";
 import { instanceSecret } from '../../../application/instance';
+import { composeUnit,composeUp } from '../../../application/move';
 import { withExtensionDomains } from "../../../application/registry";
 import { extensionProject } from '../../../application/stateful';
 import { renderDeclaration } from "../../../domain/declaration";
-import { instanceRoot } from '../../../domain/instance';
+import { instanceName,instanceRoot } from '../../../domain/instance';
 import type { ExtensionHooks } from "../../../domain/types";
 import { catalogDefinition } from "../../catalog";
 
 const definition = catalogDefinition("image-proxy");
 export const imageProxyHooks = {
+  // Stateless: the root holds its compose file and keys.
+  move(c) {
+    const root = instanceRoot(c,"/opt/2server/imgproxy");
+    const project = c.instance?extensionProject(c,"imageProxy"):"two-server-imgproxy";
+    return {blockers: [], unit: composeUnit({
+      name: instanceName(c,"imageProxy"), project, paths: [root],
+      up: composeUp(project, `-f ${quote(`${root}/compose.json`)}`),
+    })};
+  },
   async deploy(c) {
     const ext = c.extensions.imageProxy!;
     const key = instanceSecret(c,ext.keyEnv),

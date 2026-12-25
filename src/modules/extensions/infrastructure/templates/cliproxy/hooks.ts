@@ -108,6 +108,8 @@ export const cliproxyHooks = {
     }
   },
   stateful: {
+    // Starts after the switch (it rotates OAuth tokens), sidecar included.
+    move: {},
     async files(c, files, service) {
       const spec = c.extensions.cliproxy!;
       const keys = spec.clientKeyEnv.map(env => clientKey(c, env)), management = managementKey(c);

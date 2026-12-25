@@ -56,7 +56,8 @@ test "$(cat owner)" = ${quote(c.name)}
 old=$(readlink current)
 release=$(mktemp -d releases/retire.XXXXXX)
 cp -a current/. "$release/"
-rm -f "$release/sites/${d.name}.caddy"
+rm -f "$release/sites/${d.name}.caddy" "$release/live/${d.name}.caddy" "$release/maintenance/${d.name}.caddy"
+if [ -f "$release/maintenance.json" ] && ! ls "$release"/live/*.caddy >/dev/null 2>&1; then rm -rf "$release/live" "$release/maintenance" "$release/maintenance.json"; fi
 jq --argjson removed ${quote(JSON.stringify(d.hosts))} '. - $removed' current/domains.json > "$release/domains.json"
 restore() { ln -s "$old" current.restore; mv -Tf current.restore current; docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.configPath)} >/dev/null 2>&1 || true; }
 trap 'restore' ERR

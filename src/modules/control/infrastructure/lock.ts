@@ -123,6 +123,9 @@ if action == 'acquire':
     resources = sorted(set(request.get('resources', ['server'])))
     if not resources or any(not isinstance(r, str) or len(r) > 512 for r in resources):
         raise RuntimeError('Invalid lock resources')
+    # The same token already holding is success: a resumed command owns its lock.
+    if any(read_file(path / 'token').decode() == request['token'] for path, row in rows):
+        raise SystemExit(0)
     for path, row in rows:
         if 'server' in resources or 'server' in row['resources'] or set(resources) & set(row['resources']):
             print(json.dumps({'error': 'Resource is locked', 'lock': row}))
@@ -162,6 +165,17 @@ else:
             print(json.dumps({'error': 'Lock changed or was released; run server lock again'}))
             raise SystemExit(0)
         lock, current = matches[0]
+        # An unfinished move resumes with this token; breaking it would let
+        # another operation write while the move is half done.
+        journal = root / 'move.json'
+        if journal.exists() or journal.is_symlink():
+            checked(journal)
+            with os.fdopen(os.open(journal, os.O_RDONLY | os.O_NOFOLLOW)) as f:
+                move = json.load(f)
+            held = read_file(lock / 'token').decode()
+            if held and not move.get('closedAt') and move.get('lockToken') == held:
+                print(json.dumps({'code': 'E_MOVE_INCOMPLETE'}))
+                raise SystemExit(0)
         archive = root / 'broken-locks'
         archive.mkdir(mode=0o700, exist_ok=True)
         checked(archive, True)

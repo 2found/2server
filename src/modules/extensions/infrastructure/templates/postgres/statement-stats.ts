@@ -47,7 +47,11 @@ DO $$ BEGIN
     RAISE EXCEPTION 'pg_stat_statements is not in shared_preload_libraries';
   END IF;
 END $$;
+-- A standby (the new VM before a move opens) has the view already and cannot run DDL.
+SELECT NOT pg_is_in_recovery() AS writable \\gset
+\\if :writable
 CREATE EXTENSION IF NOT EXISTS pg_stat_statements;
+\\endif
 SELECT count(*) FROM pg_stat_statements;
 SQL`).join("\n");
 }

@@ -1,5 +1,6 @@
 import type { ExtensionHooks } from '../../../domain/types';
 import { identity,operatorToken,purge,restart,retire } from './deploy';
+import { sootMove } from './move';
 import { sootSourceDeployment } from './source';
 import { sootSourceSlice } from './slice';
 
@@ -7,6 +8,7 @@ export const sootHooks={
   sourceDeployment:sootSourceDeployment,
   sourceSlice:sootSourceSlice,
   deploy:restart,
+  move:sootMove,
   remove:retire,
   purge,
   validate(c,ctx){

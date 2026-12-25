@@ -7,6 +7,7 @@ import type { ExtensionHooks } from "../../../domain/types";
 import { backupFiles,backupInstallScript } from "./backups";
 import { postgresAlertRules,postgresDiagnostics,postgresHealthFiles,postgresHealthInstall } from "./health";
 import { postgresEntrypoint,postgresInit } from "./init";
+import { postgresMove } from "./move";
 import { pgbackrestConfig,postgresDockerfile,postgresImage } from "./pgbackrest";
 import { statementStatsArgs,statementStatsPreflight,statementStatsVerify } from "./statement-stats";
 
@@ -35,6 +36,7 @@ export const postgresHooks = {
     }
   },
   stateful: {
+    move: postgresMove,
     files(c, files, service) {
       const p = c.extensions.postgres!;
       files["app-password"] = requiredSecret(p.passwordEnv,c);
