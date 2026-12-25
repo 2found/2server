@@ -8,7 +8,7 @@ import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Config } from '../../src/modules/config/application/config';
 import { remote } from '../../src/shared/infrastructure/process';
-import { type Difference, differences, Gcp, kinds, newRun, planned } from './gcp';
+import { type Difference, differences, Gcp, kinds, MACHINE, newRun, planned } from './gcp';
 import { change, type Entry, live, liveRuns, pricePerVmHour, reserve, update, usd } from './ledger';
 import { run as runScenario, type ScenarioName, scenarios, type Session, type Vm } from './scenarios';
 
@@ -107,6 +107,9 @@ async function main(o: Options): Promise<number> {
   const sizes = groups.map(g => Object.keys(scenarios[g].vms).length);
   const short = await gcp.quotaShortfall(o.region, Math.max(...sizes));
   if (short.length) throw new Error(`Not enough quota in ${o.project}:\n  ${short.join('\n  ')}`);
+  const images = await gcp.missingImages(groups.flatMap(g => Object.values(scenarios[g].vms)));
+  if (images.length) throw new Error(`No such VM image:\n  ${images.join('\n  ')}`);
+  if (!await gcp.hasMachineType(`${o.region}-a`)) throw new Error(`${MACHINE} is not offered in ${o.region}-a`);
   const running = await liveRuns(state), old = await gcp.old(running);
   if (old.length) say(`Left by earlier runs, not touched (see --sweep):\n  ${old.map(r => r.resource).join('\n  ')}`);
 

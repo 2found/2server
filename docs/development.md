@@ -66,8 +66,8 @@ bun scripts/live/run.ts --project ID --region us-central1 --cap-usd 10 --hours 4
 | `--shared-project ID` | Repeat the `--project` id. Needed when the project has VMs that are not live-test VMs. The run region must hold none of them. Other VMs, disks, networks and firewall rules are compared before and after: a change made by this account fails the run, others are only reported |
 | `--sweep` | With `--project` only: print the commands that remove what broken runs left. It deletes nothing |
 
-The script refuses to start when the Compute, IAP or IAM API is off or quota is
-short; it changes neither. It creates only names starting `two-live-<run>` (with
+The script refuses to start when the Compute, IAP or IAM API is off, quota is
+short, or a VM image or the machine type does not exist; it changes none of them. It creates only names starting `two-live-<run>` (with
 the label `purpose=2server-live-test` on VMs and disks), in its own network whose
 only inbound rule is SSH from IAP, with a service account without roles. It uses
 its own SSH key, kept in the VM's metadata, so no project key or OS Login profile

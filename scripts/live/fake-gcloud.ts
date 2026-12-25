@@ -44,6 +44,9 @@ async function main() {
   if (words[1] === 'operations') return reply(cloud.operations ?? []);
   if (args[0] === 'services') return reply(cloud.apis.map(name => ({ config: { name } })));
   if (words[1] === 'project-info') return reply({ commonInstanceMetadata: { fingerprint: cloud.metadata }, quotas: cloud.globalQuotas });
+  if (words[1] === 'images') // The families GCP had on 2026-12-26; only the older Ubuntu has no -amd64.
+    return ['debian-12', 'debian-13', 'ubuntu-2204-lts', 'ubuntu-2404-lts-amd64'].includes(words[3]!) ? reply({}) : fail(`${words[3]} was not found`);
+  if (words[1] === 'machine-types') return reply({});
   if (words[1] === 'regions') return reply({ quotas: cloud.quotas });
 
   if (words[1] === 'ssh') {

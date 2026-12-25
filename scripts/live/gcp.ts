@@ -15,7 +15,7 @@ export const REQUIRED_APIS = ['compute.googleapis.com', 'iap.googleapis.com', 'i
 export const images = {
   'debian-12': ['debian-cloud', 'debian-12'],
   'debian-13': ['debian-cloud', 'debian-13'],
-  'ubuntu-22.04': ['ubuntu-os-cloud', 'ubuntu-2204-lts-amd64'],
+  'ubuntu-22.04': ['ubuntu-os-cloud', 'ubuntu-2204-lts'],
   'ubuntu-24.04': ['ubuntu-os-cloud', 'ubuntu-2404-lts-amd64'],
 } as const;
 export type Image = keyof typeof images;
@@ -108,6 +108,21 @@ export class Gcp {
   async missingApis(): Promise<string[]> {
     const on = (await this.json<{ config: { name: string } }[]>(['services', 'list', '--enabled'])).map(s => s.config.name);
     return REQUIRED_APIS.filter(api => !on.includes(api));
+  }
+
+  // An image family that Google renamed or retired would fail after the first VMs exist.
+  async missingImages(wanted: Image[]): Promise<string[]> {
+    const found = await Promise.all([...new Set(wanted)].map(async image => {
+      const [project, family] = images[image];
+      this.log(`gcloud compute images describe-from-family ${family} --project=${project}`);
+      return exec(['compute', 'images', 'describe-from-family', family, `--project=${project}`, '--format=value(name)', '--quiet'])
+        .then(() => '', error => `${image} (${family} in ${project}): ${(error as Error).message.split('\n').at(-1)}`);
+    }));
+    return found.filter(Boolean);
+  }
+
+  async hasMachineType(zone: string): Promise<boolean> {
+    return this.run(['compute', 'machine-types', 'describe', MACHINE, `--zone=${zone}`, '--format=value(name)']).then(() => true, () => false);
   }
 
   private async list(kind: Kind): Promise<Listed[]> {

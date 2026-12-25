@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import type { Cloud } from './fake-gcloud';
-import { newRun, REQUIRED_APIS } from './gcp';
+import { Gcp, type Image, images, newRun, REQUIRED_APIS } from './gcp';
 import { spent } from './ledger';
 
 let home: string, file: string;
@@ -184,6 +184,22 @@ console.log(JSON.stringify(await gcp.teardown('abc123', planned('my-test-project
     expect(names()).toEqual(['default']);
     expect(evidence().leftover.found.sort()).toEqual(['network: could not be listed', 'snapshot: could not be listed']);
   }, 60_000);
+
+  test('every image is looked up before anything is made', async () => {
+    const gcp = new Gcp('my-test-project', () => {});
+    const before = { path: process.env.PATH, file: process.env.FAKE_GCLOUD };
+    process.env.PATH = `${join(home, 'bin')}${delimiter}${before.path}`; process.env.FAKE_GCLOUD = file;
+    try { expect(await gcp.missingImages(Object.keys(images) as Image[])).toEqual([]); }
+    finally { process.env.PATH = before.path; if (before.file === undefined) delete process.env.FAKE_GCLOUD; }
+    await set({ fail: ['describe-from-family debian-13'] });
+    const refused = await run(smoke);
+    expect(refused.code).toBe(2);
+    expect(refused.out).toContain('No such VM image:\n  debian-13');
+    await set({ fail: ['machine-types describe'] });
+    const size = await run(smoke);
+    expect([size.code, size.out.includes('is not offered in us-central1-a')]).toEqual([2, true]);
+    expect(changes()).toEqual([]);
+  }, 30_000);
 
   test('a run never takes an id that a resource already carries', () => {
     const ids = ['aaaaaa', 'bbbbbb', 'cccccc'];
