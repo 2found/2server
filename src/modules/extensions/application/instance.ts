@@ -23,7 +23,8 @@ export function bindInstance(c:Config,name:string,ext:Extension,app:TemplateApp)
     deploy:ext.deploy?config=>ext.deploy!(context(config)):undefined,
     remove:ext.remove?config=>ext.remove!(context(config)):undefined,
     purge:ext.purge?config=>ext.purge!(context(config)):undefined};
-  if(ext.stateful)bound.stateful=Object.fromEntries(Object.entries(ext.stateful).map(([key,fn])=>[key,(config:Config,...args:unknown[])=>(fn as Function)(context(config),...args)])) as unknown as Extension['stateful'];
+  if(ext.stateful)bound.stateful=Object.fromEntries(Object.entries(ext.stateful).map(([key,hook])=>
+    [key,typeof hook==='function'?(config:Config,...args:unknown[])=>(hook as Function)(context(config),...args):hook])) as unknown as Extension['stateful'];
   if(ext.sourceDeployment)bound.sourceDeployment={
     validate: input=>ext.sourceDeployment!.validate(input),
     plan: input=>ext.sourceDeployment!.plan({...input,config:context(input.config)}),

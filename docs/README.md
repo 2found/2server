@@ -17,6 +17,7 @@ evidence belong to the repository using 2server.
 | Create a token with the correct Account/Zone permissions and resources | [Cloudflare tokens](cloudflare-tokens.md) |
 | Connect from another machine, inspect locks, back up or restore control state | [Control state](control-state.md) |
 | Move a running server to a new VM, resume, roll back or finish the move | [Move a server](move-master.md) |
+| Maintenance page, DNS switch, boot image | [Maintenance](maintenance.md) |
 | Concurrent releases, snapshot conflicts and interrupted work | [Locking](locking.md) |
 | Readiness, capacity, monitoring and Redis/NATS durability | [Reliability](reliability.md) |
 | PostgreSQL credentials, backup and isolated restore | [PostgreSQL](postgres.md) |

@@ -5,7 +5,7 @@ import { appSchema } from '../src/modules/apps/domain/schema';
 import { deployScript } from '../src/modules/apps/infrastructure/runtime';
 import { configSchema, type Config } from '../src/modules/config/application/config';
 import { extensionMove } from '../src/modules/extensions/application/move';
-import { extensionRegistry } from '../src/modules/extensions/application/registry';
+import { extensionFor, extensionRegistry } from '../src/modules/extensions/application/registry';
 import type { Extension } from '../src/modules/extensions/domain/types';
 import { compileDefinition } from '../src/modules/extensions/infrastructure/definition';
 import { inventoryOperations, moveInventory } from '../src/modules/move/application/inventory';
@@ -47,6 +47,13 @@ test('every definition in the catalog has a move answer, and a new one without f
   const answer = extensionMove(config, config, { ...external, name: 'proxy' }, external);
   expect(answer.unit).toBeUndefined();
   expect(answer.blockers).toMatchObject([{ code: 'no-move-answer', subject: 'proxy' }]);
+});
+
+test('a named instance keeps the move declaration of its template', () => {
+  const named = { ...config, extensionApps: { db: { template: 'postgres', spec: { passwordEnv: 'P', adminPasswordEnv: 'A', migrationPasswordEnv: 'M' }, secrets: {}, webhooks: [] } } } as unknown as Config;
+  const bound = extensionFor(named, 'db')!.stateful!;
+  expect(bound.move).toBe(extensionRegistry.find(e => e.name === 'postgres')!.stateful!.move);
+  expect(typeof bound.files).toBe('function');
 });
 
 const realRemote = inventoryOperations.remote;

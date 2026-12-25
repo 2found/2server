@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- **`server move` moves a running server to a new VM.** Preview, `--copy-only`,
+  resume after any interruption, `status`, `rollback` and `finish`. See
+  [Move a server](docs/move-master.md). Every shipped template and App volume
+  states what a move copies, how it stops and starts, what it compares and what
+  blocks it.
+- **`server maintenance on|off|status` shows a 503 page with `Retry-After`** that
+  stays up through domain deploys. The DNS switch of `server move` changes only
+  records 2server owns. The GCP Terraform root takes an `image` variable.
+- **Errors can carry a code.** Coded errors print `CODE: message` with a hint and
+  exit 2 to 5; a lock conflict now exits 3. Other errors are unchanged and
+  still exit 1.
 - **One missed probe no longer undoes a rollout.** In the 20 seconds after a
   Compose app is switched to the new generation, 2srv restores the previous
   route only after two failed health probes in a row. A single miss (a busy

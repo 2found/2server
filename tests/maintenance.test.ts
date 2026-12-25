@@ -210,6 +210,18 @@ test('the DoH fallback still reads status and marker when the local resolver is 
   } finally { globalThis.fetch = fetch; }
 });
 
+test('the CLI routes `server maintenance` and reports its usage errors', async () => {
+  const cwd = await mkdtemp(join(tmpdir(),'two-maintenance-cli-'));
+  dirs.push(cwd);
+  const ask = async (...args:string[]) => {
+    const p = spawn([process.execPath,join(import.meta.dir,'../src/cli.ts'),'server','maintenance',...args,'--json'],{cwd,stdin:'ignore',stdout:'pipe',stderr:'pipe'});
+    const out = await new Response(p.stdout).text();
+    return [await p.exited,JSON.parse(out).error.code];
+  };
+  expect(await ask('sideways')).toEqual([2,'E_USAGE']);
+  expect(await ask('status')).toEqual([4,'E_NOT_CONNECTED']);
+});
+
 test('the command previews without a lock, locks `domains` to change, and reports what answers after off', async () => {
   const c = config(), log:string[] = [];
   let held:string[] = [];

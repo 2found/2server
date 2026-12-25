@@ -39,10 +39,12 @@ src/
     resources.ts                 # resource routing and local operation lock
   modules/
     apps/                        # native/Compose workloads and pods
+    cluster/                     # nodes and the WireGuard link between VMs
     config/                      # composed server validation and manifest files
     control/                     # VM snapshots, sessions, locks and recovery
     domains/                     # DNS, certificates, Caddy and HTTPS verification
     extensions/                  # catalog, bindings and template lifecycles
+    move/                        # server move: steps, journal, copy, fence, rollback
     server/                      # bootstrap, VMs, disks and backup storage
     source/                      # desired App/Domain/Zone documents and init templates
     zones/                       # shared Cloudflare zone rate-limit and cache policy

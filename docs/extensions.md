@@ -405,6 +405,12 @@ copy of builtin schemas or defaults.
 preserve existing manifest keys when editing builtin definitions.
 Duplicate/reserved names and alias collisions are rejected at startup.
 
+Every template that runs on the VM states how `server move` carries it. A
+stateful hook declares `stateful.move`; `{}` means that copying its files while
+it is stopped and starting its saved bundle is enough. Any other native hook
+implements `move()`. The suite fails for a definition without an answer, and a
+move of a server that uses one is refused.
+
 Outputs use structured descriptors:
 
 - `endpoint`: protocol (`http`, `https`, `redis`, `nats`, `postgresql`, `tcp`),

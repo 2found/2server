@@ -8,12 +8,13 @@ import { requireCloudflareToken } from "../modules/domains/infrastructure/cloudf
 import { preflightEdge } from "../modules/domains/infrastructure/edge";
 import { resolveOrigin } from "../modules/domains/infrastructure/origin";
 import { verifyPublic } from "../modules/domains/infrastructure/verify";
+import { maintenanceCommand } from "../modules/domains/cli/maintenance";
 import { deployExtensions,extensionAuth } from "../modules/extensions/application/deploy";
 import { withExtensionDomains } from "../modules/extensions/application/registry";
 import { extensionSummaries } from "../modules/extensions/application/contributions";
 import { setup } from "../modules/server/application/setup";
 import { fileCommand,fileHelp } from "../modules/source/cli/command";
-import { emit,setJson } from "../shared/cli/output";
+import { emit,progress,setJson } from "../shared/cli/output";
 import { operatorState } from "../shared/infrastructure/operator-state";
 import { remote } from "../shared/infrastructure/process";
 
@@ -53,6 +54,7 @@ Use 2srv (2server is a compatibility alias).
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
   server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
   server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
+  server maintenance on|off|status [--domains a,b] [--apply]  # 503 page while Apps keep running
   connect --ssh user@host | --connection FILE
   provision <gcp|aws> TFVARS [--output FILE] [--ssh-user USER] [--apply]
 
@@ -62,6 +64,12 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
   }
   if (await appCommand(args,main)) return;
   if (await fileCommand(args)) return;
+  if (command === "server" && file === "maintenance") {
+    const result = await maintenanceCommand(args);
+    for (const warning of result.warnings ?? []) progress(`warning: ${warning}`);
+    emit(result);
+    return;
+  }
   if (command === "server" && file === "move") { emit(await moveCommand(args.slice(2))); return; }
   if (await controlCommand(args)) return;
   if (await connectedCommand(args, main)) return;
