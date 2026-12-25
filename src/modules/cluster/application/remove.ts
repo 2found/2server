@@ -53,13 +53,13 @@ async function reach(c: Config, node: ClusterNode): Promise<void> {
 
 // Best effort: the node leaves the cluster either way, so the operator is told what stays.
 const left = (node: ClusterNode) => `${node.name} at ${node.endpoint} keeps App env files, copied registry logins and its WireGuard key, and may keep containers. Wipe or delete that VM.`;
-async function retireHost(c: Config, node: ClusterNode): Promise<string | undefined> {
+async function retireHost(c: Config, node: ClusterNode, again = ''): Promise<string | undefined> {
   const host = onHost(c, node.ssh);
   try {
     await ops.remote(host, cleanScript(c.name, nodeGuard(c, node)));
     await ops.removeLink(host);
     return undefined;
-  } catch { return `could not be cleaned: ${left(node)}`; }
+  } catch { return `could not be cleaned: ${left(node)}${again}`; }
 }
 
 // Only after the commit: until then a rerun has to recognise the host.
@@ -131,7 +131,7 @@ export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
     if (!o.lost) await drained(apps, o.name);
     const nodes = c.cluster!.nodes.filter(n => n.name !== o.name);
     await ops.setLinkPeers(c, nodes.map(n => peer(n, c.cluster!.port)));
-    let warning = o.lost ? left(node) : await retireHost(c, node);
+    let warning = o.lost ? left(node) : await retireHost(c, node, ` If it answers, clean it by adding it again and removing it: 2srv node add ${node.name} --to FILE --apply, then node remove.`);
     progress('link     closed');
     await commitCluster(m, {...c.cluster!, nodes});
     if (!warning) warning = await forgetHost(c, node);

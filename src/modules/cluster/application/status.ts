@@ -42,7 +42,9 @@ const doubled = (c: Config, app: string) => c.apps.find(a => a.name === app)?.ki
 function leftoverLines(c: Config, node: NodeStatus): string[] {
   return node.apps.flatMap(a => (a.leftovers ?? []).map(l => {
     const there = l.state === undefined ? 'may still be' : l.state === 'running' ? 'still runs' : `is still (${l.state})`;
-    const what = l.recorded ? 'a release that did not finish left it' : 'an earlier release still draining, or one that did not finish';
+    // A previous release that still drains is what `app rollback` starts again: never advise to delete it.
+    if (!l.recorded) return `${l.container} of ${a.name} still runs on ${node.name} without traffic: normally the previous release, which stops after its drain time.${doubled(c, a.name)}`;
+    const what = 'a release that did not finish left it';
     return `${l.container} of ${a.name} ${there} on ${node.name} without traffic: ${what}.${l.state === 'running' || l.state === undefined ? doubled(c, a.name) : ''}\n  Remove it on ${node.name}: docker rm -f ${l.container}`;
   }));
 }

@@ -7,7 +7,7 @@ import { moveOperations } from '../src/modules/move/application/operations';
 import { clusterOperations } from '../src/modules/cluster/application/operations';
 import { nodeConfig, nodeGuard } from '../src/modules/cluster/application/access';
 import type { AppRecord } from '../src/modules/apps/application/placed';
-import { startAppsScript, stopAppsScript } from '../src/modules/cluster/infrastructure/host';
+import { cleanScript, startAppsScript, stopAppsScript } from '../src/modules/cluster/infrastructure/host';
 import { nextAddress } from '../src/modules/cluster/domain/placement';
 import { configSchema, type Config } from '../src/modules/config/application/config';
 import { runtimeAlertRules, runtimeHealthFiles } from '../src/modules/extensions/infrastructure/templates/monitoring/runtime-health';
@@ -249,6 +249,10 @@ describe('node status and list', () => {
     expect(back.nodes.slice(1).map(n => n.apps[0])).toEqual([
       { name: 'api', running: 1, wanted: 1, leftovers: [{ container: 'two-prod-api-green', recorded: false, state: 'running' }] },
       { name: 'api', running: 1, wanted: 1, leftovers: [{ container: 'two-prod-api-green', recorded: true, state: 'running' }] }]);
+    // What drains is what `app rollback` needs: only the recorded one comes with a command.
+    const text = (await cli('status')).lines.join('\n');
+    expect(text).toContain('two-prod-api-green of api still runs on worker-1 without traffic: normally the previous release');
+    expect(text.match(/docker rm -f/g)).toHaveLength(1);
   });
 
   test('an adopted App counts by its container names', async () => {
@@ -441,6 +445,29 @@ describe('node commands: what a rerun, a second machine and a half-removed App m
     const connected: Config = { ...snapshot.config, ssh: { ...ssh(master), identityFile: '/keys/operator' } };
     expect(sshArgs(nodeConfig(connected, 'worker-1'), 'true').join(' ')).toContain('-i /keys/operator');
   });
+});
+
+// A drain that began before is removing the container: Docker refuses a second
+// removal and still lists it for a moment.
+test('cleaning a worker waits for a drain that is removing the same container', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'two-clean-'));
+  try {
+    for (const d of ['bin', 'apps/api']) await mkdir(join(root, d), { recursive: true });
+    await writeFile(join(root, 'apps/api/app.env'), 'TOKEN=x\n');
+    await writeFile(join(root, 'left'), 'x\nx\nx\n');
+    await writeFile(join(root, 'bin/docker'), `#!/bin/bash
+case "$1" in
+  ps) [ -s '${root}/left' ] || exit 0; echo c1; sed '1d' '${root}/left' > '${root}/next'; mv '${root}/next' '${root}/left';;
+  rm) echo 'removal of container c1 is already in progress' >&2; exit 1;;
+esac
+`);
+    await chmod(join(root, 'bin/docker'), 0o755);
+    const p = Bun.spawn(['bash', '-se'], { env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+      stdin: new Blob([cleanScript('prod', '').replaceAll('/opt/2server', root).replaceAll('/root/.docker', join(root, 'docker'))]), stdout: 'pipe', stderr: 'pipe' });
+    const err = await new Response(p.stderr).text();
+    expect(await p.exited, err).toBe(0);
+    expect(await Bun.file(join(root, 'apps/api/app.env')).exists()).toBe(false);
+  } finally { await rm(root, { recursive: true, force: true }); }
 });
 
 // The real stop and start scripts against a fake Docker: one file per container.

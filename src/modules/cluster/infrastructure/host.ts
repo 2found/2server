@@ -56,8 +56,15 @@ rm -f "$new"`, guard);
 // Containers of this server's Apps and their env files. Volumes, images and
 // containers of others stay, and so does the node's identity until the commit.
 export const cleanScript = (server: string, guard: string) => script(`ids=$(${owned(server)})
-# Each container has its App's stop timeout. One may already be going: a drain ends on its own.
+# Each container has its App's stop timeout. A drain may be removing one at the same
+# time: Docker then refuses ours and lists the container until the other is done.
 [ -z "$ids" ] || { docker stop $ids >/dev/null 2>&1 || true; docker rm -f $ids >/dev/null 2>&1 || true; }
+for i in $(seq 1 30); do
+  ids=$(${owned(server)})
+  [ -n "$ids" ] || break
+  sleep 1
+  docker rm -f $ids >/dev/null 2>&1 || true
+done
 [ -z "$(${owned(server)})" ] || { echo 'Containers of this server could not be removed' >&2; exit 1; }
 rm -rf /opt/2server/apps ${stopped} ${stopped}.move ${started}
 if [ -f ${copied} ] && [ -f ${logins} ]; then

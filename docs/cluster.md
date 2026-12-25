@@ -108,7 +108,8 @@ A deploy that fails removes its own containers. If a node stops answering before
 is killed, they may stay there and Docker starts them again with the node. They get no traffic, but a
 `kind: worker` App would do its work twice. `2srv node status` lists them per node, also for a node that
 does not answer, with the command that removes them. Nothing removes them on its own; the next deploy
-of the App that uses the node, or deleting the App, does.
+of the App that uses the node, or deleting the App, does. The previous release of a normal deploy is
+also shown while it drains; leave it, `app rollback` starts it again.
 
 ## When a worker dies
 
