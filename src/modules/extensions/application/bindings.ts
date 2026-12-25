@@ -36,6 +36,7 @@ export function validateBindings(c: Config) {
     if (!placementOf(a)[node.name]) continue;
     for (const [key, ref] of Object.entries(a.bindings)) if (provider(c, ref).output.type !== 'secret') clusterAddress(c, a.bindings, key, node.name, a.name);
   }
+  for (const a of c.apps) for (const [key, ref] of Object.entries(a.bindings)) if (toSatellite(c, ref)) satelliteAddress(c, a.bindings, key, 'master', a.name);
   orderedExtensions(c);
 }
 export function orderedExtensions(c: Config): Extension[] {
@@ -58,8 +59,37 @@ export function assertExtensionUnused(c: Config, name: string) {
   ].filter(a => Object.values(a.bindings).some(r => keyOf(r.extension,c) === target));
   if (consumers.length) throw new Error(`Extension ${name} is used by ${consumers.map(a => a.name).join(', ')}; remove its bindings first`);
 }
+// Whether a binding connects to a container of the App on a worker.
+function toSatellite(c: Config, ref: Bindings[string]): boolean {
+  const output = extensionFor(c, keyOf(ref.extension, c))?.stateful?.satelliteOutput;
+  return !!output && output.name === ref.output;
+}
+// The one on the same node, else for the master the first: workers have a
+// tunnel to the master only, so they cannot reach each other's.
+function satelliteAddress(c: Config, bindings: Bindings, key: string, node: string, app = key): {host: string; port: number} {
+  const ref = bindings[key]!, { ext } = provider(c, ref), port = exposedPort(c, ext.name);
+  const all = port === undefined ? [] : ext.stateful!.satellites?.(c) ?? [];
+  const found = all.find(s => s.node === node) ?? (node === 'master' ? all[0] : undefined);
+  if (found) return {host: findNode(c, found.node).address, port: port!};
+  // The fix is in the message: a refusal inside config validation keeps nothing else.
+  throw new CliError('E_NOT_EXPOSED', `${app} on ${node} binds to ${ref.extension}.${ref.output}, but ${ref.extension} has nothing there to connect to. ${ext.stateful!.satelliteOutput!.hint(node)}`, {exit: 2});
+}
+// Replicas on the master keep the address they were deployed with. Refuses to drop
+// the satellite they read from, and says which Apps move when another comes first.
+export function movedSatellites(before: Config, after: Config, name: string): string[] {
+  const first = (c: Config) => extensionFor(c, name)?.stateful?.satellites?.(c)[0]?.node;
+  const old = first(before), now = first(after);
+  if (!old || !now || old === now) return [];
+  const users = after.apps.filter(a => placementOf(a).master && Object.values(a.bindings).some(ref => keyOf(ref.extension, after) === name && toSatellite(after, ref))).map(a => a.name);
+  if (!users.length) return [];
+  if (extensionFor(after, name)!.stateful!.satellites!(after).some(s => s.node === old))
+    return [`${users.join(', ')} on the master still connect to ${old}; deploy ${users.length === 1 ? 'it' : 'them'} again to use ${now}.`];
+  throw new CliError('E_NODE_IN_USE', `${users.join(', ')} on the master connect to the copy of ${name} on ${old}, which this file drops; nothing was changed`,
+    {exit: 3, details: {apps: users}, hint: `Put ${now} first and keep ${old}, deploy ${name}, deploy ${users.join(' and ')} again, then drop ${old}`});
+}
 // The port a binding connects to from a worker, on the master's cluster address.
 function clusterAddress(c: Config, bindings: Bindings, key: string, node: string, app = key): {host: string; port: number} {
+  if (toSatellite(c, bindings[key]!)) return satelliteAddress(c, bindings, key, node, app);
   const ref = bindings[key]!, name = keyOf(ref.extension, c), port = exposedPort(c, name);
   if (port !== undefined && c.cluster) return {host: masterAddress(c.cluster.cidr), port};
   const ext = extensionFor(c, name), output = ext?.outputs?.[ref.output];
@@ -85,7 +115,7 @@ export function resolveBindings(c: Config, bindings: Bindings, node = 'master', 
     };
     if (output.type === 'secret') return [key, requiredSecret(field(output.envField),ext.context?.(c)??c)];
     // On the master a container name; from a worker the exposed cluster port.
-    const {host, port} = node === 'master'
+    const {host, port} = node === 'master' && !toSatellite(c, ref)
       ? {host: extensionProject(ext.context?.(c)??c, output.container ?? (ext.context?.(c).instance?.template??ext.name)), port: output.port}
       : clusterAddress(c, bindings, key, node, app);
     let credentials = '', path = '';
@@ -104,23 +134,23 @@ export function resolveBindings(c: Config, bindings: Bindings, node = 'master', 
 export async function assertBindingsReady(c: Config, bindings: Bindings, node = 'master') {
   const containers = new Set<string>();
   for (const ref of Object.values(bindings)) {
+    if (toSatellite(c, ref)) continue; // Checked by its port below: it serves without the master's.
     const { ext, output } = provider(c, ref);
     containers.add(output.type !== 'secret' && output.container
       ? extensionProject(ext.context?.(c)??c, output.container) : ext.logTarget?.(c) ?? extensionProject(c, ext.name));
   }
-  if (!containers.size) return;
-  const targets = node === 'master' ? [] : Object.keys(bindings)
-    .filter(key => provider(c, bindings[key]!).output.type !== 'secret')
+  const targets = Object.keys(bindings)
+    .filter(key => node === 'master' ? toSatellite(c, bindings[key]!) : provider(c, bindings[key]!).output.type !== 'secret')
     .map(key => ({name: bindings[key]!.extension, ...clusterAddress(c, bindings, key, node)}));
-  await bindingOperations.remote(c, `set -euo pipefail
+  if (containers.size) await bindingOperations.remote(c, `set -euo pipefail
 ${[...containers].map(container => `test "$(docker inspect -f '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{end}}{{end}}' ${quote(container)})" = healthy || { echo ${quote(`Binding dependency ${container} is not healthy; apply its extension with a health check first`)} >&2; exit 1; }`).join('\n')}`);
   if (!targets.length) return;
-  const worker = findNode(c, node);
+  const guard = node === 'master' ? '' : nodeGuard(c, findNode(c, node));
   try {
     await bindingOperations.remote(nodeConfig(c, node), `set -euo pipefail
-${nodeGuard(c, worker)}
-${targets.map(t => `timeout 5 bash -c ${quote(`exec 3<>/dev/tcp/${t.host}/${t.port}`)} 2>/dev/null </dev/null || { echo ${t.port}; exit 0; }`).join('\n')}`).then(out => {
-      const closed = targets.find(t => String(t.port) === out.trim());
+${guard}
+${targets.map(t => `timeout 5 bash -c ${quote(`exec 3<>/dev/tcp/${t.host}/${t.port}`)} 2>/dev/null </dev/null || { echo ${t.host}:${t.port}; exit 0; }`).join('\n')}`).then(out => {
+      const closed = targets.find(t => `${t.host}:${t.port}` === out.trim());
       if (closed) throw new CliError('E_FAILED', `${node} cannot connect to ${closed.name} at ${closed.host}:${closed.port}; apply its file so the port is published`);
     });
   } catch (error) {

@@ -2,6 +2,7 @@ import { quote } from "../../../../../shared/infrastructure/process";
 import type { Config } from "../../../../config/application/config";
 import { extensionProject,extensionRoot } from '../../../application/stateful';
 import { backupRoot,instanceName } from '../../../domain/instance';
+import { readerMetrics } from './reader-status';
 
 export function postgresHealthFiles(c: Config): Record<string, string> {
   const p = c.extensions.postgres!;
@@ -40,7 +41,7 @@ SQL
   else
     printf 'two_postgres_up 0\\n'
   fi
-} ${c.instance ? `| sed 's/^\\([^ ]*\\) /\\1{app="${c.instance.name}"} /'` : ''} > "$tmp"
+${readerMetrics(c)}} ${c.instance ? `| sed 's/^\\([^ ]*\\) /\\1{app="${c.instance.name}"} /'` : ''} > "$tmp"
 chmod 644 "$tmp"
 mv -f "$tmp" /opt/2server/metrics/${instanceName(c,"postgres")}.prom
 `,
@@ -89,6 +90,13 @@ export const postgresAlertRules = `
       - alert: PostgreSQLLongTransaction
         expr: two_postgres_oldest_transaction_seconds > 300
         for: 5m
+      - alert: PostgreSQLReaderLagging
+        # A reader that keeps trying to connect resets its lag, so its state counts too.
+        expr: two_postgres_reader_lag_seconds > 60 or two_postgres_reader_streaming == 0
+        for: 5m
+      - alert: PostgreSQLReaderLost
+        expr: two_postgres_reader_lost == 1
+        for: 1m
 `;
 
 export function postgresDiagnostics(c: Config) {

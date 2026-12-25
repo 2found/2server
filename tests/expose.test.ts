@@ -87,7 +87,7 @@ test('the worker is checked from the worker, under its guard', async () => {
   expect(scripts[0]).toContain('two-prod-cache');
   expect(scripts[1]).toContain('/opt/2server/node.json');
   expect(scripts[1]).toContain('/dev/tcp/10.213.0.1/6390');
-  answer = '6390\n';
+  answer = '10.213.0.1:6390\n';
   await expect(assertBindingsReady(c, bindings, 'worker-1')).rejects.toThrow('worker-1 cannot connect to cache at 10.213.0.1:6390');
   // The check on the master passes, then the worker refuses the key or is another host.
   const refusing = (error: Error) => { let calls = 0; bindingOperations.remote = async () => { if (calls++) throw error; return ''; }; };

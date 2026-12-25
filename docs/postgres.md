@@ -2,9 +2,9 @@
 
 For a named template app, replace `postgres` in CLI commands with its app name.
 
-This extension manages a single PostgreSQL 18 cluster on the manifest's VM. It
-adds least-privilege roles, recovery checks and WAL/PITR; it does not provide HA,
-automatic failover, cross-zone replicas or a guaranteed recovery SLA.
+This extension manages one PostgreSQL 18 writer on the master and optional
+[readers](#readers) on workers. It adds least-privilege roles, recovery checks and
+WAL/PITR; it does not provide automatic failover or a guaranteed recovery SLA.
 
 ## Credentials and ownership
 
@@ -201,6 +201,130 @@ that operation. A new database is required; archives restore as `two_owner` in
 one transaction without old ACLs/owners. Verify and apply necessary grants before
 cutover. Logical dump mode has no WAL/PITR or automatic physical restore drills.
 
+## Readers
+
+One writer on the master, optional asynchronous readers on workers, no automatic failover.
+
+A reader helps when reads use up the CPU of the writer and your App can send some of them to a second
+URL. Before that, a larger VM is often simpler. A reader is not a backup: a wrong `DELETE` reaches it
+within a second.
+
+Readers need a named App file (`template: postgres`), at least one
+[worker](cluster.md) and the writer's port on the cluster network:
+
+```yaml
+expose: {cluster: 5432}
+spec:
+  readers:
+    - {node: worker-1, memoryMb: 512, cpus: 1}
+  readerWalKeepMb: 4096   # optional; default 4096
+```
+
+```bash
+2srv plan -f postgres.yaml
+2srv deploy -f postgres.yaml --apply
+2srv app postgres readers
+```
+
+```text
+NODE      STATE      LAG        WAL KEPT
+worker-1  streaming  0.2s, 0 B  16 MB
+```
+
+The deploy restarts the writer once, like every deploy of it. Then it copies the data to the worker over
+the encrypted cluster network while the writer keeps running. The worker needs free disk for a full copy
+and one fifth more. At most five readers, one per node. A reader's port is open on that worker's cluster
+address only. A worker holds the copy of the data and the replication password, which is random and
+root-only; it gets none of the App's own secrets.
+
+If a worker in the file does not answer, the deploy stops before it changes anything.
+
+### Read from an App
+
+Bind a second variable to the output `readUrl`:
+
+```yaml
+bindings:
+  DATABASE_URL: {app: postgres, output: appUrl}
+  READ_URL: {app: postgres, output: readUrl}
+```
+
+An App replica on a worker connects to the reader on the same worker. A replica on the master connects to
+the first reader in the file; reads are not balanced over the readers. A worker without its own reader
+cannot use `readUrl`, because workers reach only the master. A plan or deploy that would leave an App
+there is refused before any change and names the App and the node: add a reader there or bind to `appUrl`.
+The same holds for taking a reader out of the file while an App still needs it.
+
+An App on the master keeps the address it was deployed with. To drop the first reader, put another one
+first and deploy, deploy the Apps the command names again, then take the old reader out. Dropping it
+at once is refused.
+
+What to read there is your decision. A reader is behind the writer, usually by less than a second, so a
+row your App just wrote may be missing. Writes fail with `cannot execute ... in a read-only transaction`.
+A query on a reader that conflicts with changes from the writer is cancelled after 30 seconds;
+`readers` shows how many were. If the reader goes down, `readUrl` fails: the App does not switch to the
+writer by itself.
+
+### When a reader falls behind
+
+Writes never wait for a reader. For a reader that is gone, the writer keeps at most `readerWalKeepMb` of
+WAL, plus what PostgreSQL keeps between two checkpoints (`max_wal_size`, 1 GB by default). A value above
+half of the writer's free disk is refused. A reader that needs more than that is `lost`: it still answers
+with old data, but it needs a new copy. A limit that is too low for a busy writer also loses healthy
+readers, and can make a copy fail because WAL is removed while it starts.
+
+```bash
+2srv app postgres reseed --node worker-1 --apply
+```
+
+| State | Meaning | What to do |
+| --- | --- | --- |
+| `streaming` | follows the writer | nothing |
+| `catching-up` | reads WAL it missed | wait |
+| `copying` | a deploy or `reseed` is copying the data to it | wait |
+| `connecting`, `stopped` | runs without a connection, or does not run | look at the container on that worker, then deploy the file again |
+| `unreachable` | the worker does not answer (for about a minute it can still show as `streaming`, with a note) | repair the worker, or take the reader out of the file |
+| `lost` | the WAL it needs is gone | `reseed` |
+| `diverged` | has changes the writer never had, for example after a server move was rolled back | `reseed` |
+| `no-writer` | the writer does not run | repair the writer, or [rebuild it](#rebuild-the-writer-from-a-reader) |
+
+With monitoring installed, two alerts cover this: `PostgreSQLReaderLagging` (more than 60 seconds behind
+or disconnected for 5 minutes) and `PostgreSQLReaderLost`. Reload the monitoring App once to get them.
+
+### Remove a reader
+
+Take it out of the file and deploy. The writer drops its replication slot, and the worker deletes the
+container and its copy. This also works when the worker is dead; the command then says what may stay on that VM.
+
+`node remove` and `node replace` refuse a worker that has a reader (`E_NODE_IN_USE`). Remove the reader
+first. After `node replace`, add it again and it is copied to the new VM. `server move` needs no
+preparation: readers stop with the other Apps on the workers and then follow the new master.
+
+### Rebuild the writer from a reader
+
+For a master whose PostgreSQL data is damaged or lost while the VM itself still works. It never happens on
+its own. If you have pgBackRest, compare with a [restore](#inspect-restore-and-verify) first.
+
+```console
+$ 2srv app postgres promote-reader --node worker-1
+Rebuild the writer on master from worker-1.
+Last change on worker-1: 2027-02-02T10:14:55Z. Later writes, if any, are lost.
+The failed data directory is kept as /opt/2server/data/postgres.failed-20270202.
+Nothing changed. Pass --apply to run it.
+```
+
+It is refused while the writer's container runs. If the container only keeps restarting, stop it on the
+master first with `docker stop`. With `--apply`, the command:
+
+1. copies the reader's data to the master and starts it as the writer, on a new timeline. With pgBackRest
+   it also replays changes that were archived but never reached the reader;
+2. takes a full backup, if the App has `backup`;
+3. copies the data to every reader again.
+
+Apps use the same `appUrl` as before. If the copy fails, the old directory goes back to its place. If the
+backup or a reader fails afterwards, the writer stays up and the command names what to run next. Delete
+the `.failed-` directory yourself once you no longer need it; it takes as much disk as before.
+
 ## Statement statistics
 
 Add `statementStats: {}` to record per-statement cost in `pg_stat_statements`:
@@ -238,7 +362,8 @@ extension to install its node-exporter metrics mount and DB alert rules:
 ```
 
 Rules cover DB down, stale collector, failed/overdue backups and drills, WAL
-archive failures/backlog, high connections, lock waits and long transactions.
+archive failures/backlog, high connections, lock waits, long transactions and
+[readers](#readers) that lag or are lost.
 Configure `extensions.alertWebhookEnv` with an HTTPS webhook secret
 reference for outbound alert delivery. Without it, inspect alerts in Prometheus;
 notifications are not sent. Monitoring on the same VM cannot reliably alert on

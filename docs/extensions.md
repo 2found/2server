@@ -472,6 +472,10 @@ See `src/modules/extensions/domain/types.ts`. `ExtensionHooks` retains behavior 
 - `refineSpec`, `validate`: cross-field and cross-config validation.
 - `stateful`: file rendering, preflight, host/release preparation, verification,
   post-install, after-deploy and teardown through the shared engine.
+  `satellites` declares containers of the App on workers. The engine checks that
+  their nodes answer before a deploy changes anything, installs them after the
+  main container and removes those the file drops. `satelliteOutput` names the
+  output that connects to them, and `plan` adds read-only lines to a plan.
   The shared engine, not a hook, renders and mounts an App's `configFiles`
   (see [config files](source-config.md#config-files)); a template does not
   need to expose upstream options for operators to set them.

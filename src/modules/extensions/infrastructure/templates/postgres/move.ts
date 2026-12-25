@@ -17,6 +17,10 @@ function derivedDestination(c: Config) {
   try { return backupDestination(c); } catch { return undefined; }
 }
 
+// The control file names the new timeline only after a checkpoint, which can take
+// minutes; until then pgBackRest refuses to back up.
+export const recordTimeline = (c: Config) => `${psql(c, "-qc CHECKPOINT")} >/dev/null`;
+
 export const postgresMove = {
   start: "before-open",
   timers: c => ["metrics", "backup", "restore-check"].map(t => `${extensionProject(c, "postgres")}-${t}.timer`),
@@ -29,7 +33,8 @@ chown --reference="$cluster/PG_VERSION" "$cluster/standby.signal"
 chmod 600 "$cluster/standby.signal"`,
   extraArgs: c => ["-c", "recovery_target_timeline=current",
     ...(usesPgbackrest(c) ? ["-c", 'restore_command=pgbackrest --stanza=main archive-get %f "%p"'] : [])],
-  open: c => `test "$(${psql(c, "-Atc 'SELECT CASE WHEN pg_is_in_recovery() THEN pg_promote(true, 60) ELSE true END'")})" = t`,
+  open: c => `test "$(${psql(c, "-Atc 'SELECT CASE WHEN pg_is_in_recovery() THEN pg_promote(true, 60) ELSE true END'")})" = t
+${recordTimeline(c)}`,
   facts: c => psql(c, `-At -c "SELECT 'system_identifier ' || system_identifier FROM pg_control_system()" -c "SELECT 'database ' || datname FROM pg_database WHERE NOT datistemplate ORDER BY datname"`),
   // A derived bucket is named after the VM's project and region.
   blockers(from, to) {

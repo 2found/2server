@@ -25,7 +25,9 @@ import { planSourceDomains } from '../../domains/application/reconcile';
 import { domainChanges,verifyUnchanged } from '../../domains/application/unchanged';
 import { domainSchema } from '../../domains/domain/schema';
 import { preflightEdge } from '../../domains/infrastructure/edge';
+import { movedSatellites } from '../../extensions/application/bindings';
 import { deployExtension } from '../../extensions/application/deploy';
+import { CliError } from '../../../shared/domain/errors';
 import { configFileRefs,configFileSchema,MAX_CONFIG_FILE_BYTES,type ConfigFile } from '../../extensions/domain/config-files';
 import { extensionByName,extensionCliNames,extensionFor,extensionForCliName,extensionRegistry,withExtensionDomains } from '../../extensions/application/registry';
 import { parseDocument } from '../application/documents';
@@ -459,8 +461,17 @@ export async function fileCommand(args:string[]):Promise<boolean> {
         }catch(e){throw coded('E_PARTIAL',`Native runtime deployment acknowledged; domain/TLS/API phase unresolved (${redact(String((e as Error)?.message??e))}). Inspect release status and private recovery before retrying.`);}
         return;
       }
-      if(!mutate){console.log('Plan only; pass --apply to deploy this app template.');return;}
-      await fileOperations.deployExtension(updated,name,operatorState(c.name));
+      for(const line of movedSatellites(c,updated,name))console.warn(line);
+      if(!mutate){
+        for(const line of await extensionFor(updated,name)?.stateful?.plan?.(updated,entry?.spec)??[])console.log(line);
+        console.log('Plan only; pass --apply to deploy this app template.');return;
+      }
+      try {await fileOperations.deployExtension(updated,name,operatorState(c.name));}
+      catch(e) {
+        // It runs on the master, so the server has to know what it runs.
+        if(e instanceof CliError&&e.code==='E_PARTIAL')await Bun.write(manifest,JSON.stringify(updated));
+        throw e;
+      }
       await Bun.write(manifest,JSON.stringify(updated));c=updated;
       for(const domain of doc.domains) {
         const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));

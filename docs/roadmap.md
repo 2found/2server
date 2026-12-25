@@ -74,17 +74,6 @@ Acceptance needs the following evidence:
 - foreign zones are rejected;
 - recovery works after a partial provider failure.
 
-## Read replicas
-
-PostgreSQL remains single-VM without automatic failover. A future read-offload
-mode could use asynchronous physical replication to an explicitly supplied VM.
-Same-VM replicas add neither host capacity nor host-failure protection.
-
-Prerequisites include private TLS connectivity, dedicated replication credentials,
-owned slots and volumes, bounded retained WAL, lag/health reporting, write
-rejection and an isolated bootstrap/reseed path. Reads must tolerate staleness;
-read-after-write stays on the primary. A replica is not a backup.
-
 ## Provider-neutral hosts
 
 Any Debian or Ubuntu VM reachable by SSH can run 2server Apps today. Host

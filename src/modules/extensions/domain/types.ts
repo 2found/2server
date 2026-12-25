@@ -41,6 +41,22 @@ export interface StatefulMove {
   probe?(c: Config): (MoveBlocker & {ready: string; script: string}) | undefined;
 }
 
+// A container of this App on a worker that depends on the one on the master
+// (Postgres readers), published on that node's cluster address at the App's
+// exposed port. The engine uploads `files` to `<root>/releases/ID` there, runs
+// `install` in that directory, points `<root>/current` at it and drops older
+// releases. Scripts run as root on the node, after its identity is checked and
+// under the App's lock there, and must be safe to run twice.
+export interface Satellite {
+  node: string;
+  project: string;                                         // compose project and container name
+  root: string;                                            // instance directory on the worker
+  files(): Promise<Record<string, string>>;                // may read secrets; asked only when applying
+  install: string;                                         // `$fresh` is 1 to replace its data; prints one line for the operator
+  remove: string;                                          // also deletes the data it kept there
+  status: string;                                          // read-only; prints one JSON object
+}
+
 // Hooks for extensions whose lifecycle is the shared stateful engine
 // (src/modules/extensions/application/stateful.ts): postgres, redis, nats. All shell strings run under
 // `set -Eeuo pipefail` on the VM while holding the per-extension lock.
@@ -81,6 +97,16 @@ export interface StatefulHooks {
   afterDeploy?(c: Config): Promise<void>;
   // Extra shell at the start of removal, before `compose down`. Default: "".
   teardown?(c: Config): string;
+  // Containers of this App on workers, rolled out after the main one. `nodes`
+  // asks for those nodes instead of the configured ones, to remove what an
+  // earlier release had. Must not read secrets: validation calls it. Default: none.
+  satellites?(c: Config, nodes?: string[]): Satellite[];
+  // The declared output that connects to a satellite instead of the main
+  // container, and what to do when an App binds to it on a node that has none.
+  satelliteOutput?: {name: string; hint(node: string): string};
+  // Read-only lines for `plan`, given the spec that is deployed now; throws
+  // what a deploy would refuse. Default: none.
+  plan?(c: Config, before?: unknown): Promise<string[]>;
   move?: StatefulMove;
 }
 

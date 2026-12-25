@@ -59,7 +59,7 @@ pg1-user=two_admin
 pg1-socket-path=/var/run/postgresql
 `;
 }
-export function pgbackrestBackupScript(c: Config) {
+export function pgbackrestBackupScript(c: Config, kind: "diff" | "full" = "diff") {
   const b = c.extensions.postgres!.backup!;
   const ctr = `${extensionProject(c,"postgres")}`;
   return `#!/bin/bash
@@ -74,7 +74,7 @@ backrest stanza-create
 backrest check
 info=$(backrest --output=json info)
 full=$(printf '%s' "$info" | jq '[.[0].backup[]? | select(.type == "full") | .timestamp.stop] | max // 0')
-kind=diff
+kind=${kind}
 if [ "$(($(date +%s) - full))" -ge ${b.fullIntervalHours * 3600} ]; then kind=full; fi
 backrest --type="$kind" backup
 # Dependency-aware expiry: never age-delete the individual WAL/backup objects.

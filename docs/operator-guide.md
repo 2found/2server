@@ -578,7 +578,8 @@ and restore commands. A physical restore creates an isolated read-only target,
 never overwrites the live cluster and never switches apps. Backup health and a
 successful restore drill are separate from container readiness.
 
-Read replicas and automatic failover are not shipped; see [roadmap](roadmap.md#read-replicas).
+Automatic failover is not shipped. PostgreSQL can have read-only copies on workers; see
+[readers](postgres.md#readers).
 
 ### Separate persistent disks
 

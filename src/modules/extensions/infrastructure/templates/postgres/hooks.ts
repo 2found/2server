@@ -11,6 +11,7 @@ import { postgresAlertRules,postgresDiagnostics,postgresHealthFiles,postgresHeal
 import { postgresEntrypoint,postgresInit } from "./init";
 import { postgresMove } from "./move";
 import { pgbackrestConfig,postgresDockerfile,postgresImage } from "./pgbackrest";
+import { assertWalFits,planReaders,readerSatellites,readersOf,validateReaders,writerSetup } from "./readers";
 import { checkStorage,s3Service } from "./s3";
 import { statementStatsArgs,statementStatsPreflight,statementStatsVerify } from "./statement-stats";
 
@@ -56,6 +57,7 @@ export const postgresHooks = {
           message: "PostgreSQL dataPath must be below its declared disk mountPath",
         });
     }
+    validateReaders(c, ctx);
   },
   stateful: {
     move: postgresMove,
@@ -118,7 +120,11 @@ ${statementStatsPreflight(c)}`;
 chown "$owner" ${conf}
 chmod 0400 ${conf}`;
     },
+    satellites: readerSatellites,
+    satelliteOutput: { name: "readUrl", hint: node => `Add a reader on ${node === "master" ? "a worker" : node} to spec.readers and deploy it, or bind to appUrl, the writer` },
+    plan: planReaders,
     async beforeUpload(c) {
+      if (readersOf(c).length) await assertWalFits(c);
       if (c.extensions.postgres?.backup && !c.extensions.postgres.backup.destination)
         await provisionBackupStorage(c, true);
       const s3 = s3Service(c);
@@ -130,7 +136,7 @@ chmod 0400 ${conf}`;
     verify: (c) =>
       `docker exec ${extensionProject(c, "postgres")} sh -ec 'export PGPASSWORD=$(cat /run/2server/app-password); psql -h 127.0.0.1 -U ${c.extensions.postgres!.username} -d ${c.extensions.postgres!.database} -v ON_ERROR_STOP=1 -Atc "SELECT 1"' >/dev/null
 ${statementStatsVerify(c)}`,
-    postInstall: (c) => postgresHealthInstall(c) + "\n" + backupInstallScript(c),
+    postInstall: (c) => writerSetup(c) + "\n" + postgresHealthInstall(c) + "\n" + backupInstallScript(c),
     async afterDeploy(c) {
       // Separate SSH invocation: the restore drill takes the same deployment lock.
       if (c.extensions.postgres?.backup?.engine === "pgbackrest")

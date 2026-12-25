@@ -47,6 +47,10 @@ for id in $ids; do healthy "$id"; done${o.verify ? `\n${o.verify}` : ''}`,
 export const composeUp = (project: string, files: string) =>
   `docker compose -p ${quote(project)} ${files} up -d --no-build --wait --wait-timeout 150 >/dev/null`;
 
+// Extra engine arguments live beside the bundle, so the next deploy drops them.
+export const extraArgsFile = (project: string, extra: string[]) => `jq --arg service ${quote(project)} --argjson extra ${quote(JSON.stringify(extra).replaceAll('$', '$$$$'))} \\
+  '{services:{($service):{command:(.services[$service].command + $extra)}}}' "$release/compose.json" > "$release/move.json"`;
+
 // `c` is the server config; `hooks` are the registered template's own, and `ctx`
 // is the config they expect (bound to the instance for a template App).
 function statefulMove(c: Config, ext: Extension, hooks: StatefulHooks, ctx: Config, to: Config): MoveAnswer {
@@ -64,9 +68,7 @@ if [ "$(docker inspect -f '{{.State.Running}}' ${quote(project)} 2>/dev/null || 
 ${beforeStart}
 fi` : ''}
 files=(-f "$release/compose.json")
-${extra.length ? `# Extra engine arguments live beside the bundle, so the next deploy drops them.
-jq --arg service ${quote(project)} --argjson extra ${quote(JSON.stringify(extra).replaceAll('$', '$$$$'))} \\
-  '{services:{($service):{command:(.services[$service].command + $extra)}}}' "$release/compose.json" > "$release/move.json"
+${extra.length ? `${extraArgsFile(project, extra)}
 files+=(-f "$release/move.json")` : ''}
 ${composeUp(project, '"${files[@]}"')}
 ${hooks.verify?.(ctx) ?? ''}`;

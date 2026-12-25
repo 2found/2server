@@ -9,6 +9,7 @@ import { renderConfigFile,type ConfigFile } from "../domain/config-files";
 import type { Extension } from "../domain/types";
 import { vmSecret } from "../../../shared/infrastructure/vm-secrets";
 import { instanceSecret } from './instance';
+import { openSatellites,removeSatellites } from './satellites';
 
 // Shared lifecycle engine for stateful extensions (persistent data, one
 // container per app): versioned release bundles, ownership checks, compose
@@ -192,6 +193,7 @@ export async function deployStateful(c: Config, ext: Extension) {
   const e = specOf(c, ext);
   const hooks = ext.stateful!;
   await remote(c, statefulPreflightScript(c, ext));
+  const satellites = await openSatellites(c, ext); // Every worker answers before anything changes.
   await hooks.beforeUpload?.(c);
   // Versioned bundles avoid overwriting files under a running container.
   const release = `${extensionRoot(ext.name)}/releases/${crypto.randomUUID()}`;
@@ -244,8 +246,10 @@ ${hooks.postInstall?.(c) ?? ""}
     throw failure;
   }
   await hooks.afterDeploy?.(c);
+  await satellites?.rollOut(); // Last: when one fails, everything on the master is done.
 }
 export async function removeStateful(c: Config, ext: Extension) {
+  await removeSatellites(c, ext);
   await remote(
     c,
     `set -euo pipefail

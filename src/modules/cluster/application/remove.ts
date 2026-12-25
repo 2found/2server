@@ -15,6 +15,7 @@ import { changeCluster,commitCluster,openMaster,type Master } from './master';
 import { findNode,nodeGuard } from './access';
 import { nodeStatuses } from './nodes';
 import { clusterOperations as ops } from './operations';
+import { enabledExtensions } from '../../extensions/application/registry';
 
 // Placement may still name a node that was already removed; it runs nothing.
 const placed = (c: Config, a: App) => Object.entries(placementOf(a))
@@ -49,6 +50,14 @@ async function reach(c: Config, node: ClusterNode): Promise<void> {
     throw new CliError('E_NODE_UNREACHABLE', `${node.name} does not answer as this node; nothing was changed`,
       {exit: 4, retryable: true, hint: `If the VM is gone: 2srv node remove ${node.name} --lost --apply`});
   }
+}
+
+// A template App's container there (a Postgres reader) follows its App file, not
+// placement: the file has to let go of the node first, also of a lost one.
+function assertNoSatellite(c: Config, node: string): void {
+  const users = enabledExtensions(c).filter(e => e.stateful?.satellites?.(c).some(s => s.node === node)).map(e => e.name);
+  if (users.length) throw new CliError('E_NODE_IN_USE', `${users.join(', ')} ${users.length === 1 ? 'keeps' : 'keep'} a copy of ${users.length === 1 ? 'its' : 'their'} data on ${node}; nothing was changed`,
+    {exit: 3, details: {apps: users}, hint: `Take ${node} out of the file of ${users.join(', ')} and deploy it, then run this again`});
 }
 
 // Best effort: the node leaves the cluster either way, so the operator is told what stays.
@@ -97,7 +106,9 @@ async function drained(apps: App[], node: string): Promise<void> {
 }
 
 async function planRemove(m: Master, o: RemoveOptions) {
-  const node = findNode(m.host, o.name), found = await appsOn(m.host, o.name);
+  const node = findNode(m.host, o.name);
+  assertNoSatellite(m.host, o.name);
+  const found = await appsOn(m.host, o.name);
   const elsewhere = await serving(m.host, o.name, found.apps);
   assertOutage(m.host, o.name, found.apps, elsewhere, o.allowOutage, o.lost);
   return {node, elsewhere, ...found};
@@ -150,6 +161,7 @@ async function planReplace(m: Master, o: ReplaceOptions) {
   const old = findNode(m.host, o.name);
   if (sameMachine(old.ssh, o.target.ssh)) throw new CliError('E_NODE_IN_USE', `That SSH target is ${o.name} itself`,
     {exit: 3, hint: `To repair its link: 2srv node add ${o.name} --to FILE --apply`});
+  assertNoSatellite(m.host, o.name);
   const address = nextAddress(network(m.host).cidr, m.host.cluster);
   const join = await planJoin(m, o.name, o.target, o.endpoint, address);
   return {old, join, ...await appsOn(m.host, o.name)};

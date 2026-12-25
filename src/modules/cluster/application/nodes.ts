@@ -36,6 +36,11 @@ function templateContainers(c: Config, found: Container[]): NonNullable<NodeStat
     });
   });
 }
+// What a template App runs beside its master container: one per node.
+function satelliteContainers(c: Config, node: string, found: Container[]): NonNullable<NodeStatus['templates']> {
+  return enabledExtensions(c).flatMap(e => (e.stateful?.satellites?.(c) ?? []).filter(s => s.node === node)
+    .map(s => ({name: e.name, container: s.project, state: found.find(x => x.name === s.project)?.state ?? 'missing'})));
+}
 async function apps(c: Config, node: string, config: Config, guard: string, records: AppRecord[]): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string; templates?: NodeStatus['templates']}> {
   let problem: string | undefined, reachable = true, found: Container[] | undefined;
   try {
@@ -49,7 +54,7 @@ async function apps(c: Config, node: string, config: Config, guard: string, reco
   }
   // Templates and services carry no generation: they are not Apps with replicas.
   const names = new Set([...c.apps.map(a => a.name), ...records.map(r => r.app), ...(found ?? []).filter(x => x.owner === c.name && x.app && x.generation).map(x => x.app)]);
-  const templates = node === 'master' && found ? templateContainers(c, found) : [];
+  const templates = !found ? [] : node === 'master' ? templateContainers(c, found) : satelliteContainers(c, node, found);
   return {reachable, ...(problem ? {problem} : {}), ...(templates.length ? {templates} : {}), apps: [...names].flatMap(name => {
     const app = c.apps.find(a => a.name === name), record = records.find(r => r.app === name);
     // An adopted container has no label until its first rollout, only its name.
@@ -85,7 +90,7 @@ export async function nodeStatuses(c: Config, skip?: string): Promise<NodeStatus
     const age = links.find(l => l.address === node.address)?.secondsAgo;
     const problem = found.problem ?? (linkDown(age) ? 'link down' : undefined);
     return {name: node.name, address: node.address, reachable: found.reachable,
-      ...(age === undefined ? {} : {handshakeSecondsAgo: age}), apps: found.apps, ...(problem ? {problem} : {})};
+      ...(age === undefined ? {} : {handshakeSecondsAgo: age}), apps: found.apps, ...(problem ? {problem} : {}), ...(found.templates ? {templates: found.templates} : {})};
   }));
   return [{name: 'master', address: c.cluster ? masterAddress(c.cluster.cidr) : c.originIp ?? '-', ...await masterApps}, ...workers];
 }

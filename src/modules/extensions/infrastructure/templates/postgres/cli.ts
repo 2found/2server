@@ -4,11 +4,12 @@ import type { Config } from '../../../../config/application/config';
 import { extensionProject } from '../../../application/stateful';
 import { restoreScript,runBackup } from './backups';
 import { physicalRestoreScript,removeRecoveryScript } from './pgbackrest';
+import { readerCommands,runReaderCommand } from './reader-commands';
 import { checkStorage,s3Service } from './s3';
 export const postgresCliOperations={remote,runBackup,checkStorage};
 export async function run(c:Config,command:string,args:string[]) {
- const allowed:Record<string,string[]>={backup:[],backups:[],restore:['--id','--database','--recovery','--target-time'],'check-backup':[],recoveries:[],'remove-recovery':['--recovery']};
- const readOnly=['backups','recoveries'].includes(command),options:Record<string,string>={};let apply=false;
+ const allowed:Record<string,string[]>={backup:[],backups:[],restore:['--id','--database','--recovery','--target-time'],'check-backup':[],recoveries:[],'remove-recovery':['--recovery'],...readerCommands};
+ const readOnly=['backups','recoveries','readers'].includes(command),options:Record<string,string>={};let apply=false;
  if(!Object.hasOwn(allowed,command))throw new Error('Unknown postgres app command');
  for(let i=0;i<args.length;i++) {
   const flag=args[i];
@@ -16,6 +17,7 @@ export async function run(c:Config,command:string,args:string[]) {
   if(!allowed[command].includes(flag)||flag in options||!args[i+1]||args[i+1].startsWith('-'))throw new Error('Unknown, duplicate or missing database command option');
   options[flag]=args[++i];
  }
+ if(Object.hasOwn(readerCommands,command))return runReaderCommand(c,command,options['--node'],apply);
  let script:string|undefined;
  if(command==='backup'&&!c.extensions.postgres?.backup)throw new Error('PostgreSQL backup is not configured for this app');
  if(command==='backups') {

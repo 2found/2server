@@ -8,11 +8,15 @@ commands:
   check-backup: {description: Run an isolated restore drill, usage: '[--apply]'}
   recoveries: {description: List this app's recovery instances, readOnly: true}
   remove-recovery: {description: Delete an isolated recovery, usage: '--recovery NAME [--apply]'}
+  readers: {description: 'Show each reader: state, lag and WAL kept for it', readOnly: true}
+  reseed: {description: Copy a reader again from the writer, usage: '--node NAME [--apply]'}
+  promote-reader: {description: Rebuild a lost writer from a reader, usage: '--node NAME [--apply]'}
 order: 10
 hook: postgres
 template: {passwordEnv: POSTGRES_PASSWORD, adminPasswordEnv: POSTGRES_ADMIN_PASSWORD, migrationPasswordEnv: POSTGRES_MIGRATION_PASSWORD}
 outputs:
   appUrl: {type: connection, protocol: postgresql, port: 5432, usernameField: username, passwordEnvField: passwordEnv, databaseField: database}
+  readUrl: {type: connection, protocol: postgresql, port: 5432, usernameField: username, passwordEnvField: passwordEnv, databaseField: database}
 schema:
   type: object
   properties:
@@ -52,6 +56,20 @@ schema:
         databases: {type: array, maxItems: 16, uniqueItems: true, items: {type: string, pattern: '^[a-z][a-z0-9_]{0,62}$'}}
         max: {default: 5000, type: integer, minimum: 100, maximum: 100000}
       additionalProperties: false
+    readers:
+      type: array
+      minItems: 1
+      maxItems: 5
+      items:
+        type: object
+        properties:
+          node: {type: string, pattern: '^[a-z][a-z0-9-]{0,47}$'}
+          memoryMb: {default: 512, type: integer, minimum: 256, maximum: 131072}
+          cpus: {default: 1, type: number, exclusiveMinimum: 0, maximum: 128}
+        required: [node]
+        additionalProperties: false
+    # No default here: it would be written into every Postgres spec. See readers.ts.
+    readerWalKeepMb: {type: integer, minimum: 64, maximum: 1048576}
   required: [passwordEnv]
   additionalProperties: false
 immutable: [dataPath, disk, database, username]
