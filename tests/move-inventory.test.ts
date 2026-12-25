@@ -217,7 +217,7 @@ test('what cannot move is reported, and only unmanaged things can be left behind
   };
   const { to } = fakeHosts(vm);
   const inventory = await moveInventory(c, to, ['container:stray', 'host:old.example.com']);
-  expect(inventory.blockers.map(b => `${b.code} ${b.subject}`)).toEqual(['adopted shop', 'app-release api', 'volume-driver redis-nfs']);
+  expect(inventory.blockers.map(b => `${b.code} ${b.subject}`)).toEqual(['app-release shop', 'app-release api', 'volume-driver redis-nfs']);
   expect(inventory.notes).toContain('container two-prod-recovery-x is not part of the config; it does not move');
   expect(inventory.notes).toContain('redis: data in the unnamed volume two-prod-redis has at /tmp/x does not move');
   const unnamed = await moveInventory(c, to, []);
@@ -225,7 +225,7 @@ test('what cannot move is reported, and only unmanaged things can be left behind
   expect(unnamed.blockers.map(b => b.subject)).toContain('host:old.example.com');
   fakeHosts({ ...vm, hosts: 'unreadable', containers: [], volumes: [], apps: [], bundles: [] });
   const blind = await moveInventory({ ...c, edge: { ...c.edge, mode: 'existing' } }, to, []);
-  expect(blind.blockers.map(b => `${b.code} ${b.subject}`)).toEqual(['adopted edge', 'adopted shop', 'edge-unreadable edge']);
+  expect(blind.blockers.map(b => `${b.code} ${b.subject}`)).toEqual(['edge-compose edge', 'edge-unreadable edge']);
   expect(blind.units).toEqual([]);
   expect(blind.notes).toContain('redis: not deployed on this VM; nothing of it moves');
 });

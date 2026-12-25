@@ -176,10 +176,7 @@ shell('retiring a held domain drops its hold', async () => {
   expect(existsSync(join(edge.root,'current/maintenance.json'))).toBe(false);
 }, 30000);
 
-shell('maintenance on an existing Caddy and out-of-range settings are refused before any effect', async () => {
-  await expect(setMaintenance(config({mode:'existing'}),{domains:'all',retryAfterSeconds:300})).rejects.toThrow('edge.mode managed');
-  await expect(clearMaintenance(config({mode:'existing'}))).rejects.toThrow('edge.mode managed');
-  expect(await readMaintenance(config({mode:'existing'}))).toEqual({on:false,domains:[]});
+shell('out-of-range maintenance settings are refused before any effect', async () => {
   for (const bad of [{retryAfterSeconds:0},{retryAfterSeconds:86401},{marker:'a\n}'},{page:'x'.repeat(65537)},{page:' '}])
     await expect(setMaintenance(config(),{domains:'all',retryAfterSeconds:300,...bad})).rejects.toMatchObject({code:'E_USAGE'});
 });

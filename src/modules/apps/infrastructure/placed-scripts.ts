@@ -2,7 +2,6 @@
 // lock there. Which containers a generation has comes from the master's records,
 // passed in as names; a node's own files are never trusted for that.
 import { quote } from '../../../shared/infrastructure/process';
-import type { ClusterNode } from '../../cluster/domain/schema';
 import type { Config } from '../../config/application/config';
 import type { App } from '../domain/schema';
 import type { Color } from '../domain/workload';
@@ -16,10 +15,6 @@ const docker = (command: string, names: string[]) => names.length ? `docker ${co
 export const stopContainers = (names: string[], seconds: number) => docker(`stop -t ${seconds}`, names);
 export const startContainers = (names: string[]) => docker('start', names);
 
-// Every worker script starts with this, so a wrong address cannot touch a foreign host.
-export function nodeGuard(c: Config, node: ClusterNode): string {
-  return `jq -e --arg cluster ${quote(c.name)} --arg node ${quote(node.name)} --arg address ${quote(node.address)} '.cluster == $cluster and .node == $node and .address == $address' /opt/2server/node.json >/dev/null 2>&1 || { echo ${quote(`This host is not node ${node.name} of ${c.name}`)} >&2; exit 1; }`;
-}
 export const reachScript = (guard: string) => `set -euo pipefail
 if (
 ${guard}

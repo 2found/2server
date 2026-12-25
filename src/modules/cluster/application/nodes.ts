@@ -1,6 +1,7 @@
 import { connectionLost } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
-import { masterAddress,replicasByNode } from '../domain/placement';
+import { placementOf } from '../../apps/domain/placement';
+import { masterAddress } from '../domain/placement';
 import { runningScript } from '../infrastructure/host';
 import { nodeConfig,nodeGuard } from './access';
 import { clusterOperations as ops } from './operations';
@@ -15,7 +16,7 @@ export const linkDownAfterSeconds = 180;
 export const linkDown = (handshakeSecondsAgo: number | undefined) => handshakeSecondsAgo === undefined || handshakeSecondsAgo > linkDownAfterSeconds;
 
 async function apps(c: Config, node: string, config: Config, guard: string): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string}> {
-  const wanted = new Map(c.apps.map(a => [a.name, replicasByNode(a)[node] ?? 0]));
+  const wanted = new Map(c.apps.map(a => [a.name, placementOf(a)[node] ?? 0]));
   const running = new Map<string, number>();
   let problem: string | undefined, reachable = true;
   try {

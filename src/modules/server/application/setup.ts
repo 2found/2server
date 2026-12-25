@@ -22,7 +22,9 @@ docker network inspect ${quote(c.edge.network)} >/dev/null 2>&1 || docker networ
   );
   await installMetadataPolicy(c);
 }
-export async function setup(c: Config) {
+// `adopt: false`: a move prepares a new VM that has no existing Caddy yet; it
+// copies the Caddy project there and starts it itself.
+export async function setup(c: Config, o: {adopt?: boolean} = {}) {
   await setupHost(c, {
     guard: `if [ -e /opt/2server/node.json ]; then echo 'This host is a worker node of a server' >&2; exit 1; fi
 if [ -f /opt/2server/edge/owner ]; then test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}; fi`,
@@ -51,7 +53,7 @@ docker run --rm -v /opt/2server/runtime:/etc/caddy:ro -v /opt/2server/edge:/etc/
 docker compose -p two-server-edge -f /opt/2server/runtime/compose.json up -d --wait --wait-timeout 90
 docker exec ${quote(c.edge.container)} caddy reload --config /etc/caddy/Caddyfile >/dev/null`,
     );
-  } else {
+  } else if (o.adopt !== false) {
     await remote(c, adoptionScript(c));
   }
 }

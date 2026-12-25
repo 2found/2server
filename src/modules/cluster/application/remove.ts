@@ -5,7 +5,8 @@ import { CliError } from '../../../shared/domain/errors';
 import type { App } from '../../apps/domain/schema';
 import type { Config } from '../../config/application/config';
 import { sameMachine } from '../../server/domain/schema';
-import { nextAddress,replicasByNode } from '../domain/placement';
+import { placementOf } from '../../apps/domain/placement';
+import { nextAddress } from '../domain/placement';
 import type { ClusterNode } from '../domain/schema';
 import { cleanScript,forgetNodeScript,script } from '../infrastructure/host';
 import { onHost,unsavedKey } from './access';
@@ -15,7 +16,7 @@ import { findNode,nodeGuard } from './access';
 import { clusterOperations as ops } from './operations';
 
 // Placement may still name a node that was already removed; it runs nothing.
-const running = (c: Config, a: App) => Object.entries(replicasByNode(a))
+const running = (c: Config, a: App) => Object.entries(placementOf(a))
   .filter(([name, count]) => count && (name === 'master' || c.cluster?.nodes.some(n => n.name === name)));
 const total = (c: Config, a: App) => running(c, a).reduce((sum, [, count]) => sum + count, 0);
 const replicas = (count: number) => `${count} replica${count === 1 ? '' : 's'}`;
@@ -25,7 +26,7 @@ export interface RemoveOptions { ssh: Config['ssh']; name: string; allowOutage?:
 
 // An App with no replica elsewhere stops serving, so its name has to be typed.
 function assertOutage(c: Config, node: string, apps: App[], allowed: string[] | undefined, lost: boolean): void {
-  const last = names(apps.filter(a => total(c, a) === replicasByNode(a)[node])).sort();
+  const last = names(apps.filter(a => total(c, a) === placementOf(a)[node])).sort();
   const given = [...new Set(allowed ?? [])].sort();
   if (last.join() === given.join()) return;
   const flags = `${lost ? ' --lost' : ''}`;
@@ -88,7 +89,7 @@ export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
     return {...base, server: m.host.name, data: {node: o.name, apps: names(apps), lost: o.lost, applied: false}, lines: [
       `Remove ${o.name} from ${m.host.name}`,
       ...apps.map(a => {
-        const here = replicasByNode(a)[o.name]!, elsewhere = running(m.host, a).map(([n]) => n).filter(n => n !== o.name);
+        const here = placementOf(a)[o.name]!, elsewhere = running(m.host, a).map(([n]) => n).filter(n => n !== o.name);
         return `  ${a.name.padEnd(9)}${here} of ${replicas(total(m.host, a))} runs there; ${elsewhere.length ? `${elsewhere.join(', ')} keeps serving` : 'it stops serving'}`;
       }),
       ...(apps.length ? [] : ['  No App runs there.']),
@@ -135,7 +136,7 @@ export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
     return {...base, server: m.host.name, data: {node: join.node.name, address: join.node.address, endpoint: join.node.endpoint, apps: names(apps), applied: false}, lines: [
       `Replace ${o.name} (${old.endpoint}) with ${join.node.endpoint} (${join.osName}) in ${m.host.name}`,
       `  Sets up the new host as ${o.name} at ${join.node.address}`,
-      ...apps.map(a => `  ${a.name.padEnd(9)}${replicas(replicasByNode(a)[o.name]!)} move: started on the new host first, then traffic switches`),
+      ...apps.map(a => `  ${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} move: started on the new host first, then traffic switches`),
       '  Then removes this server\'s containers, App env files and link from the old host.',
       ...unsavedKey(m.host, o.name, o.target.ssh),
       'Nothing changed. Pass --apply to run it.',
@@ -149,7 +150,7 @@ export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
     const next: Config = {...c, cluster: {...joined.cluster, nodes}};
     await moveApps(apps, async a => {
       await ops.relocateReplicas(next, a, old, joined.node);
-      progress(`${a.name.padEnd(9)}${replicas(replicasByNode(a)[o.name]!)} started on the new host, traffic switched, old one drained`);
+      progress(`${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} started on the new host, traffic switched, old one drained`);
     });
     await ops.setLinkPeers(c, nodes.map(n => peer(n, joined.cluster.port)));
     let warning = await retireHost(c, old);

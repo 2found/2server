@@ -3,8 +3,8 @@
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { progress } from '../../../shared/cli/output';
-import { directHost, remote } from '../../../shared/infrastructure/process';
-import { nodeConfig } from '../../cluster/application/nodes';
+import { remote } from '../../../shared/infrastructure/process';
+import { nodeConfig, nodeGuard, onHost } from '../../cluster/application/access';
 import type { ClusterNode } from '../../cluster/domain/schema';
 import type { Config } from '../../config/application/config';
 import { upload } from '../../domains/infrastructure/edge';
@@ -17,7 +17,7 @@ import { preDeployScript } from '../infrastructure/pre-deploy';
 import { drainInBackground } from '../infrastructure/rollout';
 import { upstreamSnippet } from '../infrastructure/runtime';
 import {
-  allocatePortsScript, appRoot, forgetPortsScript, makeCurrent, nodeGuard, nodeScript, prepareScript, presentScript, reachScript,
+  allocatePortsScript, appRoot, forgetPortsScript, makeCurrent, nodeScript, prepareScript, presentScript, reachScript,
   removeAppScript, removeContainers, resumeScript, startContainers, startScript, stateScript, stopContainers, switchScript, tunnelScript, writeNodes,
 } from '../infrastructure/placed-scripts';
 import { resolveEnv } from './environment';
@@ -34,7 +34,7 @@ interface Target { name: string; config: Config; guard: string; node?: ClusterNo
 
 const empty: Generation = { app: null, nodes: {} };
 const master = (c: Config): Target => ({ name: 'master', config: c, guard: '' });
-const on = (c: Config, node: ClusterNode): Target => ({ name: node.name, config: directHost(c, node.ssh), guard: placedOperations.nodeGuard(c, node), node });
+const on = (c: Config, node: ClusterNode): Target => ({ name: node.name, config: onHost(c, node.ssh), guard: placedOperations.nodeGuard(c, node), node });
 // Recorded workers that are still part of the cluster; a removed node is skipped.
 const members = (c: Config, names: string[]) => (c.cluster?.nodes ?? []).filter(node => names.includes(node.name));
 const countOn = (g: Generation, node: string) => node === 'master' ? (g.app ? g.app.replicas ?? 1 : 0) : g.nodes[node]?.length ?? 0;

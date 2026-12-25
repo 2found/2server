@@ -1,5 +1,6 @@
 import { findNode,nodeConfig,nodeGuard } from '../../cluster/application/access';
-import { masterAddress,replicasByNode } from '../../cluster/domain/placement';
+import { placementOf } from '../../apps/domain/placement';
+import { masterAddress } from '../../cluster/domain/placement';
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { quote,remote } from '../../../shared/infrastructure/process';
@@ -31,7 +32,7 @@ export function validateBindings(c: Config) {
   for (const a of c.apps) for (const ref of Object.values(a.bindings)) provider(c, ref);
   // Dropping an expose must not silently cut off the workers that use it.
   for (const a of c.apps) for (const node of c.cluster?.nodes ?? []) {
-    if (!replicasByNode(a)[node.name]) continue;
+    if (!placementOf(a)[node.name]) continue;
     for (const [key, ref] of Object.entries(a.bindings)) if (provider(c, ref).output.type !== 'secret') clusterAddress(c, a.bindings, key, node.name);
   }
   orderedExtensions(c);

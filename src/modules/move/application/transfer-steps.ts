@@ -21,7 +21,7 @@ export async function prepare(m: MoveRun): Promise<string> {
   const name = m.journal.server;
   if (newState.control === 'tombstone' || newState.owner === `${name}:moved`) await ops.resetFinished(m.to, name);
   if (!m.persisted) await save(m);
-  await withSecrets(m, () => ops.setup(m.to));
+  await withSecrets(m, () => ops.setup(m.to, {adopt: false}));
   await ops.installPackages(m.from);
   await ops.installPackages(m.to);
   const link = linkOf(m.snapshot.config);

@@ -1,4 +1,3 @@
-import type { App } from '../../apps/domain/schema';
 import type { Cluster } from './schema';
 
 export const defaultNetwork = {cidr: '10.213.0.0/24', port: 51820};
@@ -14,7 +13,3 @@ export function nextAddress(cidr: string, cluster?: Cluster): string | undefined
   }
   return undefined;
 }
-
-// Replicas of an image App per node. `placement` replaces `replicas`.
-export const replicasByNode = (a: App): Record<string, number> =>
-  (a as App & {placement?: Record<string, number>}).placement ?? {master: a.replicas};

@@ -166,7 +166,7 @@ def uncopied(name, trees, keep, edge):
         return []
     mounted, items = mounts(), []
     paths = [t['name'] for t in trees if t['kind'] == 'path']
-    system = [ROOT + '/' + d for d in ('control', 'runtime', 'security', 'node.json')]
+    system = [ROOT + '/' + d for d in ('control', 'runtime', 'security', 'node.json', 'edge.override.json')]
     grouped = [ROOT + '/data', ROOT + '/extensions']
     def scan(folder):
         for entry in sorted(os.listdir(folder)):
@@ -181,7 +181,15 @@ def uncopied(name, trees, keep, edge):
                 items.append({'item': 'path:' + path, 'bytes': size, 'what': ''})
     original = json.loads(read_file(CONTROL + '/move.json') or '{}').get('originalRevision')
     config = read_file(CONTROL + '/revisions/' + original + '/snapshot.json') if original else None
-    disks = [d['mountPath'] for d in json.loads(config)['config'].get('disks', [])] if config else []
+    moved = json.loads(config)['config'] if config else {}
+    disks = [d['mountPath'] for d in moved.get('disks', [])]
+    # The listing is asked with the saved connection only, which names no edge container.
+    edge = edge or moved.get('edge', {}).get('container')
+    # Adopted Apps and the rest of an existing Caddy project carry no label of ours.
+    adopted = {n for a in moved.get('apps', []) for n in (a.get('compose') or {}).get('containers', {}).values()}
+    def project(c):
+        return (c['Config'].get('Labels') or {}).get('com.docker.compose.project')
+    proxy = next((project(c) for c in containers() if is_edge(c, edge)), None) if moved.get('edge', {}).get('mode') == 'existing' else None
     for folder in [ROOT] + [d for d in disks if not d.startswith(ROOT + '/')]:
         if os.path.isdir(folder):
             scan(folder)
@@ -189,7 +197,7 @@ def uncopied(name, trees, keep, edge):
     used, unnamed = set(), {}
     for c in containers():
         # Stopped before the move, so nothing asked about it.
-        if not staying(c, edge, keep) and not is_edge(c, edge) and not ours(name, c):
+        if not staying(c, edge, keep) and not is_edge(c, edge) and not ours(name, c) and container_name(c) not in adopted and not (proxy and project(c) == proxy):
             items.append({'item': 'container:' + container_name(c), 'bytes': 0, 'what': 'a stopped container 2server does not manage'})
         for m in c['Mounts']:
             if m['Type'] != 'volume':

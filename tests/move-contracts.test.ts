@@ -162,21 +162,10 @@ test('withSnapshotValues loads VM values only and restores the environment when 
   }
 });
 
-test('placement, cluster and expose are refused and never serialised', () => {
-  const key = 'A'.repeat(43) + '=';
-  const cluster = {cidr: '10.213.0.0/24', port: 51820, endpoint: '203.0.113.10', publicKey: key, nodes: []};
+test('a server without workers never serialises placement, cluster or expose', () => {
   const extensionApps = {cache: {template: 'redis', spec: {passwordEnv: 'REDIS_PASSWORD'}}};
-  expect(configSchema.safeParse({...input, extensionApps}).success).toBe(true);
-  for (const [field, value] of [['placement', {...input, apps: [{...app, placement: {master: 1}}]}], ['cluster', {...input, cluster}],
-    ['expose', {...input, extensionApps: {cache: {...extensionApps.cache, expose: {cluster: 6379}}}}]] as const) {
-    const messages = configSchema.safeParse(value).error!.issues.map(i => i.message);
-    expect(messages).toEqual([`${field} is not available in this version`]);
-  }
   const serialised = JSON.stringify(configSchema.parse({...input, apps: [app], extensionApps}));
   for (const field of ['placement', 'cluster', 'expose']) expect(serialised).not.toContain(`"${field}"`);
-  // A newer CLI's snapshot still asks for an upgrade, naming the field.
-  expect(() => validateSnapshot(JSON.stringify({version: 1, revision: crypto.randomUUID(), config: {...input, cluster}, env: {}, state: {}})))
-    .toThrow(/newer 2server CLI.*\(config\.cluster\).*Upgrade/);
 });
 
 test('nodes, bindings and placement fail closed outside the master', () => {
@@ -189,7 +178,6 @@ test('nodes, bindings and placement fail closed outside the master', () => {
   expect(clusterSchema.safeParse({...cluster, nodes: [node, node]}).success).toBe(false);
   expect(clusterSchema.safeParse({...cluster, nodes: [{...node, name: 'master'}]}).success).toBe(false);
   expect(resolveBindings(config, {})).toEqual({});
-  expect(thrown(() => resolveBindings(config, {}, 'worker-1'))).toMatchObject({code: 'E_NOT_EXPOSED', options: {exit: 2}});
   expect(placementOf({replicas: 0})).toEqual({master: 0});
   expect(placementOf({replicas: 1, placement: {'worker-1': 2}})).toEqual({'worker-1': 2});
   for (const bad of [{}, {master: 0}, {master: 33}, {'Bad Node': 1}]) expect(placementSchema.safeParse(bad).success).toBe(false);
