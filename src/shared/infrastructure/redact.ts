@@ -64,6 +64,8 @@ export function registerSecrets(values: string[]): void {
   for (const value of values) {
     if (typeof value !== 'string' || value.length < 4 || triggers.test(value)) continue;
     for (const form of forms(value)) known.add(form);
+    registered.add(value);
+    fragments = undefined;
     if (/["'`$/\\\n]/.test(value) && bare(value).length >= 4) escapable.add(bare(value));
     // A multi-line value is also echoed one line at a time. The frame of a key is
     // no secret, and without it the pattern below misses another key's body.
@@ -94,15 +96,80 @@ export function redact(text: string): string {
   return out;
 }
 
-export const maxTailLines = 20, maxTailBytes = 4096, maxQuotedLine = 300;
-// Starts a line quoted from an App's own log.
+// Starts a line quoted from an App's own log. An App may print a secret in any
+// shape, so here every run of `runLength` characters that a secret also has is
+// hidden, whatever stands around it.
 export const quotedMark = '| ';
+const runLength = 8, keyMark = '[private key]';
+const registered = new Set<string>();
+let fragments: { runs: Set<string>; short: string[] } | undefined;
+
+// The parts of a value that are secret by themselves: the host and user of a
+// connection URL are not, and an error is hard to read without them.
+function secretParts(value: string): string[] {
+  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:([^:@\/]*)(?::(.*))?@)?[^\/?#]*(.*)$/is.exec(value);
+  const [, user, password, rest = ''] = url ?? [];
+  if (!url) return value.split(/\\n|\r?\n/).filter(line => !/^-----(BEGIN|END) /.test(line));
+  if (password === undefined && user === undefined) return [rest];
+  const query = [...rest.matchAll(/[?&]([^=&]+)=([^&#]+)/g)].filter(m => secretName.test(m[1]!)).map(m => m[2]!);
+  const parts = [password || user!, ...query].filter(part => part !== user || !password);
+  return parts.flatMap(part => { try { return [part, decodeURIComponent(part)]; } catch { return [part]; } });
+}
+
+function secretFragments() {
+  if (fragments) return fragments;
+  const runs = new Set<string>(), short = new Set<string>();
+  for (const part of [...registered].flatMap(secretParts)) {
+    if (part.length < 4 || triggers.test(part)) continue;
+    if (bare(part).length < runLength) { short.add(bare(part).toLowerCase()); continue; }
+    for (const form of [...forms(part), Buffer.from(part).toString('hex')]) {
+      const text = bare(form).toLowerCase();
+      for (let i = 0; i + runLength <= text.length; i++) runs.add(text.slice(i, i + runLength));
+    }
+  }
+  return fragments = { runs, short: [...short].filter(Boolean) };
+}
+
+function hideFragments(line: string): string {
+  const { runs, short } = secretFragments(), at: number[] = [];
+  for (let i = 0; i < line.length; i++) if (line[i] !== '\\') at.push(i);
+  const plain = at.map(i => line[i]!.toLowerCase().slice(0, 1)).join(''), hidden = new Uint8Array(line.length);
+  const hide = (from: number, length: number) => hidden.fill(1, at[from]!, at[from + length - 1]! + 1);
+  for (let i = 0; i + runLength <= plain.length; i++) if (runs.has(plain.slice(i, i + runLength))) hide(i, runLength);
+  for (const value of short) for (let i = plain.indexOf(value); i >= 0; i = plain.indexOf(value, i + 1)) hide(i, value.length);
+  let out = '';
+  for (let i = 0; i < line.length; i++) if (!hidden[i]) out += line[i]; else if (!i || !hidden[i - 1]) out += marker;
+  return out;
+}
+
+// Line by line, so that a key in the log cannot hide the cause beside it.
+function redactQuoted(lines: string[]): string[] {
+  const text = lines.map(line => line.slice(quotedMark.length)
+    .replace(/(?<!\\)\\+(?:u([0-9a-f]{4})|x([0-9a-f]{2}))/gi, (_, u, x) => String.fromCharCode(parseInt(u ?? x, 16)).replace(/[\x00-\x1f\x7f]/, ' ')));
+  const body = (line: string | undefined) => line !== undefined && /^\s*[A-Za-z0-9+\/=]+\s*$/.test(line);
+  const key = text.map(line => body(line) && line.trim().length >= 60 && !/^\s*[0-9a-f]+\s*$/i.test(line));
+  text.forEach((line, i) => {
+    if (/-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?![\s\S]*-----END )/.test(line)) for (let n = i + 1; body(text[n]); n++) key[n] = true;
+    if (/^(?![\s\S]*-----BEGIN )[\s\S]*-----END [A-Z0-9 ]*PRIVATE KEY/.test(line)) for (let n = i - 1; n >= 0 && body(text[n]); n--) key[n] = true;
+  });
+  return text.map((line, i) => key[i] ? keyMark : hideFragments(redact(line)))
+    .filter((line, i, all) => line !== keyMark || all[i - 1] !== keyMark)
+    .map(line => quotedMark + line);
+}
+
+export const maxTailLines = 20, maxTailBytes = 4096, maxQuotedLine = 300;
 // Redacted as a whole, then cut: a cut first could leave half a secret.
 export function failureTail(stderr: string): string {
   // Colour codes and terminal control characters carry nothing.
-  const clean = stderr.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '');
-  const lines = redact(clean).split('\n').map(line => (line.startsWith(quotedMark) ? line.slice(0, maxQuotedLine) : line).trimEnd()).filter(Boolean);
-  let tail = lines.slice(-maxTailLines).join('\n');
+  const clean = stderr.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').split('\n');
+  const lines: string[] = [];
+  for (let from = 0, to = 0; from < clean.length; from = to) {
+    const quoted = clean[from]!.startsWith(quotedMark);
+    while (to < clean.length && clean[to]!.startsWith(quotedMark) === quoted) to++;
+    const block = clean.slice(from, to);
+    lines.push(...quoted ? redactQuoted(block).map(line => line.slice(0, maxQuotedLine)) : redact(block.join('\n')).split('\n'));
+  }
+  let tail = lines.map(line => line.trimEnd()).filter(Boolean).slice(-maxTailLines).join('\n');
   while (Buffer.byteLength(tail) > maxTailBytes) tail = tail.slice(Math.max(1, Buffer.byteLength(tail) - maxTailBytes));
   return tail;
 }

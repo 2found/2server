@@ -74,9 +74,12 @@ A failing tool (SSH, a script on the server, Docker, Terraform) is reported with
 its cause, or the last lines of its error output: at most 20 lines and 4 KiB.
 Before anything is printed, the secret values the session knows (also base64 and
 URL-encoded), private key blocks, `Bearer` tokens, passwords in URLs and
-`password=`/`token=` values are replaced by `[redacted]`. Redaction cannot
-recognise a secret it was never given and that has none of these shapes, so treat
-error output like any other server log.
+`password=`/`token=` values are replaced by `[redacted]`. When a
+release fails, the last lines of the App's own log are quoted, each starting with
+`| `. In those lines any 8 characters in a row that also occur in a secret of the
+session are hidden too. Redaction cannot recognise a secret it was never given
+and that has none of these shapes, nor one that the App encrypted, split or
+encoded in an unusual way, so treat error output like any other server log.
 
 ## CI
 

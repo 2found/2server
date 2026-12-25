@@ -174,6 +174,7 @@ describe('what registration leaves recognisable', () => {
     expect(failureTail(`${'\n'.repeat(20_000)}${' '.repeat(80_000)}\nthe cause`)).toBe('the cause');
     registerSecrets(['a\\\\\\\\b"c$d/e']);
     redact('\\'.repeat(200_000)); redact('\\"'.repeat(100_000));
+    failureTail(`| ${'\\'.repeat(200_000)}`); failureTail(`| ${'\\u'.repeat(100_000)}`);
     expect(performance.now() - began).toBeLessThan(2000);
   });
 
@@ -188,5 +189,34 @@ describe('what registration leaves recognisable', () => {
     const quoted = JSON.stringify(odd).slice(1, -1);
     for (const text of [quoted, quoted.replaceAll('\\', '\\\\'), JSON.stringify(JSON.stringify({p: odd})), odd.replaceAll('"', '\\\\"')])
       expect(redact(text)).not.toContain('x9-long');
+  });
+
+  test('an App log line hides every part of a secret, in any escaping', () => {
+    const pass = 'Zk7Qw9Lm2Xc4', go = 'Pa&ss<45ff22988fcc>&end', token = 'tkn4_Hq8Rn3Vb6Yt1Gs5Jd0', lines = 'first-line-41\\nsecond-line-52';
+    registerSecrets([go, token, lines, 'pä55-wörd-9', `postgres://shop:${pass}@db.internal:5432/orders`, 'https://hooks.example.test/T0AA/B1BB/hook9Zx8Cv7']);
+    const u = (s: string) => s.replace(/[&<>äö]/g, c => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`);
+    const shown = (...log: string[]) => failureTail(['Candidate failed health check', ...log.map(l => `| ${l}`)].join('\n'));
+    for (const [line, secret] of [[`{"db":"${u(go)}"}`, '45ff22988fcc'], [JSON.stringify(`{"db":"${u(go)}"}`), '45ff22988fcc'], [`"${u('pä55-wörd-9')}"`, '55-w'],
+      [`${token.slice(2)} after`, 'Hq8Rn3Vb'], ['first-line-41', 'first-line'], ['second-line-52', 'second-line'], [`{ host: 'db', pw: '${pass}' }`, 'Zk7Q'],
+      [token.toUpperCase(), 'HQ8RN3VB'], [Buffer.from(token).toString('hex'), Buffer.from('Hq8Rn3Vb').toString('hex')], ['got hook9Zx8Cv7', '9Zx8']] as const) {
+      const out = shown(line);
+      expect(out).not.toContain(secret);
+      expect(out).toContain('[redacted]');
+      expect(out).toStartWith('Candidate failed health check\n');
+    }
+    // What is not secret in a connection URL stays: it is the cause.
+    const cause = 'connect to postgres at db.internal:5432 as shop, database orders: refused';
+    expect(shown(cause)).toContain(cause);
+  });
+  test('a private key in the log does not hide the cause beside it', () => {
+    const body = Array.from({length: 4}, (_, i) => `MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC7VJTUt9Us${'aBcD'[i]}/x+`), end = 'c2hvcnQ=';
+    const begin = '-----BEGIN PRIVATE KEY-----', stop = '-----END PRIVATE KEY-----', state = 'container exited, exit code 3', cause = 'KeyError: DATABASE_HOST is not set';
+    for (const log of [[begin, ...body, end, stop], [...body, end, stop], [begin, ...body], body, [`{"key":"${[begin, ...body, end, stop].join('\\n')}"}`]]) {
+      const out = failureTail(['Candidate failed health check', ...[state, ...log, cause].map(l => `| ${l}`)].join('\n'));
+      expect(out).toContain(`Candidate failed health check\n| ${state}\n`);
+      expect(out).toEndWith(`| ${cause}`);
+      expect(out).toContain('[private key]');
+      expect(out).not.toMatch(/MIIEv|c2hvcnQ/);
+    }
   });
 });
