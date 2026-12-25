@@ -104,7 +104,7 @@ describe('real causes', () => {
     ['ssh', 1, 'sudo: a password is required', 'E_SUDO', 'deploy has no passwordless sudo on 203.0.113.10: sudo: a password is required'],
     // A script on the VM that cannot connect somewhere is not an SSH problem.
     ['ssh', 1, 'curl: (7) Connection refused', 'E_FAILED', 'ssh failed (exit 1)'],
-    ['ssh', 1, 'Candidate failed health check; restoring previous generation', 'E_ROLLOUT_UNHEALTHY', 'ssh failed (exit 1)'],
+    ['ssh', 1, 'Candidate failed health check; restoring previous generation', 'E_ROLLOUT_UNHEALTHY', 'Candidate failed health check'],
     ['gcloud', 1, 'ERROR: (gcloud.compute.instances.describe) Reauthentication failed. cannot prompt during non-interactive execution.', 'E_CLOUD_AUTH', 'gcloud is not logged in'],
   ] as const;
 

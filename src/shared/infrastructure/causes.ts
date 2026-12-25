@@ -15,6 +15,7 @@ const line = (stderr: string, pattern: RegExp) =>
 const unreachable = /Connection timed out|Operation timed out|Connection refused|No route to host|Network is unreachable|Could not resolve hostname|Connection closed|Connection reset|port \d+:/i;
 const cloudLogin = /Reauthentication (failed|required)|gcloud auth login|do not currently have an active account|does not have any valid credentials|problem refreshing your current auth tokens|Unable to locate credentials|ExpiredToken|security token included in the request is (expired|invalid)/i;
 const noSudo = /sudo: (a password is required|a terminal is required|no password was provided)/;
+export const unhealthyHint = 'Check the port, the health path and what the image needs to start: Apps run without Linux capabilities (docs/source-config.md).';
 const unhealthy = /failed (its )?health check|did not become healthy|is unhealthy/i;
 
 // `user@host` of an ssh command, or the instance of `gcloud compute ssh`.
@@ -68,7 +69,8 @@ export function failureCause(args: string[], exit: number, stderr: string): Caus
     const block = terraformError(stderr);
     if (block) return cause('E_TERRAFORM', block, {step: 'terraform'});
   }
-  const code: Code = viaSsh && unhealthy.test(stderr) ? 'E_ROLLOUT_UNHEALTHY' : tool === 'terraform' ? 'E_TERRAFORM' : 'E_FAILED';
+  if (viaSsh && unhealthy.test(stderr)) return cause('E_ROLLOUT_UNHEALTHY', tail, {hint: unhealthyHint});
+  const code: Code = tool === 'terraform' ? 'E_TERRAFORM' : 'E_FAILED';
   return cause(code, `${tool} failed (exit ${exit})${tail ? `:\n${tail}` : ' and printed no error'}`);
 }
 

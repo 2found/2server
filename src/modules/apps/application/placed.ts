@@ -3,7 +3,9 @@
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { progress } from '../../../shared/cli/output';
+import { unhealthyHint } from '../../../shared/infrastructure/causes';
 import { remote } from '../../../shared/infrastructure/process';
+import { failureTail } from '../../../shared/infrastructure/redact';
 import { nodeConfig, nodeGuard, onHost } from '../../cluster/application/access';
 import type { ClusterNode } from '../../cluster/domain/schema';
 import type { Config } from '../../config/application/config';
@@ -16,6 +18,7 @@ import { instanceEnv, type Color } from '../domain/workload';
 import { preDeployScript } from '../infrastructure/pre-deploy';
 import { drainInBackground } from '../infrastructure/rollout';
 import { upstreamSnippet } from '../infrastructure/runtime';
+import { candidateMark } from '../infrastructure/workload';
 import {
   allocatePortsScript, appRoot, forgetPortsScript, makeCurrent, nodeScript, prepareScript, presentScript, reachScript,
   removeAppScript, recordsScript, removeContainers, resumeScript, startContainers, startScript, stateScript, stopContainers, switchScript, tunnelScript, writeLeft, writeNodes,
@@ -89,7 +92,13 @@ function snippetFor(c: Config, a: App, color: Color, masterCount: number, nodes:
 
 // Each replica is checked on its own host, then from the master through the tunnel.
 class Unready extends Error {
-  constructor(readonly node: string, readonly reason: 'unhealthy' | 'tunnel') { super(`${node} ${reason}`); }
+  constructor(readonly node: string, readonly reason: 'unhealthy' | 'tunnel', readonly report = '') { super(`${node} ${reason}`); }
+}
+// Refuses any answer but `ready`; the lines before it say why.
+function assertReady(node: string, answer: string): void {
+  if (last(answer) === 'ready') return;
+  const report = answer.split('\n').filter(line => line.startsWith(candidateMark)).map(line => line.slice(candidateMark.length)).join('\n');
+  throw new Unready(node, 'unhealthy', failureTail(report));
 }
 async function reachable(c: Config, a: App, node: ClusterNode, ports: number[]): Promise<void> {
   if (a.kind !== 'service' || !ports.length) return;
@@ -100,7 +109,8 @@ function rolloutError(a: App, failures: { node: string; error: unknown }[], afte
   const what = failures.map(({ node, error }) => !(error instanceof Unready) ? `${a.name} on ${node}: ${reason(error)}`
     : error.reason === 'tunnel' ? `${a.name} on ${node} is not reachable from the master through the tunnel`
       : `${a.name} on ${node} did not pass ${a.kind === 'worker' ? 'its health check' : a.healthPath}`);
-  return new CliError(known ? 'E_ROLLOUT_UNHEALTHY' : 'E_FAILED', `${what.join('; ')}; ${after}`, { details: { nodes: failures.map(f => f.node) } });
+  const reports = failures.flatMap(({ node, error }) => error instanceof Unready && error.report ? [`${node}:\n${error.report}`] : []);
+  return new CliError(known ? 'E_ROLLOUT_UNHEALTHY' : 'E_FAILED', [`${what.join('; ')}; ${after}`, ...reports].join('\n'), { ...(known ? { hint: unhealthyHint } : {}), details: { nodes: failures.map(f => f.node) } });
 }
 // Runs `start` on every target at once and waits for all of them, so a cleanup
 // never races a start still running.
@@ -187,12 +197,12 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
     recorded = true;
     const failures = await startAll(starting, async target => {
       const node = target.node;
-      const answer = last(await step(target, a, startScript(c, a, {
+      const answer = await step(target, a, startScript(c, a, {
         color, release, names: candidates(target),
         ...(node ? { worker: { env: envs[node.name]!, app: JSON.stringify({ ...a, placement: undefined, replicas: placement[node.name]! }),
           publish: a.kind === 'service' ? addresses(node, ports[node.name]!).map(address => `${address}:${a.port}`) : [] } } : {}),
-      })));
-      if (answer !== 'ready') throw new Unready(target.name, 'unhealthy');
+      }));
+      assertReady(target.name, answer);
       if (node) await reachable(c, a, node, ports[node.name]!);
       placedOperations.progress(`${target.name.padEnd(9)} candidate ready${node && a.kind === 'service' ? ', reachable from the master' : ''}`);
     });
@@ -260,7 +270,7 @@ export async function rollbackPlaced(c: Config, a: App): Promise<App> {
     for (const failed of await startAll(stopping, async target => { await step(target, a, stopContainers(oldNames(target), stopTimeout)); }))
       throw new CliError('E_FAILED', `${a.name} on ${failed.node}: the current version did not stop`);
     const failures = await startAll(starting, async target => {
-      if (last(await step(target, a, resumeScript(c, prior, priorNames(target)))) !== 'ready') throw new Unready(target.name, 'unhealthy');
+      assertReady(target.name, await step(target, a, resumeScript(c, prior, priorNames(target))));
       if (target.node) await reachable(c, prior, target.node, parked.nodes[target.name]!);
     });
     if (failures.length) throw rolloutError(prior, failures, 'the current version keeps serving');
@@ -323,12 +333,12 @@ async function copyReplicas(c: Config, app: App, color: Color, count: number, re
   const ports = (await allocate(c, app, color, { [to.name]: count }))[to.name]!;
   await step(target, app, prepareScript(c, app, color, list, true));
   try {
-    const answer = last(await step(target, app, startScript(c, app, {
+    const answer = await step(target, app, startScript(c, app, {
       color, release: crypto.randomUUID(), names: list, create,
       worker: { env: await placedOperations.resolveEnv(app, c, to.name) + Object.entries(instanceEnv(app, color)).map(([k, v]) => `${k}=${v}\n`).join(''),
         app: JSON.stringify({ ...app, placement: undefined, replicas: count }), publish: published(ports).map(address => `${address}:${app.port}`) },
-    })));
-    if (answer !== 'ready') throw new Unready(to.name, 'unhealthy');
+    }));
+    assertReady(to.name, answer);
     if (!create) await reachable(c, app, to, ports);
   } catch (error) {
     await bestEffort([target], app, () => removeContainers(c, app, color, list));

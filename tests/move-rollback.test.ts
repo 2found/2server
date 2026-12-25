@@ -26,6 +26,15 @@ async function rollbackArgs(): Promise<string[]> {
 }
 
 describe('rollback', () => {
+  test('an account without sudo is told so, never that there is no move', async () => {
+    await cli(...move());
+    world.old.noSudo = true;
+    for (const args of [['status'], ['rollback', '--apply'], ['finish']]) {
+      const {exit, error} = await cli(...args);
+      expect([args[0], exit, error?.code]).toEqual([args[0], 4, 'E_SUDO']);
+    }
+  });
+
   test('with no move in progress there is nothing to do', async () => {
     for (const args of [['rollback'], ['rollback', '--apply'], ['status'], ['finish', '--apply']])
       expect((await cli(...args)).data).toEqual({state: 'none'});

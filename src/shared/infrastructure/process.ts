@@ -99,6 +99,9 @@ export function sshArgs(config: Config, command: string, extra: string[] = []): 
 // master per transport carries every later step in ~0.15s, shared by concurrent
 // CLI processes and kept for MUX_PERSIST seconds after the last use.
 const MUX_PERSIST = 120;
+// A host that stops answering ends the connection after a minute. Without it a
+// step waits for the operating system, and a reused connection for ever.
+const KEEPALIVE = ["-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4"];
 const DRY_RUN_MARKER = "__2server_remote_command__";
 type Mux = { path: string; options: string[]; live?: Promise<string[] | undefined>; first?: Promise<unknown>; direct?: Promise<string[] | undefined> };
 const muxes = new Map<string, Mux>();
@@ -127,7 +130,7 @@ function multiplexer(s: Config['ssh']): Mux | undefined {
   let mux = muxes.get(key);
   if (!mux) {
     const path = `${dir}/${key}`;
-    mux = { path, options: ["-o", "ControlMaster=auto", "-o", `ControlPath=${path}`, "-o", `ControlPersist=${MUX_PERSIST}`] };
+    mux = { path, options: ["-o", "ControlMaster=auto", "-o", `ControlPath=${path}`, "-o", `ControlPersist=${MUX_PERSIST}`, ...KEEPALIVE] };
     muxes.set(key, mux);
   }
   return mux;
@@ -173,7 +176,7 @@ async function reusable(mux: Mux): Promise<string[] | undefined> {
 export async function ssh(c: Config, command: string, input?: string | Uint8Array): Promise<string> {
   const s = target(c);
   const mux = multiplexer(s);
-  if (!mux) return run(sshArgs(c, command), input);
+  if (!mux) return run(sshArgs(c, command, KEEPALIVE), input);
   if (s.kind === "ssh") return run(sshArgs(c, command, mux.options), input);
   const live = await (mux.live ??= reusable(mux));
   if (live) return run([live[0]!, ...mux.options, ...live.slice(1, -1), command], input);
@@ -196,7 +199,7 @@ export async function remote(c: Config, script: string) {
 // Runs a script that prints one line and then waits for stdin to close, so what
 // it holds (a kernel lock) ends with this process, even on a crash or lost SSH.
 export async function hold(c: Config, script: string): Promise<{ line: string; alive: () => boolean; end: () => Promise<void> }> {
-  const argv = sshArgs(c, `sudo -n bash -c ${quote(script)}`);
+  const argv = sshArgs(c, `sudo -n bash -c ${quote(script)}`, KEEPALIVE);
   const p = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
   // Read from the start, so a long hold cannot fill the pipe.
   const errors = new Response(p.stderr).text().catch(() => "");

@@ -78,7 +78,8 @@ apply an independent object-age deletion rule to its prefix: managed GCS expiry
 is limited to `postgres/`. Seven days is a recovery window, not a hard maximum
 age for all physical files. Reload PostgreSQL after config changes; apply managed
 storage changes with `update backup-storage --apply`. External repositories need
-VM identity list/read/create/overwrite/delete permission and lifecycle exclusions.
+list/read/create/overwrite/delete permission and lifecycle exclusions, for the VM
+identity or, with `backup.endpoint`, for the access key named in the file.
 Use an exclusive prefix per cluster; do not share a repository between primaries.
 
 ```bash

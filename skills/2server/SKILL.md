@@ -42,6 +42,19 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 | PostgreSQL roles, backup/PITR, Redis/NATS, disk growth | [Stateful services](references/stateful.md) |
 | Soot runtime/source pins, C3 review, restart and guarded restore | [Soot](references/soot.md) |
 | VM slow or busy, resource attribution, optimization proposals | [Usage audit](references/usage-audit.md) |
+| `--json`, exit codes, error codes for scripts and agents | Product `docs/cli-contract.md` |
+| Worker VMs: `node add`, `status`, `replace`, `remove` | Product `docs/cluster.md` |
+| Move the server to a new VM or OS: `server move`, rollback, finish | Product `docs/move-master.md` |
+| PostgreSQL backups on S3-compatible storage with its own keys | Product `docs/postgres.md` |
+
+## Read the result
+
+Add `--json`: stdout is then one object with `ok`, `data` or `error` (`code`,
+`message`, `hint`, `retryable`, `step`). Decide on `error.code` and the exit code,
+not on the wording: 1 failed, 2 wrong usage or file, 3 refused by the server's
+state and nothing changed, 4 cannot connect or not allowed, 5 partly applied, so
+read the message before running anything else. `docs/cli-contract.md` lists the
+codes.
 
 ## Plan and apply
 

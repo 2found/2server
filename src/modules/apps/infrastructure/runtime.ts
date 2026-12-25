@@ -5,7 +5,7 @@ import { type App } from "../domain/schema";
 import { instanceEnv,volumeName } from '../domain/workload';
 import { preDeployScript } from './pre-deploy';
 import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from './rollout';
-import { containerRunScript,ensureVolume } from './workload';
+import { candidateReport,containerRunScript,ensureVolume } from './workload';
 export { appLock };
 function runtimeHelpers(c: Config, a: App) {
   return `root=/opt/2server/apps/${a.name}
@@ -141,7 +141,9 @@ for new in "\${new_names[@]}"; do
     if ${probe(c, a, "$new",true)}; then ready=true; break; fi
     sleep 2
   done
-  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2; false; }
+  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
+    ${candidateReport('$new')} >&2
+    false; }
 done
 ${
   a.kind === "service"

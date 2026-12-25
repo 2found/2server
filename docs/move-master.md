@@ -110,7 +110,8 @@ get no page at all until then; `server move status` says so.
 The move shows its own maintenance page and removes it when it opens. A page you
 turned on earlier ends with it, also after a rollback.
 
-While a move is unfinished, other changes to the server are refused, and
+Until the maintenance page goes up you can still change the server; the next run
+copies it again. From then on other changes are refused until the move ends, and
 `server unlock` does not release the move's lock. Finish the move or roll it back.
 
 ## Go back

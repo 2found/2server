@@ -2,6 +2,7 @@ import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { progress } from '../../../shared/cli/output';
+import { coded } from '../../../shared/domain/codes';
 import { CliError } from '../../../shared/domain/errors';
 import { connectionLost,directHost } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
@@ -20,16 +21,24 @@ type Ssh = Config['ssh'];
 // the owner check, which a fenced VM (owner NAME:moved) would fail.
 export const bare = (ssh: Ssh) => directHost({} as Config, ssh);
 
+// Without root the VM cannot show its journal, which does not mean there is none.
+async function readAsRoot(ssh: Ssh): Promise<HostState> {
+  const state = await ops.readHost(bare(ssh));
+  if (!state.root) throw coded('E_SUDO', `the SSH user has no passwordless sudo on ${ssh.kind === 'ssh' ? ssh.host : ssh.instance}, so the state of a move cannot be read`,
+    {hint: 'Grant passwordless sudo to the SSH user.'});
+  return state;
+}
+
 export interface Located { ssh: Ssh; host: Config; state: HostState; followed: boolean }
 // The journal is on the old VM. A connection that already points at the new one
 // finds it through the pointer the move left there.
 export async function locate(ssh: Ssh, follow: boolean): Promise<Located> {
-  const here: Located = {ssh, host: bare(ssh), state: await ops.readHost(bare(ssh)), followed: false};
+  const here: Located = {ssh, host: bare(ssh), state: await readAsRoot(ssh), followed: false};
   const origin = here.state.origin;
   if (!follow || !origin || isOpenJournal(here.state.journal)) return here;
   const from = withIdentity(origin.from, ssh);
   let state: HostState;
-  try { state = await ops.readHost(bare(from)); }
+  try { state = await readAsRoot(from); }
   catch (error) {
     if (!connectionLost(error)) throw error;
     throw new CliError('E_SSH_UNREACHABLE', 'This VM was the target of a move and its old VM does not answer', {exit: 4,

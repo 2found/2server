@@ -41,3 +41,11 @@ export function containerRunScript(c:Config,a:App,o:{name:string;color:string;re
     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
     ${healthFlags} ${a.capabilities.map(v=>`--cap-add ${quote(v)}`).join(' ')} ${Object.entries(a.labels).map(([k,v])=>`--label ${quote(`${k}=${v}`)}`).join(' ')} ${o.volumes} --env-file ${o.envFile??`${root}/releases/${o.release}/app.env`} ${quote(a.image)} ${(a.command ?? []).map(quote).join(" ")} >/dev/null`;
 }
+
+// Why a candidate is not ready, before it is removed: its state and last lines.
+// Each line is marked, so a caller that reads stdout can tell it from an answer.
+export const candidateMark = '| ';
+export function candidateReport(variable: string): string {
+  return `{ docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "${variable}"
+    docker logs --tail 12 "${variable}" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | cut -c1-300; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
+}

@@ -33,7 +33,7 @@ function kindOf(script: string): string {
   const has = (text: string) => script.includes(text);
   return has('echo committed') ? 'switch' : has('jq -cn --arg current') ? 'state' : has('echo ok; else echo foreign') ? 'reach'
     : has('2server-ports.lock') ? 'ports' : has('for target in') ? 'tunnel' : has('echo present') ? 'present'
-      : has('docker run -d') || has('docker create') ? 'start' : has('two-predeploy') ? 'predeploy' : has('docker logs') ? 'logs'
+      : has('docker run -d') || has('docker create') ? 'start' : has('two-predeploy') ? 'predeploy' : has('docker logs') && !has('echo ready') ? 'logs'
         : has('.nodes.json ] ||') ? 'uses' : has('cat "$root/current"') ? 'current' : has('sleep 70') ? 'drain'
           : has('docker start') ? 'resume' : has('rm -rf "$root"') ? 'delete' : has('docker stop') ? 'stop'
             : has('docker rm -f "$n"') ? (has('ghcr.io') ? 'prepare' : 'remove') : has('.nodes.json') ? 'records' : 'other';
@@ -129,6 +129,14 @@ describe('rollout', () => {
     await expect(rolloutPlaced(config(), app())).rejects.toMatchObject({ code: 'E_NODE_UNREACHABLE', message: 'worker-2 does not answer; nothing was changed',
       options: { exit: 4, hint: expect.stringContaining('node remove worker-2 --lost') } });
     expect(changing().filter(c => c.host !== 'w2')).toEqual([]);
+  });
+  test('an unhealthy candidate is reported with its state and last lines, redacted', async () => {
+    answers = call => call.host === 'w1' && call.kind === 'start' ? '| container exited, exit code 1, restarts 3\n| chown failed at postgres://u:hunter22@db/x\nunhealthy\n' : undefined;
+    const error = await rolloutPlaced(config(), app()).catch(e => e);
+    expect(error.code).toBe('E_ROLLOUT_UNHEALTHY');
+    expect(error.message).toContain('worker-1:\ncontainer exited, exit code 1, restarts 3\nchown failed');
+    expect(error.message).not.toContain('hunter22');
+    expect(error.options.hint).toContain('health path');
   });
   test('a host that is not the named node is refused before any change', async () => {
     answers = call => call.host === 'w1' && call.kind === 'reach' ? 'foreign\n' : undefined;

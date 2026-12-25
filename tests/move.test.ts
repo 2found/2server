@@ -3,6 +3,7 @@ import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { moveSteps,type MoveJournal } from '../src/modules/move/domain/journal';
 import { estimateDowntime,formatBytes,formatDuration } from '../src/modules/move/domain/steps';
+import { messageOf } from '../src/modules/move/application/context';
 import { unitTrees } from '../src/modules/move/domain/trees';
 import { setJson } from '../src/shared/cli/output';
 import { CliError } from '../src/shared/domain/errors';
@@ -19,6 +20,12 @@ describe('pure rules', () => {
     expect(estimateDowntime(config, units(), {bytes: 1})).toBeNull();
     expect(estimateDowntime(config, units(), {bytes: 1, lastPassBytes: 200e6, bytesPerSecond: 100e6})).toEqual({stop: 60, copy: 4, total: 124});
     expect(estimateDowntime(config, [units()[3]!], {bytes: 1, lastPassBytes: 0})!.total).toBe(105);
+  });
+
+  test('a long tool error keeps what failed and its last lines', () => {
+    const short = messageOf(new Error(`rsync failed (exit 11):\n${'x'.repeat(2000)}\nNo space left on device`));
+    expect([short.startsWith('rsync failed (exit 11):\n…'), short.endsWith('No space left on device'), short.length <= 500]).toEqual([true, true, true]);
+    expect(messageOf(new Error('short'))).toBe('short');
   });
 });
 

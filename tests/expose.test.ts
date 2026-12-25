@@ -2,6 +2,7 @@ import { afterEach, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { configSchema, type Config } from '../src/modules/config/application/config';
+import { CommandError } from '../src/shared/infrastructure/process';
 import { assertBindingsReady, bindingOperations, resolveBindings } from '../src/modules/extensions/application/bindings';
 import { extensionFor } from '../src/modules/extensions/application/registry';
 import { statefulFiles } from '../src/modules/extensions/application/stateful';
@@ -88,6 +89,12 @@ test('the worker is checked from the worker, under its guard', async () => {
   expect(scripts[1]).toContain('/dev/tcp/10.213.0.1/6390');
   answer = '6390\n';
   await expect(assertBindingsReady(c, bindings, 'worker-1')).rejects.toThrow('worker-1 cannot connect to cache at 10.213.0.1:6390');
+  // The check on the master passes, then the worker refuses the key or is another host.
+  const refusing = (error: Error) => { let calls = 0; bindingOperations.remote = async () => { if (calls++) throw error; return ''; }; };
+  refusing(new CommandError('ops@worker-1 refused the key', 'ssh', 255, { code: 'E_SSH_AUTH', message: '', options: { exit: 4 } }));
+  await expect(assertBindingsReady(c, bindings, 'worker-1')).rejects.toMatchObject({ code: 'E_NODE_UNREACHABLE', message: 'worker-1 does not answer: ops@worker-1 refused the key' });
+  refusing(new CommandError('ssh failed (exit 1)', 'ssh', 1));
+  await expect(assertBindingsReady(c, bindings, 'worker-1')).rejects.toMatchObject({ code: 'E_NODE_UNREACHABLE', message: 'worker-1 does not answer as this node' });
 });
 
 const document = (more: object) => ({ apiVersion: '2server.app/v1', metadata: { name: 'cache' }, ...more });

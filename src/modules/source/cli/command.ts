@@ -65,7 +65,8 @@ function parseArgs(args:string[]) {
  const result:Record<string,string>={};
  for(let i=1;i<args.length;i++) {
   const flag=args[i]==='--file'?'-f':args[i];
-  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits'].includes(flag)||flag in result) throw usageError('Unknown or duplicate file command option');
+  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits'].includes(flag)) throw usageError(`unknown option ${flag}`,`Run 2srv ${args[0]} --help`);
+  if(flag in result) throw usageError(`${flag} is given twice`);
   if(['--apply','--migrations-applied','--purge','--replace-edits'].includes(flag)) result[flag]='true';
   else { const value=args[++i]; if(!value||value.startsWith('-')) throw usageError(`Missing ${flag}`);result[flag]=value; }
  }

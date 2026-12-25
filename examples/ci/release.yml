@@ -60,8 +60,9 @@ jobs:
           2srv deploy -f "deploy/$GITHUB_REF_NAME.yaml" --image "$RELEASE_IMAGE" \
             --ssh "$TWO_SERVER_SSH" --apply --json > release.json
       # Progress goes to the log; the result is one JSON object with the generation
-      # now serving, or a stable error code.
+      # now serving, or a stable error code. A failed App's last log lines are in
+      # .error.message; print all of it only where the job log is private.
       - name: Report
         if: always()
         run: |
-          if [ -f release.json ]; then jq -r '.data.generation // .error.code // empty' release.json; fi
+          if [ -f release.json ]; then jq -r 'if .ok then .data.generation // empty else "\(.error.code): \(.error.message | split("\n")[0])", (.error.hint // empty) end' release.json; fi

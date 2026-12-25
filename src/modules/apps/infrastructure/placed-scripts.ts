@@ -7,7 +7,7 @@ import type { App } from '../domain/schema';
 import type { Color } from '../domain/workload';
 import { appLock, pullUnlessPresent } from './rollout';
 import { mountScript, probe } from './runtime';
-import { containerRunScript } from './workload';
+import { candidateReport, containerRunScript } from './workload';
 
 export const appRoot = (a: Pick<App, 'name'>) => `/opt/2server/apps/${a.name}`;
 const words = (values: string[]) => values.map(quote).join(' ');
@@ -102,7 +102,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   if ${probe(c, a, '$new', true)}; then ready=true; break; fi
   sleep 2
 done
-[ "$ready" = true ] || { echo unhealthy; exit 0; }`}`;
+[ "$ready" = true ] || { ${candidateReport('$new')}; echo unhealthy; exit 0; }`}`;
   }).join('\n');
   return `${setup}
 ${start}
@@ -117,7 +117,7 @@ for new in ${words(names)}; do
     if ${probe(c, a, '$new')}; then ready=true; break; fi
     sleep 2
   done
-  [ "$ready" = true ] || { echo unhealthy; exit 0; }
+  [ "$ready" = true ] || { ${candidateReport('$new')}; echo unhealthy; exit 0; }
 done
 echo ready`;
 }

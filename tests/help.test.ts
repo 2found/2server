@@ -31,7 +31,7 @@ describe('version and help', () => {
       expect([code, err]).toEqual([0, '']);
       expect(out.split('\n').slice(0, 3)).toEqual([
         'Release one App, template App or Domain from its file.',
-        '  2srv deploy -f FILE [--image IMAGE@DIGEST] [--apply] [--json]',
+        '  2srv deploy -f FILE [--ssh user@host | --connection FILE] [--image IMAGE@DIGEST] [--apply] [--json]',
         'Without --apply it prints the plan. See also: plan, validate, app NAME rollback.',
       ]);
     }
@@ -56,6 +56,7 @@ describe('typos', () => {
       [['depoly', '-f', 'api.yaml'], 'depoly. Did you mean: deploy'],
       [['validat'], 'validat. Did you mean: validate?'],
       [['server', 'moev'], 'server moev. Did you mean: server move?'],
+      [['server', 'move', 'stauts'], 'server move stauts. Did you mean: server move status?'],
       [['node', 'lst'], 'node lst. Did you mean: node list?'],
       [['secret', 'lsit'], 'secret lsit. Did you mean: secret list'],
       [['get', 'aps'], 'resource aps. Did you mean: app, apps'],
@@ -68,6 +69,19 @@ describe('typos', () => {
     const json = await ask('depoly', '-f', 'api.yaml', '--json');
     expect([json.code, json.err]).toEqual([2, '']);
     expect(JSON.parse(json.out)).toMatchObject({ok: false, command: 'depoly', error: {code: 'E_UNKNOWN_COMMAND', retryable: false}});
+  });
+
+  test('a wrong option is named, also one of the connection', async () => {
+    for (const [args, message] of [
+      [['deploy', '-f', 'api.yaml', '--imgae', 'x'], 'unknown option --imgae'],
+      [['get', 'app', '--ssh', 'root@127.0.0.1:1'], '--ssh is not valid'],
+      [['get', 'app', '--ssh', 'root@vm.example', '--port', 'x'], '--port is not valid'],
+    ] as const) {
+      const {code, out, err} = await ask(...args);
+      expect([code, out]).toEqual([2, '']);
+      expect(err).toStartWith(`E_USAGE: ${message}`);
+    }
+    expect((await ask('get-log', '--help')).out).toStartWith('Print recent container or VM logs.');
   });
 
   test('an unknown template lists the templates and the closest one', async () => {

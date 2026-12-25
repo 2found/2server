@@ -23,7 +23,7 @@ export const commands: Command[] = [
   command('apply', 'Apply one App, Domain, Zone or extension file.', true, `2srv apply -f FILE ${conn} [--apply] [--json]`,
     'The same as deploy -f. Without --apply it prints the plan.'),
   command('deploy', 'Release one App, template App or Domain from its file.', true,
-    '2srv deploy -f FILE [--image IMAGE@DIGEST] [--apply] [--json]',
+    `2srv deploy -f FILE ${conn} [--image IMAGE@DIGEST] [--apply] [--json]`,
     'Without --apply it prints the plan. See also: plan, validate, app NAME rollback.'),
   command('delete', 'Stop and remove one App, Domain or extension; stored data is kept.', true,
     '2srv delete -f FILE [--purge] [--apply]', '2srv delete <app|extension|domain|pod> NAME [--purge] [--apply]',
@@ -95,6 +95,7 @@ const leading = (args: string[]) => {
 };
 // Noun-first and alias forms name the same command as verb-first ones.
 function canonical(words: string[]): string[] {
+  if (words[0] === 'get-log') return ['logs', ...words.slice(1)];
   const op = resourceOperation(words);
   return op ? [op.verb, op.resource, ...words.slice(2)] : words;
 }
@@ -156,6 +157,9 @@ export function checkCommand(args: string[]): void {
   if (!second || second.startsWith('-')) return;
   const subcommands = commands.filter(c => c.path[0] === first && c.path.length > 1).map(c => c.path[1]!);
   if (subcommands.length) {
+    const third = unconnected(args)[2], deeper = commands.filter(c => c.path.length > 2 && startsWith(c.path, [first, second])).map(c => c.path.join(' '));
+    if (deeper.length && third && !third.startsWith('-') && !deeper.includes(`${first} ${second} ${third}`))
+      throw unknown(didYouMean(`${first} ${second} ${third}`, deeper), `Run 2srv ${first} ${second} --help`);
     if (!subcommands.includes(second)) throw unknown(didYouMean(`${first} ${second}`, subcommands.map(s => `${first} ${s}`)), `Run 2srv ${first} --help`);
     return;
   }
