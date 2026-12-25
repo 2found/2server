@@ -17,7 +17,8 @@ export function lossLines(loss: UnitLoss[] | null): string[] {
   if (!loss) return ['  what was written there is unknown'];
   const changed = loss.filter(u => u.files);
   if (!changed.length) return ['  no changed files yet'];
-  return changed.map(u => `  ${u.unit.padEnd(12)}${plural(u.files, 'new or changed file')}, ${formatBytes(u.bytes)} since the switch`);
+  return [...changed.map(u => `  ${u.unit.padEnd(12)}${plural(u.files, 'new or changed file')}, ${formatBytes(u.bytes)} since the switch`),
+    '  Engines also write files of their own, so a count alone does not mean someone wrote data.'];
 }
 
 // Who visitors reach while the move holds the page: the old VM until the records
@@ -43,7 +44,7 @@ export async function statusResult(journal: MoveJournal, oldSsh: Config['ssh'], 
   const visitors = visitorsSee(journal, oldState, answer.state);
   const done = moveSteps.filter(s => journal.done[s] && s !== journal.failed?.step);
   const rest = moveSteps.filter(s => !journal.done[s] && s !== journal.failed?.step);
-  const row = (names: string, text: string) => `  ${names.padEnd(40)}${text}`;
+  const row = (names: string, text: string) => `  ${names.padEnd(40)} ${text}`;
   return {command: 'server move status', server: journal.server,
     data: {state, step: step ?? null, opened, visitors, lossOnRollback: loss, ...(since ? {openedAt: since} : {})},
     lines: [

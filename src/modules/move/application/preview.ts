@@ -104,7 +104,7 @@ export function blocked(m: MoveRun, blockers: MoveBlocker[], step: 'prepare' | '
   const message = `${plural(blockers.length, 'blocker')}; nothing changed`;
   return new ReportedError('E_MOVE_BLOCKED', message, {exit: 3, step, hint: 'Fix each blocker and run the same command again', details: {blockers}}, {
     out: [`Move ${m.journal.server}: cannot start. ${blockers.length === 1 ? '1 thing needs' : `${blockers.length} things need`} a decision.`, '',
-      ...blockers.flatMap(b => [`  ${b.subject.padEnd(16)}${b.reason}`, `${' '.repeat(18)}Fix: ${b.fix}`]), ''],
+      ...blockers.flatMap(b => [`  ${b.subject.padEnd(16)}  ${b.reason}`, `${' '.repeat(20)}Fix: ${b.fix}`]), ''],
     err: [`E_MOVE_BLOCKED: ${message}`],
   });
 }

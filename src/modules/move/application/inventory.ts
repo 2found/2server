@@ -183,6 +183,7 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
   for (const name of vm.retired) if (!units.some(u => u.name === name))
     notes.push(`${name} was removed; its kept data does not move`);
 
+  const checked: string[] = [];
   for (const {ready, script, ...blocker} of probes) {
     if (!probe) { notes.push(`${blocker.subject}: ${blocker.code} is checked when the move runs`); continue; }
     const result = await inventoryOperations.remote(to, `if ! docker info >/dev/null 2>&1 || ! bash -Eeuo pipefail -c ${quote(ready)} >/dev/null 2>&1; then echo waiting
@@ -190,8 +191,9 @@ elif bash -Eeuo pipefail -c ${quote(script)} >/dev/null 2>&1; then echo ok
 else echo failed; fi`);
     if (result.trim() === 'failed') blockers.push(blocker);
     else if (result.trim() === 'waiting') notes.push(`${blocker.subject}: ${blocker.code} is checked once its image is on the new VM`);
+    else checked.push(`${blocker.subject} ${blocker.code}`);
   }
 
   const left = (b: MoveBlocker) => b.code.startsWith('unmanaged-') && leaveBehind.includes(b.subject);
-  return {units, blockers: blockers.filter(b => !left(b)), notes};
+  return {units, blockers: blockers.filter(b => !left(b)), notes, ...(checked.length ? {checked} : {})};
 }

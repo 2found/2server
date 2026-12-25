@@ -164,6 +164,7 @@ test('postgres blocks a changed backup bucket and a repository the new VM cannot
   const inventory = await moveInventory(c, moved, ['backup-destination', 'postgres']);
   expect(inventory.blockers.map(b => [b.code, b.subject])).toEqual([['backup-destination', 'postgres'], ['backup-repository', 'postgres']]);
   expect(inventory.blockers[0].fix).toContain('gs://acme-asia-southeast1-prod-2server-backup/pgbackrest/prod');
+  expect((await moveInventory(c, fakeHosts({}).to, [])).checked).toEqual(['postgres backup-repository']);
   const fresh = fakeHosts({}, 'waiting');
   const early = await moveInventory(c, fresh.to, []);
   expect(early.blockers.map(b => b.code)).toEqual(['backup-destination']); // ssh is no longer GCP

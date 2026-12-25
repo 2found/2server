@@ -20,4 +20,5 @@ export interface MoveUnit {
   };
 }
 export interface MoveBlocker { code: string; subject: string; reason: string; fix: string }
-export interface MoveInventory { units: MoveUnit[]; blockers: MoveBlocker[]; notes: string[] }
+// `checked`: what templates checked on the new VM and found in order.
+export interface MoveInventory { units: MoveUnit[]; blockers: MoveBlocker[]; notes: string[]; checked?: string[] }

@@ -1,7 +1,7 @@
 // Maintenance runs the real edge scripts: a fake `ssh` executes them against a
 // temporary edge root. `docker` is a stub, except in the DOCKER_TESTS run.
 import { afterAll,afterEach,beforeAll,expect,test } from 'bun:test';
-import { chmod,mkdir,mkdtemp,readFile,readlink,rm,symlink,writeFile } from 'node:fs/promises';
+import { chmod,mkdir,mkdtemp,readFile,readdir,readlink,rm,symlink,writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -132,7 +132,9 @@ shell('on holds every published site, a deploy keeps it held, off restores the n
   expect(await edge.current('sites/web.caddy')).toBe(webSite);
   expect(await clearMaintenance(c)).toEqual({on:false,domains:[]});
   expect(await edge.current('sites/api.caddy')).toBe(renderSite(next));
-  for (const gone of ['live','maintenance','maintenance.json']) expect(existsSync(join(edge.root,'current',gone))).toBe(false);
+  for (const gone of ['live','maintenance.json']) expect(existsSync(join(edge.root,'current',gone))).toBe(false);
+  // Caddy reads the page through `current` until it has reloaded; without it visitors get a 404.
+  expect(await readdir(join(edge.root,'current/maintenance'))).toEqual(['index.html']);
   const release = await edge.release();
   expect(await clearMaintenance(c)).toEqual({on:false,domains:[]});
   expect(await edge.release()).toBe(release);

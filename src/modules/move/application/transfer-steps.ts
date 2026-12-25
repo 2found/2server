@@ -91,8 +91,8 @@ export async function images(m: MoveRun): Promise<string> {
   const count = await ensureImages(m);
   // A template's check may need its image there. Asked now, `--copy-only` finds a
   // missing permission days before the window.
-  await assertNoBlockers(m);
-  return `${plural(count, 'image')} on the new VM`;
+  const {checked} = (await assertNoBlockers(m)).inventory;
+  return `${plural(count, 'image')} on the new VM${checked?.length ? `; checked from there: ${checked.join(', ')}` : ''}`;
 }
 
 // The final pass: nothing writes on the old VM now, and it repeats until a

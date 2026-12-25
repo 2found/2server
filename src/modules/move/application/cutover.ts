@@ -109,5 +109,6 @@ export async function dns(m: MoveRun): Promise<string> {
       () => progress('dns      the records could not be returned; server move rollback --apply returns them'));
     throw error;
   }
+  if (plan.stale?.length) progress(`dns      still pointing at the old VM, change them yourself: ${plan.stale.join(', ')}`);
   return `${plural(plan.changes.length, 'record')} switched, public HTTPS reaches the new VM after ${formatDuration(secondsBetween(began, ops.now()))}`;
 }

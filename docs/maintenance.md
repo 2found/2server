@@ -50,8 +50,10 @@ these hold:
 - it points at the old address.
 
 Other records are listed and left alone. The switch stops before any write when
-a record with our comment points somewhere else, or when a record 2server does
-not own points at the old address. Each zone changes in one Cloudflare batch; if
+a record of a configured host has our comment but points somewhere else, or points
+at the old address without our comment. A record of any other host that points at
+the old address does not stop the switch: the preview and the `dns` step name it,
+and you change it yourself. The rest of the zone is counted by type. Each zone changes in one Cloudflare batch; if
 a zone fails, all records return to the old address. TTL and the proxy setting
 are not touched.
 

@@ -132,7 +132,9 @@ for n in ${names ? names.map(quote).join(" ") : `$(for f in current/live/*.caddy
   if [ -f "$new/live/$n.caddy" ]; then mv -f "$new/live/$n.caddy" "$new/sites/$n.caddy"; restored=1; fi
 done
 if [ -z "$restored" ]; then two_state; exit 0; fi
-if ! ls "$new"/live/*.caddy >/dev/null 2>&1; then rm -rf "$new/live" "$new/maintenance" "$new/maintenance.json"; fi
+# The page itself stays in this release: until Caddy has reloaded it still serves
+# the page through \`current\`, and would answer 404 without it.
+if ! ls "$new"/live/*.caddy >/dev/null 2>&1; then rm -rf "$new/live" "$new"/maintenance/*.caddy "$new/maintenance.json"; fi
 ${switchScript(c, release)}
 switched=1
 two_state

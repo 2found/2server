@@ -54,6 +54,8 @@ test('the preview lists owned records, service domains included, and leaves ever
       row('g','gone.example.com','2server:prod:removed'),
       row('o','other.example.com','2server:staging:web'),
       row('t','example.com','2server:prod:web','text','TXT'),
+      row('mx','example.com',undefined,'mail.example.com','MX'),
+      row('l','legacy.example.com',undefined),
     ],
     'example.org':[row('f','shop.example.org',undefined,'192.0.2.99')],
   });
@@ -65,9 +67,13 @@ test('the preview lists owned records, service domains included, and leaves ever
   expect(plan.blockers).toEqual([]);
   expect(plan.kept).toEqual([
     `www.example.com: already points to ${NEW}`,
-    'gone.example.com: 2server record, but no configured domain uses this host',
+    `gone.example.com: 2server record, but no configured domain uses this host; it keeps pointing to ${OLD}`,
+    `other.example.com: no configured domain uses this host; it keeps pointing to ${OLD}`,
+    `legacy.example.com: no configured domain uses this host; it keeps pointing to ${OLD}`,
+    'example.com: other records, not touched: 1 TXT, 1 MX',
     "shop.example.org: A record to 192.0.2.99 is not 2server's",
   ]);
+  expect(plan.stale).toEqual(['gone.example.com','other.example.com','legacy.example.com']);
   expect(cf.batches).toEqual([]);
 });
 

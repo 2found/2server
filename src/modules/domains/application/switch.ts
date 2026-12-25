@@ -34,13 +34,14 @@ export async function planOriginSwitch(c: Config, from: string, to: string): Pro
   if (isIP(from) !== 4 || isIP(to) !== 4 || from === to)
     throw new CliError("E_USAGE", "A DNS switch needs two different IPv4 addresses", { exit: 2 });
   const domains = withExtensionDomains(c).domains;
-  const plan: DnsPlan = { changes: [], kept: [], blockers: [] };
+  const plan: DnsPlan = { changes: [], kept: [], stale: [], blockers: [] };
   if (!domains.length) return plan;
   const cf = switchOperations.client(c);
   const ours = `2server:${c.name}:`;
   for (const zone of new Set(domains.map((d) => d.zone))) {
     const zoneId = await cf.zone(zone);
-    const records = (await zoneRecords(cf, zoneId)).filter((r) => ["A", "AAAA", "CNAME"].includes(r.type));
+    const all = await zoneRecords(cf, zoneId);
+    const records = all.filter((r) => ["A", "AAAA", "CNAME"].includes(r.type));
     const seen = new Set<string>();
     for (const domain of domains.filter((d) => d.zone === zone))
       for (const host of domain.hosts) {
@@ -60,9 +61,18 @@ export async function planOriginSwitch(c: Config, from: string, to: string): Pro
           else plan.kept.push(`${host}: ${row.type} record to ${row.content} is not 2server's`);
         }
       }
-    for (const row of records)
-      if (!seen.has(row.id) && row.comment?.startsWith(ours))
-        plan.kept.push(`${row.name}: 2server record, but no configured domain uses this host`);
+    // The rest of the zone: one that uses the old address is named, others are counted.
+    const others = new Map<string, number>();
+    for (const row of all) {
+      if (seen.has(row.id)) continue;
+      const mine = row.comment?.startsWith(ours) && row.type !== "TXT", old = row.type === "A" && row.content === from;
+      if (old) plan.stale!.push(row.name);
+      if (mine || old)
+        plan.kept.push(`${row.name}: ${mine ? "2server record, but no configured domain uses this host" : "no configured domain uses this host"}${old ? `; it keeps pointing to ${from}` : ""}`);
+      else others.set(row.type, (others.get(row.type) ?? 0) + 1);
+    }
+    if (others.size)
+      plan.kept.push(`${zone}: other records, not touched: ${[...others].map(([type, count]) => `${count} ${type}`).join(", ")}`);
   }
   return plan;
 }

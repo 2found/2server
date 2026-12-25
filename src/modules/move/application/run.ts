@@ -3,7 +3,7 @@ import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
 import type { Config } from '../../config/application/config';
 import { isOpenJournal,moveSteps,type MoveJournal,type MoveStep } from '../domain/journal';
-import { estimateDowntime,formatDuration,nextStep,sameMachine,sameSsh,stripIdentity,warmSteps } from '../domain/steps';
+import { addressOf,estimateDowntime,formatDuration,nextStep,sameMachine,sameSsh,stripIdentity,warmSteps } from '../domain/steps';
 import { causeCode,door,locate,messageOf,movingSnapshot,newRun,openTime,save,type Located,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
 import { previewMove } from './preview';
@@ -111,7 +111,7 @@ function copiedResult(m: MoveRun, o: MoveOptions): CommandResult {
   return {command: 'server move', server: m.journal.server, warnings: m.warnings,
     data: {state: 'copied', expectedDowntimeSeconds: estimate?.total ?? null, next: [next]},
     lines: [
-      `Copied. Apps on ${addresses(m.journal, m.oldHost.ssh).from} were not touched and keep running.`,
+      `Copied. Apps on ${addressOf(m.from)} were not touched and keep running.`,
       ...(estimate ? [`Expected downtime: about ${formatDuration(estimate.total)} (stop ${formatDuration(estimate.stop)} at most, last copy ${formatDuration(estimate.copy)}, start and DNS 60s).`] : []),
       `Next: ${next}`,
     ]};

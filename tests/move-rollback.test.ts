@@ -244,6 +244,7 @@ describe('finish', () => {
       expect(refused.error!.options.details!.uncopied).toEqual([files, uploads]);
       expect(refused.error!.options.hint).toContain(command);
     }
+    expect((await cli('finish', '--discard', 'volume:other', '--apply')).error!.message).toContain('not in the list: volume:other');
     expect(calledOps()).not.toContain('wipe');
     const unknown = await cli('finish', '--discard', `${files.item},${uploads.item},volume:typo`, '--apply');
     expect([unknown.exit, unknown.error!.code, unknown.error!.message]).toEqual([3, 'E_CONFIRM', expect.stringContaining('volume:typo')]);

@@ -39,8 +39,9 @@ function uncopiedLines(left: Uncopied[]): string[] {
   const width = Math.max(...left.map(i => i.item.length)) + 2;
   return left.map(i => `  ${visible(i.item).padEnd(width)}${formatBytes(i.bytes).padStart(9)}${i.what ? `   ${visible(i.what)}` : ''}`);
 }
-function mustName(ssh: Config['ssh'], left: Uncopied[]): ReportedError {
-  const message = `${plural(left.length, 'item')} on the old VM ${left.length === 1 ? 'was' : 'were'} not copied and must be named; nothing was deleted`;
+function mustName(ssh: Config['ssh'], left: Uncopied[], discard: string[]): ReportedError {
+  const unknown = discard.filter(name => !left.some(i => i.item === name));
+  const message = `${unknown.length ? `not in the list: ${visible(unknown.join(', '))}; ` : ''}${plural(left.length, 'item')} on the old VM ${left.length === 1 ? 'was' : 'were'} not copied and must be named; nothing was deleted`;
   const run = discardCommand(ssh, left);
   return new ReportedError('E_CONFIRM', message, {exit: 3, hint: `Copy what you still need. To delete all of it: ${run}`, details: {uncopied: left}}, {
     err: [`E_CONFIRM: ${message}`, ...uncopiedLines(left), 'Copy what you still need. To delete all of it, name it:', `  ${run}`]});
@@ -82,7 +83,7 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
     const units = await ops.readUnits(at.host);
     const keep = kept(j), copied = moveTrees(units), discard = o.discard ?? [];
     const {left, stays} = await ops.uncopied(at.host, j.server, copied, keep);
-    if (left.some(i => !discard.includes(i.item))) throw mustName(at.ssh, left);
+    if (left.some(i => !discard.includes(i.item))) throw mustName(at.ssh, left, discard);
     const provider = await providerCommand(at.host, j);
     // The VM lists again before its first deletion, and refuses a name it does not know.
     await ops.wipe(at.host, j.server, {trees: unitTrees(units), copied, keep, discard});
