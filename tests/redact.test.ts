@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { emitError,setJson } from '../src/shared/cli/output';
 import { isTransportError } from '../src/shared/infrastructure/causes';
 import { CommandError,connectionLost,hold,run } from '../src/shared/infrastructure/process';
-import { failureTail,maxTailBytes,redact,registerSecrets } from '../src/shared/infrastructure/redact';
+import { failureTail,maxTailBytes,redact,registerEnv,registerSecrets } from '../src/shared/infrastructure/redact';
 import { setVmSecrets } from '../src/shared/infrastructure/vm-secrets';
 import type { Config } from '../src/modules/config/application/config';
 
@@ -154,5 +154,24 @@ describe('what registration leaves recognisable', () => {
     const out = redact('cannot reach postgres-main in production with kept-out-77 via https://u:p@sink.internal/x');
     expect(out).toContain('postgres-main in production');
     for (const hidden of ['kept-out-77', 'u:p@']) expect(out).not.toContain(hidden);
+  });
+
+  test('one registered key does not uncover the body of another', () => {
+    const pem = (body: string) => `-----BEGIN PRIVATE KEY-----\n${body}\n-----END PRIVATE KEY-----`;
+    registerSecrets([pem('MIIEfirstkeybody')]);
+    expect(failureTail(`boom\n${pem('MIIEotherkeybody')}\n${pem('MIIEfirstkeybody')}`)).toBe('boom\n[private key]\n[redacted]');
+  });
+
+  test('an environment names its secrets in many ways; a path to one stays readable', () => {
+    registerEnv({SMTP_PASS: 'smtp-value-1', MYSQL_PWD: 'mysql-value-2', JWT_KEY: 'jwt-value-3', PWD: '/srv/project', DB_PASSWORD_FILE: '/run/secrets/db', CACHE: 'redis://:cache-value-4@cache'});
+    const out = redact('smtp-value-1 mysql-value-2 jwt-value-3 /srv/project /run/secrets/db redis://:cache-value-4@cache');
+    for (const hidden of ['smtp-value-1', 'mysql-value-2', 'jwt-value-3', 'cache-value-4']) expect(out).not.toContain(hidden);
+    expect(out).toContain('/srv/project /run/secrets/db');
+  });
+
+  test('long runs of blanks do not hang the report', () => {
+    const began = performance.now();
+    expect(failureTail(`${'\n'.repeat(20_000)}${' '.repeat(80_000)}\nthe cause`)).toBe('the cause');
+    expect(performance.now() - began).toBeLessThan(2000);
   });
 });

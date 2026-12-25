@@ -27,6 +27,8 @@ export const postgresHooks = {
     const given = together.filter(key => backup[key]), missing = together.filter(key => !backup[key]);
     if (!given.length) {
       if (backup.uriStyle) issue("spec.backup.uriStyle applies only with spec.backup.endpoint");
+      // Other services name their regions freely; AWS does not.
+      if (backup.region && !/^[a-z]+-[a-z]+-[0-9]+$/.test(backup.region)) issue("spec.backup.region is not an AWS region; another service needs spec.backup.endpoint");
       return;
     }
     if (missing.length) return issue(`spec.backup.${given[0]} needs ${missing.join(" and ")}`);

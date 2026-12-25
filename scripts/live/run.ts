@@ -8,7 +8,7 @@ import { homedir, userInfo } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Config } from '../../src/modules/config/application/config';
 import { remote } from '../../src/shared/infrastructure/process';
-import { type Difference, differences, Gcp, kinds, planned } from './gcp';
+import { type Difference, differences, Gcp, kinds, newRun, planned } from './gcp';
 import { change, type Entry, live, liveRuns, pricePerVmHour, reserve, update, usd } from './ledger';
 import { run as runScenario, type ScenarioName, scenarios, type Session, type Vm } from './scenarios';
 
@@ -107,11 +107,11 @@ async function main(o: Options): Promise<number> {
   const sizes = groups.map(g => Object.keys(scenarios[g].vms).length);
   const short = await gcp.quotaShortfall(o.region, Math.max(...sizes));
   if (short.length) throw new Error(`Not enough quota in ${o.project}:\n  ${short.join('\n  ')}`);
-  const old = await gcp.old(await liveRuns(state));
+  const running = await liveRuns(state), old = await gcp.old(running);
   if (old.length) say(`Left by earlier runs, not touched (see --sweep):\n  ${old.map(r => r.resource).join('\n  ')}`);
 
   // The whole plan and its worst-case cost, before anything is created.
-  const zone = `${o.region}-a`, runs = groups.map(() => randomBytes(3).toString('hex'));
+  const zone = `${o.region}-a`, taken = [...running, ...old.map(r => r.run)], runs = groups.map(() => newRun(taken));
   const names = groups.map((g, i) => planned(o.project, runs[i]!, Object.keys(scenarios[g].vms), o.region, zone));
   const count = sizes.reduce((a, b) => a + b), reservedUsd = usd(count * o.hours * price);
   say(`Plan for ${o.project}, ${zone}:`);

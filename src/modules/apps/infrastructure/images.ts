@@ -1,4 +1,4 @@
-import { CommandError,remote } from '../../../shared/infrastructure/process';
+import { remote,vmReason } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import { imageReference } from '../domain/image';
 import { isTransportError } from '../../../shared/infrastructure/causes';
@@ -27,8 +27,7 @@ if len(set(digests))!=1: raise RuntimeError('Registry did not return one immutab
 print(digests[0])
 PY`); } catch (error) {
    if(isTransportError(error)) throw error;
-   const why=error instanceof CommandError?`\n${error.message}`:'';
-   throw coded('E_IMAGE_PULL',`Registry resolution failed; no cached image fallback. Check VM registry credentials and connectivity.${why}`,{step:'resolve'});
+   throw coded('E_IMAGE_PULL',`Registry resolution failed; no cached image fallback. Check VM registry credentials and connectivity.${vmReason(error)}`,{step:'resolve'});
  }
  if(pinned) return ref;
  const digest=output.trim();

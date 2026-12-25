@@ -13,6 +13,7 @@ export function bindInstance(c:Config,name:string,ext:Extension,app:TemplateApp)
   const context=(config:Config)=>instanceConfig(config,name,ext,app);
   const bound:Extension={...ext,name,cliName:name,spec:()=>app.spec,context,
     containers:ext.containers?config=>ext.containers!(context(config)):undefined,
+    unusedContainers:ext.unusedContainers?config=>ext.unusedContainers!(context(config)):undefined,
     dataPaths:ext.dataPaths?config=>ext.dataPaths!(context(config)):undefined,
     logTarget:config=>ext.logTarget?.(context(config))??`two-${config.name}-${name}`,
     domains:ext.domains?config=>ext.domains!(context(config)):undefined,

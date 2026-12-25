@@ -1,5 +1,5 @@
-// Backup and restore on an S3-compatible server, through the real CLI on a fake
-// VM (systemd, SSH, Docker). DOCKER_TESTS=1 runs it.
+// Backup, restore and a server move with an S3-compatible service, through the
+// real CLI on fake VMs (systemd, SSH, Docker). DOCKER_TESTS=1 runs it.
 import { afterAll,beforeAll,describe,expect,test } from 'bun:test';
 import { mkdtemp,rm,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -15,7 +15,7 @@ const secret = () => crypto.randomUUID().replaceAll('-', '');
 integration('PostgreSQL backups on an S3-compatible service', () => {
   const values = { POSTGRES_PASSWORD: secret(), POSTGRES_ADMIN_PASSWORD: secret(), POSTGRES_MIGRATION_PASSWORD: secret(),
     BACKUP_ACCESS_KEY_ID: `id${secret().slice(0, 10)}`, BACKUP_SECRET_ACCESS_KEY: secret() };
-  let hosts: TestHosts, vm: TestHost, dir: string, env: Record<string, string | undefined>, dumpId: string;
+  let hosts: TestHosts, vm: TestHost, next: TestHost, store: TestHost, dir: string, env: Record<string, string | undefined>, dumpId: string;
   const onVm = (script: string) => hosts.exec(vm, script);
   const run = (args: string[]) => cli(resolve(import.meta.dir, '../src/cli.ts'), dir, env, args);
   const ok = async (args: string[]) => {
@@ -36,27 +36,31 @@ integration('PostgreSQL backups on an S3-compatible service', () => {
     apiVersion: '2server.app/v1', kind: 'Extension', metadata: { name: 'postgres' }, template: 'postgres',
     spec: { image: testImage, dataPath: '/opt/2server/data/postgres', memoryMb: 384, passwordEnv: 'POSTGRES_PASSWORD',
       adminPasswordEnv: 'POSTGRES_ADMIN_PASSWORD', migrationPasswordEnv: 'POSTGRES_MIGRATION_PASSWORD',
-      backup: { engine, destination: `s3://backups/prod/${engine}`, endpoint: `https://${vm.address}:9000`, region: 'us-east-1',
+      backup: { engine, destination: `s3://backups/prod/${engine}`, endpoint: `https://${store.address}:9000`, region: 'us-east-1',
         accessKeyEnv: 'BACKUP_ACCESS_KEY_ID', secretKeyEnv: 'BACKUP_SECRET_ACCESS_KEY' } },
     secrets: Object.fromEntries(Object.keys(values).map(key => [key, { provider: 'vm', key }])),
   }));
-  const storage = (key: string) => onVm(`docker rm -f s3 >/dev/null 2>&1 || true
+  const storage = (key: string) => hosts.exec(store, `docker rm -f s3 >/dev/null 2>&1 || true
 docker run -d --name s3 -p 9000:9000 -v /root/certs:/certs:ro -v s3data:/data --entrypoint sh ${gateway} -c 'mkdir -p /data/backups && exec $(command -v versitygw || echo /app/versitygw) --port :9000 --access ${values.BACKUP_ACCESS_KEY_ID} --secret ${key} --region us-east-1 --cert /certs/public.crt --key /certs/private.key posix /data' >/dev/null
 sleep 2; test "$(docker inspect -f '{{.State.Running}}' s3)" = true`);
 
   beforeAll(async () => {
     dir = await mkdtemp(join(tmpdir(), 'two-s3-runtime-'));
     hosts = await TestHosts.create();
-    vm = await hosts.start('s3', 'debian-12');
+    [vm, next, store] = await Promise.all([hosts.start('old', 'debian-12'), hosts.start('new', 'debian-13'), hosts.start('store', 'debian-12')]);
     // The service has a self-signed certificate; only these test images skip the check.
     // Deploy resolves the postgres tag in a registry, so it goes through a mirror.
     const build = Bun.spawn(['docker', 'build', '-q', '--label', 'two.exp=bs-i0tyqzzz', '-t', testImage, '-'],
       { stdin: new Blob([`FROM ${base}\nENV PGBACKREST_REPO1_STORAGE_VERIFY_TLS=n\n`]), stdout: 'ignore', stderr: 'inherit' });
     expect(await build.exited).toBe(0);
-    await hosts.mirrorImage(testImage, [vm]);
-    for (const image of [base, rclone, gateway]) await hosts.loadImage(vm, image);
-    await onVm(`printf 'FROM ${rclone}\\nENV RCLONE_NO_CHECK_CERTIFICATE=true\\n' | docker build -q -t ${rclone} - >/dev/null
-mkdir -p /root/certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext 'subjectAltName=IP:${vm.address}' -keyout /root/certs/private.key -out /root/certs/public.crt 2>/dev/null`);
+    await hosts.mirrorImage(testImage, [vm, next]);
+    await hosts.loadImage(vm, base);
+    await hosts.loadImage(store, gateway);
+    for (const h of [vm, next]) {
+      await hosts.loadImage(h, rclone);
+      await hosts.exec(h, `printf 'FROM ${rclone}\\nENV RCLONE_NO_CHECK_CERTIFICATE=true\\n' | docker build -q -t ${rclone} - >/dev/null`);
+    }
+    await hosts.exec(store, `mkdir -p /root/certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -addext 'subjectAltName=IP:${store.address}' -keyout /root/certs/private.key -out /root/certs/public.crt 2>/dev/null`);
     await storage(values.BACKUP_SECRET_ACCESS_KEY);
     env = operatorEnv(dir, {});
     await writeFile(join(dir, 'server.json'), JSON.stringify(hosts.config(vm, server)));
@@ -72,7 +76,7 @@ mkdir -p /root/certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj 
   test('pgBackRest: the deploy checks the storage, backs up and drills; a recovery has the rows', async () => {
     await deployment('pgbackrest');
     const deployed = await ok(['deploy', '-f', 'postgres.yaml', '--apply']);
-    expect(deployed.err).toContain(`Backup repository s3://backups/prod/pgbackrest at ${vm.address}:9000: write and read checked.`);
+    expect(deployed.err).toContain(`Backup repository s3://backups/prod/pgbackrest at ${store.address}:9000: write and read checked.`);
     noKeys(deployed);
     expect((await onVm(`stat -c '%u %a' ${root}/pgbackrest.conf ${root}/storage.env`)).trim()).toBe('999 400\n0 600');
     expect(await onVm(`cat /opt/2server/backups/postgres/postgres-last-restore-check-epoch`)).toMatch(/^\d+/);
@@ -131,4 +135,41 @@ mkdir -p /root/certs && openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj 
       noKeys(refused);
     }
   }, 600_000);
+
+  test('a server move keeps the repository: the new VM reads it, backs up and drills', async () => {
+    await storage(values.BACKUP_SECRET_ACCESS_KEY);
+    await deployment('pgbackrest');
+    await ok(['deploy', '-f', 'postgres.yaml', '--apply']);
+    await sql("INSERT INTO sample VALUES ('before the move')");
+    await ok(['app', 'postgres', 'backup', '--apply']);
+    const label = 'cat /opt/2server/backups/postgres/postgres-last-success', before = await onVm(label);
+    const rows = await sql('SELECT string_agg(value, chr(44) ORDER BY value) FROM sample');
+    await writeFile(join(dir, 'new.json'), JSON.stringify(hosts.config(next, server)));
+
+    // The storage is out of the new VM's reach: refused, and the old VM keeps serving.
+    const block = (flag: string) => hosts.exec(next, `iptables ${flag} OUTPUT -d ${store.address} -j REJECT`);
+    await block('-I');
+    const blocked = await run(['server', 'move', '--to', 'new.json', '--apply']);
+    await block('-D');
+    expect(blocked.code).not.toBe(0);
+    expect(shows(blocked)).toContain(`https://${store.address}:9000`);
+    noKeys(blocked);
+    expect(await sql('SELECT count(*) FROM sample')).toBe(String(rows.split(',').length));
+
+    noKeys(await ok(['server', 'move', '--to', 'new.json', '--apply']));
+    const onNew = (script: string) => hosts.exec(next, script);
+    expect((await onNew(`docker exec ${postgres} psql -X -U two_admin -d app -Atc 'SELECT string_agg(value, chr(44) ORDER BY value) FROM sample'`)).trim()).toBe(rows);
+    expect((await onNew(`stat -c '%u %a' ${root}/pgbackrest.conf ${root}/storage.env`)).trim()).toBe('999 400\n0 600');
+    await onNew(`docker exec ${postgres} psql -X -U two_admin -d app -v ON_ERROR_STOP=1 -qc "INSERT INTO sample VALUES ('after the move')"`);
+    noKeys(await ok(['app', 'postgres', 'backup', '--apply']));
+    expect(await onNew(label)).not.toBe(before);
+    // The copied service finds the backups of the old VM and restores the newest.
+    await onNew(`systemctl start ${postgres}-restore-check.service`);
+    expect((await onNew(`docker exec --user postgres ${postgres} pgbackrest --stanza=main --output=json info | jq -r '.[0].backup[].label'`))).toContain(before.trim());
+    // No key in what other users of either VM can see.
+    for (const host of [vm, next]) {
+      const seen = await hosts.exec(host, `journalctl --no-pager -q 2>/dev/null; docker inspect $(docker ps -aq) 2>/dev/null; for i in $(docker images -q); do docker history --no-trunc $i; done; find /opt/2server /etc/systemd/system -type f -perm /044 -size -1M -print0 | xargs -0r cat`);
+      for (const key of [values.BACKUP_ACCESS_KEY_ID, values.BACKUP_SECRET_ACCESS_KEY]) expect(seen.includes(key)).toBe(false);
+    }
+  }, 900_000);
 });

@@ -128,6 +128,8 @@ ${securityPostureInstall(c)}
 export const monitoringHooks = {
   controlState: monitoringControlState,
   move: monitoringMove,
+  // Alertmanager runs only when an alert has somewhere to go.
+  unusedContainers: c => hasAlertReceivers(c) ? [] : [extensionProject(c, 'alertmanager')],
   summary(c,state) {
     const m = monitoringSettings(c);
     if (!m) return [];

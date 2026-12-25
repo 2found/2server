@@ -12,6 +12,8 @@ export class CommandError extends CliError {
     super(cause?.code ?? 'E_FAILED', message, cause?.options ?? {});
   }
 }
+// What the VM or tool answered, for an error with a sentence of its own. Already redacted.
+export const vmReason = (error: unknown) => error instanceof CommandError ? `\n${error.message}` : '';
 export const connectionLost = (error: unknown): boolean =>
   error instanceof CommandError ? error.exitCode === 255 && /(^|\/)(ssh|gcloud)$/.test(error.command)
     : error instanceof Error && error.cause instanceof CommandError && connectionLost(error.cause);

@@ -54,7 +54,7 @@ export async function nodeStatus(ssh: Config['ssh'], name?: string): Promise<Com
   if (name && name !== 'master') findNode(c, name);
   const all = await nodeStatuses(c);
   const nodes = name ? all.filter(n => n.name === name) : all;
-  const down = nodes.flatMap(n => (n.templates ?? []).filter(t => t.state !== 'running').map(t => `${t.name} is not running on ${n.name}: ${t.container} is ${t.state}.`));
+  const down = nodes.flatMap(n => (n.templates ?? []).filter(t => t.state !== 'running').map(t => `${t.name} is not fully running on ${n.name}: ${t.container} is ${t.state}.`));
   const sick = nodes.filter(n => n.problem), leftovers = nodes.flatMap(n => leftoverLines(c, n));
   return {command: 'node status', server: c.name, data: {nodes},
     warnings: sick.map(n => `${n.name} ${n.problem === 'unreachable' ? 'is unreachable' : n.problem === 'link down' ? 'has no link to the master' : 'does not answer as this node'}`)

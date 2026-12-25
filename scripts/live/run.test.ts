@@ -6,7 +6,7 @@ import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';
 import type { Cloud } from './fake-gcloud';
-import { REQUIRED_APIS } from './gcp';
+import { newRun, REQUIRED_APIS } from './gcp';
 import { spent } from './ledger';
 
 let home: string, file: string;
@@ -184,6 +184,11 @@ console.log(JSON.stringify(await gcp.teardown('abc123', planned('my-test-project
     expect(names()).toEqual(['default']);
     expect(evidence().leftover.found.sort()).toEqual(['network: could not be listed', 'snapshot: could not be listed']);
   }, 60_000);
+
+  test('a run never takes an id that a resource already carries', () => {
+    const ids = ['aaaaaa', 'bbbbbb', 'cccccc'];
+    expect(newRun(['bbbbbb', 'aaaaaa'], () => ids.shift()!)).toBe('cccccc');
+  });
 
   test('a change to what is not ours fails only when this account made it', async () => {
     const foreign = { resources: { instances: [production], disks: [] } };

@@ -55,6 +55,8 @@ test('endpoint, key names and an s3 destination come together; other users are u
   refuse({ ...s3, region: 'Bad_Region' }, /region/);
   refuse({ ...s3, region: 'a'.repeat(33) }, /region/);
   expect(() => spec({ destination: 's3://my-backups/prod', region: 'eu-west-1' })).not.toThrow();
+  // AWS itself still needs one of its own region names.
+  refuse({ destination: 's3://my-backups/prod', region: 'useast1' }, 'not an AWS region');
   expect(() => config({ ...s3, endpoint: 'http://acct.storage.example' })).toThrow();
   const validate = parseDocument(templateApp('orders', 'postgres'));
   if (validate.kind !== 'Extension') throw new Error('expected an Extension document');
@@ -240,6 +242,11 @@ test('deploy checks the storage before the upload; a failed command asks it why'
   // The storage answers, so the failure was something else and stays as it was.
   storageRefuses = false;
   expect(await attempt()).toEqual(['tool failed', 'tool failed', 'tool failed', 'tool failed']);
+  // A check that could not run explains nothing either.
+  const answers = postgresCliOperations.checkStorage;
+  postgresCliOperations.checkStorage = async () => { throw new CliError('E_FAILED', 'cannot pull the storage image'); };
+  expect(await attempt()).toEqual(['tool failed', 'tool failed', 'tool failed', 'tool failed']);
+  postgresCliOperations.checkStorage = answers;
   // A success asks nothing, so a restore never depends on the check.
   ran.length = 0; toolFails = false; storageRefuses = true;
   expect(await attempt()).toEqual(['ok', 'ok', 'ok', 'ok']);

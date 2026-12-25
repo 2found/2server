@@ -95,7 +95,7 @@ async function runSteps(m: MoveRun, o: MoveOptions): Promise<void> {
     if (j.done[step] && (j.frozenAt || !warm)) continue;
     let ran = false;
     try {
-      if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM');
+      if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
       const text = await stepRunners[step](m);
       ran = true;
       j.done[step] = ops.now();

@@ -39,7 +39,7 @@ export async function run(c:Config,command:string,args:string[]) {
   // A failed tool does not say why, so ask the storage: it names a refused key or a missing bucket.
   if(s3&&['backup','restore','check-backup'].includes(command))
    await postgresCliOperations.checkStorage(c,'deployed',command==='backup'?'write':'list')
-    .catch(reason=>{throw reason instanceof CliError?reason:error;});
+    .catch(reason=>{throw reason instanceof CliError&&reason.code==='E_BACKUP'?reason:error;});
   throw error;
  }
 }

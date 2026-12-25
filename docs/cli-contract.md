@@ -62,6 +62,9 @@ for a domain host. `changes` names fields and never carries values.
 | 4 | `E_SSH_UNREACHABLE`, `E_SSH_AUTH`, `E_SSH_HOST_KEY`, `E_SUDO`, `E_CLOUD_AUTH`, `E_CLOUDFLARE_AUTH`, `E_NODE_UNREACHABLE`, `E_NOT_CONNECTED` |
 | 5 | `E_MOVE_INCOMPLETE`, `E_STATE_SAVE`, `E_PARTIAL` |
 
+One code has two exits: `E_MOVE_INCOMPLETE` is 5 when this run stopped partway, and 3 when
+an unfinished move refuses another command, which then changed nothing.
+
 A code keeps its meaning. A new code can appear, so branch on the exit code for a
 code you do not know. A failure without a code of its own is `E_FAILED`.
 

@@ -28,11 +28,12 @@ interface Container { owner: string; app: string; generation: string; name: stri
 function templateContainers(c: Config, found: Container[]): NonNullable<NodeStatus['templates']> {
   return enabledExtensions(c).flatMap(e => {
     // A single-container service names no containers itself; its one is named for it.
-    const expected = e.containers?.(c) ?? (c.extensions.services?.[e.name] ? [extensionProject(c, e.name)] : []);
-    const there = found.filter(x => expected.includes(x.name));
-    // Some listed containers are optional, so only none at all is missing.
-    if (expected.length && !there.length) return [{name: e.name, container: expected[0]!, state: 'missing'}];
-    return there.map(x => ({name: e.name, container: x.name, state: x.state}));
+    const listed = e.containers?.(c) ?? (c.extensions.services?.[e.name] ? [extensionProject(c, e.name)] : []);
+    const unused = e.unusedContainers?.(c) ?? [];
+    return listed.flatMap(container => {
+      const state = found.find(x => x.name === container)?.state;
+      return state || !unused.includes(container) ? [{name: e.name, container, state: state ?? 'missing'}] : [];
+    });
   });
 }
 async function apps(c: Config, node: string, config: Config, guard: string, records: AppRecord[]): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string; templates?: NodeStatus['templates']}> {

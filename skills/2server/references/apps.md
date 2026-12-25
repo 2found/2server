@@ -57,7 +57,7 @@ the app to its stored previous color; `rollback app NAME -f server.local.json
 
 ## Add or remove CI
 
-Start with `examples/ci/deploy.yml`; it is an example, not an installed workflow.
+Start with `examples/ci/release.yml`; it is an example, not an installed workflow.
 Replace the manifest path, environment, registry/auth and app secret references.
 Use an explicit environment/server concurrency group with cancel-in-progress
 false. Configure SSH from the same manifest: verified known_hosts and private
@@ -70,8 +70,8 @@ saves updates there; it needs only SSH access (plus GCP auth for IAP). Legacy
 local-manifest CI must retain private operator state. Do not upload state as
 a public artifact. If monitoring uses `passwordEnv`, provide it to domain
 renewal and verification steps too. First-time provisioning/extensions are
-separate operations. The sample CI is dispatch-only; schedule `domains --apply`
-weekly separately once the dependencies are up.
+separate operations. The sample CI runs on a push to its branches; schedule
+`domains --apply` weekly separately once the dependencies are up.
 Scheduled domain renewal must not deploy apps unless requested.
 
 Remove only the app's workflow/job, triggers, wrapper and exclusively used CI

@@ -258,6 +258,12 @@ describe('what --json and the checks are built from', () => {
         const [master] = await nodeStatuses(config);
         expect(master!.templates?.[0]?.state).toBe(expected);
       }
+      // One missing container of several is named, an unconfigured one is not.
+      const monitored = configSchema.parse({...base, name: 'contract', apps: [], domains: [], extensions: {monitoring: {zone: 'example.com'}}});
+      clusterOperations.remote = async () => '|||two-contract-node-exporter|running';
+      expect((await nodeStatuses(monitored))[0]!.templates).toEqual([
+        {name: 'monitoring', container: 'two-contract-prometheus', state: 'missing'},
+        {name: 'monitoring', container: 'two-contract-node-exporter', state: 'running'}]);
     } finally { Object.assign(clusterOperations, saved); }
   });
 });

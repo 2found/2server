@@ -1,4 +1,6 @@
+import { CliError } from "../../../shared/domain/errors";
 import { quote,remote } from "../../../shared/infrastructure/process";
+import { redact } from "../../../shared/infrastructure/redact";
 import { masterAddress } from '../../cluster/domain/placement';
 import type { Config } from "../../config/application/config";
 import { upload } from "../../domains/infrastructure/edge";
@@ -233,7 +235,10 @@ ${hooks.postInstall?.(c) ?? ""}
     // never exposes the failed command's own output.
     const detail = await remote(c, `cat ${quote(diagnostic)} 2>/dev/null | head -c 8000 || true`).catch(() => "");
     const reason = failure instanceof Error ? failure.message : String(failure);
-    if (detail.trim()) throw new Error(`${reason}\n${detail.trim()}`);
+    if (detail.trim()) {
+      const message = `${reason}\n${redact(detail.trim())}`;
+      throw failure instanceof CliError ? new CliError(failure.code, message, failure.options) : new Error(message);
+    }
     throw failure;
   }
   await hooks.afterDeploy?.(c);

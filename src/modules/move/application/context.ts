@@ -143,4 +143,8 @@ export const causeCode = (error: unknown) => {
   const code = error instanceof CliError ? error.code : 'E_FAILED';
   return code === 'E_FAILED' && connectionLost(error) ? 'E_SSH_UNREACHABLE' : code;
 };
-export const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Operation failed').slice(0, 500);
+// Short enough for the journal. A failed tool's cause stands at the end of its output.
+export function messageOf(error: unknown): string {
+  const text = error instanceof Error ? error.message : 'Operation failed';
+  return text.length <= 500 ? text : `${text.split('\n')[0]!.slice(0, 120)}\n…${text.slice(-370)}`;
+}

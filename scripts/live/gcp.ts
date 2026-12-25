@@ -1,6 +1,7 @@
 // Every Google Cloud call of the live test. It writes only to the exact names a
 // run planned before creating anything, all starting with `two-live-<run>`.
 import { spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
 
 export const PREFIX = 'two-live-';
 export const PURPOSE = '2server-live-test';
@@ -40,6 +41,12 @@ const labelled = (i: { labels?: Record<string, string> }) => i.labels?.purpose =
 const ours = (kind: Kind, i: { name: string; labels?: Record<string, string> }) =>
   i.name.startsWith(PREFIX) && (kind !== 'instance' && kind !== 'disk' || labelled(i));
 const runOf = (r: Listed) => r.labels?.['two-live-run'] ?? /^two-live-([a-f0-9]{6})(?:-|@|$)/.exec(r.name)?.[1];
+
+// Teardown knows a network, firewall rule or service account by its name alone,
+// so a run never takes an id that something already carries.
+export function newRun(taken: string[], random = () => randomBytes(3).toString('hex')): string {
+  for (;;) { const run = random(); if (!taken.includes(run)) return run; }
+}
 
 // All names of one run, in the order they are made. A boot disk takes its VM's name.
 export function planned(project: string, run: string, roles: string[], region: string, zone: string): Resource[] {

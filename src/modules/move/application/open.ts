@@ -67,7 +67,7 @@ async function publish(m: MoveRun, token: string): Promise<string> {
     if (state.control === 'tombstone' || m.journal.openedAt)
       throw new CliError('E_FAILED', 'The new VM was opened and no longer has control state; inspect it, or go back with server move rollback');
     await ops.writeOrigin(m.newHost, {version: 1, id: m.journal.id, from: stripIdentity(m.oldHost.ssh)});
-    if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM');
+    if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
     try { await ops.storeSnapshot(m.newHost, {...m.snapshot, revision: m.journal.id, config: m.target}, token); }
     catch (error) {
       // A lost answer is settled by reading the VM.

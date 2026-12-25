@@ -3,7 +3,7 @@ import { captureProse,emit,emitError,emitReported,setJson } from '../shared/cli/
 import { asksHelp,asksVersion,checkCommand,commandLabel,helpLines,helpWords } from './commands';
 import { normalizeError } from './errors';
 import { main } from './main';
-import { registerSecrets,secretName } from '../shared/infrastructure/redact';
+import { registerEnv } from '../shared/infrastructure/redact';
 
 export async function version(): Promise<string> {
   return (await Bun.file(new URL('../../package.json', import.meta.url)).json()).version;
@@ -29,13 +29,10 @@ async function dispatch(args: string[], label: string) {
   emitReported(label);
 }
 
-// Secrets already in the environment reach Terraform and other tools without
-// passing through a place that registers them.
-const secretEnv = () => Object.entries(process.env)
-  .flatMap(([name, value]) => value && secretName.test(name) && !/(_FILE|_PATH|_DIR|_SOCK|_WAIT)$/.test(name) ? [value] : []);
-
 export async function runCli(argv: string[]): Promise<void> {
-  registerSecrets(secretEnv());
+  // Secrets already in the environment reach Terraform and other tools without
+  // passing through a place that registers them.
+  registerEnv(process.env);
   const json = argv.includes('--json');
   const args = argv.filter(a => a !== '--json');
   const label = commandLabel(args);

@@ -2,14 +2,14 @@ import { portableStatePolicy } from "./state-policy";
 import { z } from 'zod';
 import { CliError } from '../../../shared/domain/errors';
 import { name } from '../../../shared/domain/schema';
-import { lostCause,quote,CommandError } from '../../../shared/infrastructure/process';
+import { lostCause,quote,vmReason } from '../../../shared/infrastructure/process';
 import { sshSchema } from '../../server/domain/schema';
 import { configSchema,type Config } from '../../config/application/config';
 import { mergeControl } from '../domain/merge';
 import { envSchema,secretKeys } from "../domain/secrets";
 import { controlGuard,controlLockScript,controlMutex,controlRoot,lockOperator } from '../infrastructure/lock';
 import { controlOperations } from "./operations";
-import { registerEnv,registerSecrets } from '../../../shared/infrastructure/redact';
+import { registerApps,registerSecrets } from '../../../shared/infrastructure/redact';
 import { isTransportError } from '../../../shared/infrastructure/causes';
 import { coded,usageError } from '../../../shared/domain/codes';
 // One control record per VM, matching the existing single edge owner contract.
@@ -82,10 +82,7 @@ export function validateSnapshot(raw: string): Snapshot {
   try { secretKeys(parsed.data.config); } // Stored secrets may outlive the checkout that references them.
   catch { throw new Error('Invalid server control snapshot; no values logged'); }
   registerSecrets(Object.values(parsed.data.env));
-  for (const [app, values] of Object.entries(parsed.data.appSecrets ?? {})) {
-    if (parsed.data.config.apps.some(a => a.name === app && a.compose)) registerEnv(values);
-    else registerSecrets(Object.values(values));
-  }
+  registerApps(parsed.data.appSecrets ?? {}, parsed.data.config.apps.filter(a => a.compose).map(a => a.name));
   return parsed.data;
 }
 // The lock is intentionally persistent if the operator dies or SSH is lost.
@@ -106,8 +103,6 @@ export function lockWaitMs(value = process.env.TWO_SERVER_LOCK_WAIT): number {
   if (!/^\d{1,4}$/.test(value.trim()) || Number(value) > 3600) throw usageError('TWO_SERVER_LOCK_WAIT must be whole seconds from 0 to 3600');
   return Number(value) * 1000;
 }
-// What the VM answered. A CommandError's message is already redacted.
-export const vmReason = (error: unknown) => error instanceof CommandError ? `\n${error.message}` : '';
 // A caller that kept its token (a resumed move) gets its own reservation back.
 export async function acquire(c: Config, operation: string, resources = ['server'], waitMs = 0, token: string = crypto.randomUUID()) {
   const started = performance.now();

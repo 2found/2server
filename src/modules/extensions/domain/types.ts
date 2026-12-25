@@ -89,6 +89,8 @@ export interface Extension {
   name: string;
   container?: string;
   containers?(c:Config):string[];
+  // Those of `containers` that this configuration does not run.
+  unusedContainers?(c:Config):string[];
   context?(c:Config):Config;
   commands?: Record<string, {description:string; usage?:string; readOnly?:boolean}>;
   outputs?: Record<string, ExtensionOutput>;
@@ -164,7 +166,7 @@ export interface Extension {
 }
 
 // Native modules contain behavior only; declarations are owned by YAML.
-export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "controlState" | "sourceDeployment" | "sourceSlice" | "move"> & {
+export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "controlState" | "sourceDeployment" | "sourceSlice" | "move" | "unusedContainers"> & {
   refineSpec?(value: unknown, ctx: z.RefinementCtx): void;
 };
 

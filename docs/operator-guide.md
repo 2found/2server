@@ -220,12 +220,12 @@ scripts/release.sh api/2server/deploy.yaml ghcr.io/your-org/api:release ./api
 
 The script deploys the digest returned by Buildx via the selected source App file;
 the file itself is not rewritten.
-It does not guess an application's build args. The [CI example](../examples/ci/deploy.yml)
-uses a trusted runner with VM-owned state, pinned actions,
-serialized releases and an explicit selected-file workflow. Schedule weekly
-`domains --apply` renewal separately; the example has no renewal job. Configure its
-SSH identity and production environment before enabling it; connected domain
-commands load Cloudflare secrets from the VM.
+It does not guess an application's build args. The [CI example](../examples/ci/release.yml)
+releases on a push to `main`, `stg` or `dev` with the npm package, each branch to
+its own server and GitHub environment. Schedule weekly `domains --apply` renewal
+separately; the example has no renewal job. Configure each environment's SSH
+identity before enabling it; connected domain commands load Cloudflare secrets
+from the VM.
 
 ## Provisioning
 

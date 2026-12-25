@@ -19,6 +19,7 @@ evidence belong to the repository using 2server.
 | Add, check, replace or remove worker VMs | [Worker nodes](cluster.md) |
 | Move a running server to a new VM, resume, roll back or finish the move | [Move a server](move-master.md) |
 | Maintenance page, DNS switch, boot image | [Maintenance](maintenance.md) |
+| Exit codes, --json, error codes, releases from CI | [CLI contract](cli-contract.md) |
 | Concurrent releases, snapshot conflicts and interrupted work | [Locking](locking.md) |
 | Readiness, capacity, monitoring and Redis/NATS durability | [Reliability](reliability.md) |
 | PostgreSQL credentials, backup and isolated restore | [PostgreSQL](postgres.md) |

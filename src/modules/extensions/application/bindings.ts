@@ -3,6 +3,7 @@ import { placementOf } from '../../apps/domain/placement';
 import { masterAddress } from '../../cluster/domain/placement';
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
+import { isTransportError } from '../../../shared/infrastructure/causes';
 import { quote,remote,CommandError } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { Extension } from '../domain/types';
@@ -124,6 +125,7 @@ ${targets.map(t => `timeout 5 bash -c ${quote(`exec 3<>/dev/tcp/${t.host}/${t.po
     });
   } catch (error) {
     if (error instanceof CliError && !(error instanceof CommandError)) throw error;
-    throw new CliError('E_NODE_UNREACHABLE', `${node} does not answer as this node`, {exit: 4, retryable: true});
+    // A refused key or sudo is the reason, not another host at that address.
+    throw new CliError('E_NODE_UNREACHABLE', isTransportError(error) ? `${node} does not answer: ${(error as Error).message}` : `${node} does not answer as this node`, {exit: 4, retryable: true});
   }
 }

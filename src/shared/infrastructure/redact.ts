@@ -20,21 +20,29 @@ function forms(value: string): string[] {
 // A value that is itself the word a pattern looks for must not be replaced
 // first: `password=…` would then no longer be recognised.
 const triggers = /^(bearer|basic|token|secret|password|passwd|authorization|api[_-]?key|access[_-]?key)s?$/i;
-export const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|DATABASE_URL|WEBHOOK|DSN/i;
+const secretName = /TOKEN|SECRET|PASSWORD|PASSWD|PASSPHRASE|(^|_)PASS$|_PWD$|_KEY$|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIAL|DATABASE_URL|WEBHOOK|DSN/i;
+// Such a variable names where a secret is, or how long to wait for one.
+const notValue = /(_FILE|_PATH|_DIR|_SOCK|_WAIT)$/;
 const credentialUrl = /:\/\/[^\/\s]*:[^\/\s]*@/;
 
 // A whole environment, such as an adopted Compose service's: only what looks
 // secret, so that a host name or a port stays readable in an error.
-export function registerEnv(env: Record<string, string>): void {
-  registerSecrets(Object.entries(env).filter(([name, value]) => secretName.test(name) || credentialUrl.test(value)).map(([, value]) => value));
+export function registerEnv(env: Record<string, string | undefined>): void {
+  registerSecrets(Object.entries(env).flatMap(([name, value]) =>
+    value && (secretName.test(name) && !notValue.test(name) || credentialUrl.test(value)) ? [value] : []));
+}
+// Each App's values; `environments` names the Apps whose namespace is a whole environment.
+export function registerApps(apps: Record<string, Record<string, string>>, environments: string[]): void {
+  for (const [app, values] of Object.entries(apps)) environments.includes(app) ? registerEnv(values) : registerSecrets(Object.values(values));
 }
 
 export function registerSecrets(values: string[]): void {
   for (const value of values) {
     if (typeof value !== 'string' || value.length < 4 || triggers.test(value)) continue;
     for (const form of forms(value)) known.add(form);
-    // A multi-line value is also echoed one line at a time.
-    for (const line of value.split(/\r?\n/)) if (line.length >= 8) known.add(line);
+    // A multi-line value is also echoed one line at a time. The frame of a key is
+    // no secret, and without it the pattern below misses another key's body.
+    for (const line of value.split(/\r?\n/)) if (line.length >= 8 && !/^-----(BEGIN|END) /.test(line)) known.add(line);
   }
 }
 
@@ -49,7 +57,7 @@ const patterns: [RegExp, string][] = [
   [/:\/\/[^\s/'":@]*:[^\s'"]+@/g, `://${marker}@`],
   [/((?:password|passwd|secret|token|api[_-]?key|access[_-]?key)[A-Za-z0-9_-]*=)("[^"]*"|'[^']*'|[^\s,;&"']+)/gi, `$1${marker}`],
   [/("[A-Za-z0-9_-]*(?:password|passwd|secret|token)[A-Za-z0-9_-]*"\s*:\s*)"(?:[^"\\]|\\.)*"/gi, `$1"${marker}"`],
-  [/^(\s*-?\s*[A-Za-z0-9_-]*(?:password|passwd|secret|token)[A-Za-z0-9_-]*:[ \t]+)\S+[ \t]*$/gim, `$1${marker}`],
+  [/^([ \t]*(?:-[ \t]+)?[A-Za-z0-9_-]*(?:password|passwd|secret|token)[A-Za-z0-9_-]*:[ \t]+)\S+[ \t]*$/gim, `$1${marker}`],
 ];
 
 export function redact(text: string): string {
