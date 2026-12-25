@@ -79,4 +79,8 @@ false`;
   expect(await run("echo 'chown failed' >&2; echo 'db password is x'")).toEqual(["", "| container exited, exit code 1, restarts 3\n| chown failed\ntrap\n", 7]);
   // No line left, or no container at all: the rollout still ends as before.
   expect(await run("return 1")).toEqual(["", "| container exited, exit code 1, restarts 3\ntrap\n", 7]);
+  const long = await run("printf '%05000d\\n' 0; echo short");
+  expect(long[1]).toContain("| (a line of 5000 characters is left out)\n| short\n");
+  // 266 characters and then a token: the VM sends the line whole.
+  expect((await run("printf '%0266dtok_abcdefghijklmnopqrstuvwxyz012345\\n' 0"))[1]).toContain("tok_abcdefghijklmnopqrstuvwxyz012345\n");
 });

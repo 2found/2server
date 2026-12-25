@@ -154,7 +154,10 @@ export function checkCommand(args: string[]): void {
     if (first.startsWith('-')) throw usageError(`unknown option ${first}`, 'Run 2srv help for the commands');
     throw unknown(didYouMean(first, [...top, ...nouns]));
   }
-  if (!second || second.startsWith('-')) return;
+  if (!second || second.startsWith('-')) {
+    if (['get', 'describe'].includes(first) && !args.includes('-f') && !args.includes('--file')) throw usageError(`${first} needs a resource, or a file with -f`, `Run 2srv ${first} --help`);
+    return;
+  }
   const subcommands = commands.filter(c => c.path[0] === first && c.path.length > 1).map(c => c.path[1]!);
   if (subcommands.length) {
     const third = unconnected(args)[2], deeper = commands.filter(c => c.path.length > 2 && startsWith(c.path, [first, second])).map(c => c.path.join(' '));

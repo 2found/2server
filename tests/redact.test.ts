@@ -169,9 +169,24 @@ describe('what registration leaves recognisable', () => {
     expect(out).toContain('/srv/project /run/secrets/db');
   });
 
-  test('long runs of blanks do not hang the report', () => {
+  test('long runs of blanks or backslashes do not hang the report', () => {
     const began = performance.now();
     expect(failureTail(`${'\n'.repeat(20_000)}${' '.repeat(80_000)}\nthe cause`)).toBe('the cause');
+    registerSecrets(['a\\\\\\\\b"c$d/e']);
+    redact('\\'.repeat(200_000)); redact('\\"'.repeat(100_000));
     expect(performance.now() - began).toBeLessThan(2000);
+  });
+
+  test('a quoted log line is shortened after redaction, never through a secret', () => {
+    const token = 'tok_0123456789abcdefghijklmnopqrstu', odd = 'p"w\\x9-long';
+    registerSecrets([token, odd]);
+    for (const before of [250, 266, 290, 299, 310]) {
+      const out = failureTail(`| ${'x'.repeat(before)}${token}${token}`);
+      expect(out).not.toContain('tok_');
+      expect(out.length).toBeLessThanOrEqual(300);
+    }
+    const quoted = JSON.stringify(odd).slice(1, -1);
+    for (const text of [quoted, quoted.replaceAll('\\', '\\\\'), JSON.stringify(JSON.stringify({p: odd})), odd.replaceAll('"', '\\\\"')])
+      expect(redact(text)).not.toContain('x9-long');
   });
 });

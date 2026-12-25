@@ -97,8 +97,8 @@ class Unready extends Error {
 // Refuses any answer but `ready`; the lines before it say why.
 function assertReady(node: string, answer: string): void {
   if (last(answer) === 'ready') return;
-  const report = answer.split('\n').filter(line => line.startsWith(candidateMark)).map(line => line.slice(candidateMark.length)).join('\n');
-  throw new Unready(node, 'unhealthy', failureTail(report));
+  const report = failureTail(answer.split('\n').filter(line => line.startsWith(candidateMark)).join('\n'));
+  throw new Unready(node, 'unhealthy', report.split('\n').map(line => line.slice(candidateMark.length)).join('\n'));
 }
 async function reachable(c: Config, a: App, node: ClusterNode, ports: number[]): Promise<void> {
   if (a.kind !== 'service' || !ports.length) return;

@@ -1,4 +1,5 @@
 import { quote } from '../../../shared/infrastructure/process';
+import { quotedMark } from '../../../shared/infrastructure/redact';
 import { type Config } from '../../config/application/config';
 import { type App } from '../domain/schema';
 import { containerHealth,instanceEnv,type Color } from "../domain/workload";
@@ -44,8 +45,10 @@ export function containerRunScript(c:Config,a:App,o:{name:string;color:string;re
 
 // Why a candidate is not ready, before it is removed: its state and last lines.
 // Each line is marked, so a caller that reads stdout can tell it from an answer.
-export const candidateMark = '| ';
+// Never cut a line here: half a secret is no longer recognised. An overlong one
+// is left out, and `failureTail` shortens the marked lines after redaction.
+export const candidateMark = quotedMark;
 export function candidateReport(variable: string): string {
   return `{ docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "${variable}"
-    docker logs --tail 12 "${variable}" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | cut -c1-300; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
+    docker logs --tail 12 "${variable}" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | awk '{ if (length($0) > 4000) print "(a line of " length($0) " characters is left out)"; else print }'; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
 }

@@ -233,7 +233,9 @@ ${hooks.postInstall?.(c) ?? ""}
   } catch (failure) {
     // Read the curated diagnostic through a separate call: the deploy transport
     // never exposes the failed command's own output.
-    const detail = await remote(c, `cat ${quote(diagnostic)} 2>/dev/null | head -c 8000 || true`).catch(() => "");
+    const read = await remote(c, `cat ${quote(diagnostic)} 2>/dev/null | head -c 8000 || true`).catch(() => "");
+    // A line cut in two may end in half a secret, which redact() cannot know.
+    const detail = Buffer.byteLength(read) < 8000 ? read : read.slice(0, Math.max(0, read.lastIndexOf('\n')));
     const reason = failure instanceof Error ? failure.message : String(failure);
     if (detail.trim()) {
       const message = `${reason}\n${redact(detail.trim())}`;

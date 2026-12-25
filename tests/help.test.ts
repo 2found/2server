@@ -74,6 +74,7 @@ describe('typos', () => {
   test('a wrong option is named, also one of the connection', async () => {
     for (const [args, message] of [
       [['deploy', '-f', 'api.yaml', '--imgae', 'x'], 'unknown option --imgae'],
+      [['get'], 'get needs a resource, or a file with -f'],
       [['get', 'app', '--ssh', 'root@127.0.0.1:1'], '--ssh is not valid'],
       [['get', 'app', '--ssh', 'root@vm.example', '--port', 'x'], '--port is not valid'],
     ] as const) {
