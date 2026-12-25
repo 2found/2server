@@ -4,9 +4,10 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import type { DnsRecord } from './fixtures/host/move-cli';
 import { type HostOs, type TestHost, TestHosts } from './fixtures/host/hosts';
 import {
-  buildServer, cli, engines, envFile, host, keys, leftovers, local, manifest, operatorEnv, policies, psql, redis, rows, type Run, secrets, seed,
+  attachDisk, buildServer, cli, disk, disks, engines, envFile, host, keys, leftovers, local, manifest, operatorEnv, policies, psql, redis, removed, repositoryImage, rows, type Run, secrets, seed,
   server, trees, untouched, visit, type Visit, volumeData,
 } from './fixtures/host/move-server';
 
@@ -23,6 +24,7 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
   const values = secrets();
   let hosts: TestHosts, a: TestHost, b: TestHost, client: { container: string; address: string };
   let dir: string, env: Record<string, string | undefined>, dnsFile: string, dnsFail: string;
+  let postgresImage: string, dnsBefore: DnsRecord[];
   let policiesBefore: string, rowsBefore: string, keysBefore: string, openedAt: string;
   const accepted: string[] = [];        // every write id the old VM answered 200, before any rollback
   const onA = (script: string) => hosts.exec(a, script), onB = (script: string) => hosts.exec(b, script);
@@ -30,7 +32,12 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
   const run = (args: string[], extra: Record<string, string> = {}) => cli(moveCli, dir, { ...env, ...extra }, args);
   const move = (more: string[] = [], extra?: Record<string, string>) => run(['server', 'move', '--to', 'new.server.json', ...more, '--apply', '--json'], extra);
   const sshFlags = (h: TestHost) => ['--ssh', 'root@127.0.0.1', '--port', String(h.port)];
-  const dns = async () => (await Bun.file(dnsFile).json() as Record<string, string>)[host];
+  const zone = async () => await Bun.file(dnsFile).json() as DnsRecord[];
+  const dns = async () => (await zone()).find(r => r.name === host && r.type === 'A')!.content;
+  // Only the record 2server owns may ever differ.
+  const othersUntouched = async () => expect((await zone()).filter(r => r.id !== 'owned')).toEqual(dnsBefore.filter(r => r.id !== 'owned'));
+  // A backup is WAL archived by this VM and read back from the shared repository.
+  const backup = (h: TestHost) => hosts.exec(h, `systemctl start ${engines.postgres}-backup.service && cat /opt/2server/backups/postgres/postgres-last-success`);
   const journal = async () => JSON.parse(await onA('cat /opt/2server/control/move.json')) as
     { id: string; done: Record<string, string>; openedAt?: string; frozenAt?: string; closedAt?: string };
   const running = async (h: TestHost) => (await hosts.exec(h, `docker ps --format '{{.Names}}' | sort`)).trim().split('\n').filter(Boolean);
@@ -45,6 +52,20 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
     try { return await work(); }
     finally { console.log(`[${pair}] ${label}: ${((performance.now() - began) / 1000).toFixed(1)}s`); }
   };
+  // A run after a kill must not stay locked out; the lease ends with the dead CLI's SSH.
+  const retried = async (args: string[], extra: Record<string, string> = {}) => {
+    const deadline = Date.now() + 60_000;
+    for (;;) {
+      const result = await run(args, extra);
+      if (!/E_LOCKED/.test(result.err + result.out) || Date.now() > deadline) return result;
+      await Bun.sleep(1000);
+    }
+  };
+  const killed = (args: string[], point: string, check: () => Promise<void> = async () => {}) => part(`killed at ${point}`, async () => {
+    const result = await retried(args, { MOVE_KILL: point });
+    expect({ point, signal: result.signal, stderr: result.signal ? '' : result.err }).toEqual({ point, signal: 'SIGKILL', stderr: '' });
+    await check();
+  });
   const ok = (result: Run) => {
     expect({ code: result.code, signal: result.signal, stderr: result.code === 0 ? '' : result.err, error: result.json?.error })
       .toEqual({ code: 0, signal: null, stderr: '', error: undefined });
@@ -57,18 +78,32 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
       hosts = await TestHosts.create();
       [a, b] = await Promise.all([hosts.start('old', pairs[pair]![0]), hosts.start('new', pairs[pair]![1])]);
       client = await hosts.neighbour('client', pairs[pair]![1], 7200);
+      await onClient(`mkdir -p /srv/s3; openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=s3 -keyout /srv/key.pem -out /srv/cert.pem 2>/dev/null
+cat > /srv/fake-s3.py <<'PY_S3'
+${await Bun.file(resolve(import.meta.dir, 'fixtures/host/fake-s3.py')).text()}
+PY_S3
+setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2>&1 < /dev/null &`);
+      postgresImage = await repositoryImage(crypto.randomUUID().slice(0, 8), client.address);
+      await Promise.all([hosts.exec(a, attachDisk), hosts.exec(b, attachDisk)]);
+      await hosts.mirrorImage(postgresImage, [a, b]);
       await Promise.all([hosts.loadImage(a, 'caddy:2.10.2-alpine'), hosts.loadImage(b, 'caddy:2.10.2-alpine')]);
       [dnsFile, dnsFail] = [join(dir, 'dns.json'), join(dir, 'dns.fail')];
-      await writeFile(dnsFile, JSON.stringify({ [host]: a.address }));
+      dnsBefore = [{ id: 'owned', name: host, type: 'A', content: a.address, comment: `2server:${server}:api` },
+        { id: 'text', name: host, type: 'TXT', content: a.address, comment: `2server:${server}:api` },
+        { id: 'mail', name: 'example.test', type: 'MX', content: 'mail.example.test' },
+        { id: 'other', name: 'legacy.example.test', type: 'A', content: '192.0.2.99' },
+        { id: 'sibling', name: 'staging.example.test', type: 'A', content: a.address, comment: '2server:staging:web' }];
+      await writeFile(dnsFile, JSON.stringify(dnsBefore));
       await mkdir(join(dir, 'home'));
       env = operatorEnv(join(dir, 'home'), { MOVE_DNS: dnsFile, MOVE_CLIENT: client.container, MOVE_DNS_FAIL: dnsFail });
-      await writeFile(join(dir, 'new.server.json'), JSON.stringify(hosts.config(b, server)));
-      await buildServer({ hosts, old: a, dir, values, run });
+      await writeFile(join(dir, 'new.server.json'), JSON.stringify({ ...hosts.config(b, server), disks }));
+      await buildServer({ hosts, old: a, dir, values, run, postgresImage });
       await seed(onA);
     });
   }, 1_200_000);
   afterAll(async () => {
     await hosts?.remove();
+    if (postgresImage) await local(['docker', 'rmi', '-f', postgresImage]).catch(() => {});
     if (dir) await rm(dir, { recursive: true, force: true });
   }, 180_000);
 
@@ -93,6 +128,11 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
       expect(preview.json.data.units.map((u: any) => [u.name, u.start, u.bytes > 0])).toEqual(
         [['postgres', 'before-open', true], ['redis', 'before-open', true], ['api', 'after-open', true]]);
       expect([await onA(untouched), await onB(untouched)]).toEqual(before);
+      expect(preview.json.warnings.join('\n')).toContain(`volume ${removed.volume} belongs to no configured App or template`);
+      // The target file must bring the disk the database is on.
+      await writeFile(join(dir, 'nodisk.json'), JSON.stringify(hosts.config(b, server)));
+      const nodisk = await run(['server', 'move', '--to', 'nodisk.json', '--json']);
+      expect([nodisk.code, nodisk.json?.error?.details?.blockers?.map((x: any) => x.subject)]).toEqual([3, expect.arrayContaining(['disk:data'])]);
 
       await onB('docker run -d --name foreign caddy:2.10.2-alpine sleep 600 >/dev/null');
       const blockedBefore = [await onA(untouched), await onB(untouched)];
@@ -124,7 +164,7 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
     await part('DNS failure', async () => {
       // Same size, same mtime: only a checksum can tell.
       await onA(`cd ${volumeData}; cp -p trap /tmp/ref; printf X | dd of=trap bs=1 seek=2 conv=notrunc status=none; touch -r /tmp/ref trap`);
-      await writeFile(dnsFail, '');
+      await writeFile(dnsFail, a.address);
       const failed = await move();
       expect([failed.code, failed.json?.error?.code, failed.json?.error?.step]).toEqual([5, 'E_MOVE_INCOMPLETE', 'dns']);
       expect(failed.json.error.details).toMatchObject({ cause: 'E_DNS_VERIFY', opened: false, lossOnRollback: [], visitors: 'maintenance' });
@@ -138,11 +178,21 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
       await hosts.restart(a);
       expect(await running(a)).toEqual([]);
       expect((await request(a)).code).toBe(0);
+      const down = await run(['server', 'move', 'status']);
+      expect(down.out).toContain('Visitors: no page');
+      expect(ok(await run(['server', 'move', 'status', '--json'])).json.data.visitors).toBe('unreachable');
     });
     await part('rollback before open', async () => {
-      const back = ok(await run(['server', 'move', 'rollback', '--apply', '--json']));
+      for (const point of ['writeJournal:after', 'closeDoor:after', 'revertOriginSwitch:after', 'unfence:during', 'unfence:after',
+        'runUnitScript:after', 'clearMaintenance:before', 'removeLink:after'])
+        await killed(['server', 'move', 'rollback', '--apply'], `rollback:${point}`, async () => {
+          // Half way back the move can only go back.
+          expect((await move()).json?.error?.code).toBe('E_MOVE_INCOMPLETE');
+        });
+      const back = ok(await retried(['server', 'move', 'rollback', '--apply', '--json']));
       expect(back.json.data.state).toBe('rolled-back');
       await rm(dnsFail);
+      await othersUntouched();
       const read = await request(a);
       expect(read.code).toBe(200);
       for (const id of accepted) expect(read.body.split('\n')).toContain(id);
@@ -248,10 +298,18 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
       expect(lines[0]).toBe(`token ${new Bun.CryptoHasher('sha256').update(values.API_TOKEN).digest('hex')}`);
       expect(lines[1]).toBe('seeded');
       expect(accepted.filter(id => !lines.includes(id))).toEqual([]);
+      // Its first archived WAL and backup: the repository both VMs share still accepts this cluster.
+      expect((await backup(b)).trim()).toMatch(/^\d{8}-\d{6}F/);
+      expect((await onB(`findmnt -n -o TARGET --target ${disk}/postgres`)).trim()).toBe(disk);
+      await othersUntouched();
       const certificates = `cd /opt/2server/edge && find releases -path '*/tls/*' -type f | sort | xargs sha256sum`;
-      const there = await onB(certificates);
-      expect(there).toContain('key.pem');
-      expect(there).toBe(await onA(certificates));
+      const there = await onB(certificates), here = (await onA(certificates)).trim().split('\n');
+      expect(here.some(line => line.endsWith('key.pem'))).toBe(true);
+      // The new VM has more releases by now: one for each time its page went on or off.
+      expect(here.filter(line => !there.split('\n').includes(line))).toEqual([]);
+      const active = `cd -P /opt/2server/edge/current && find tls -type f | sort | xargs sha256sum`;
+      expect(await onB(active)).toContain('key.pem');
+      expect(await onB(active)).toBe(await onA(active));
       expect((await onB('systemctl is-active two-bs5jmove-postgres-metrics.timer')).trim()).toBe('active');
       expect(await Bun.file(join(dir, '.2server/connection.yaml')).text()).toContain(String(b.port));
     });
@@ -310,14 +368,32 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
     const needles = [...Object.values(values), (await Bun.file(join(dir, 'key.pem')).text()).split('\n')[1]!];
     // Which secrets are still on the old VM; all found before finish, so the search works.
     const holders = async () => (await onA(`for needle in ${needles.map(n => `'${n}'`).join(' ')}; do
-if grep -rqF -e "$needle" /opt /etc /root /var/lib/docker/volumes /var/lib/docker/containers /var/tmp /var/log /run/secrets /srv /home 2>/dev/null; then echo found; else echo gone; fi
+if grep -rqF -e "$needle" /opt /etc /root /var/lib/docker/volumes /var/lib/docker/containers ${disk} /var/tmp /var/log /run/secrets /srv /home 2>/dev/null; then echo found; else echo gone; fi
 done`)).trim().split('\n');
     await part('finish', async () => {
       expect(await holders()).toEqual(needles.map(() => 'found'));
-      const finished = ok(await run(['server', 'move', 'finish', '--apply', '--json']));
+      const listed = ok(await run(['server', 'move', 'finish', '--json'])).json.data;
+      expect(listed.uncopied.map((i: any) => i.item)).toEqual([removed.item]);
+      const refused = await run(['server', 'move', 'finish', '--apply', '--json']);
+      expect([refused.code, refused.json?.error?.code, refused.json?.error?.details?.uncopied?.[0]?.item]).toEqual([3, 'E_CONFIRM', removed.item]);
+      expect(await holders()).toEqual(needles.map(() => 'found'));
+      expect((await onA(`cat /var/lib/docker/volumes/${removed.volume}/_data/invoice.txt`)).trim()).toBe('invoice');
+      const finish = ['server', 'move', 'finish', '--discard', removed.item, '--apply'];
+      await killed(finish, 'finish:wipe:before', async () => expect(await holders()).toEqual(needles.map(() => 'found')));
+      await killed(finish, 'finish:wipe:during', async () => {
+        // No way back once a wipe may have begun; the new VM is not touched by the attempt.
+        const back = await retried(['server', 'move', 'rollback', '--discard-since', openedAt, '--apply', '--json']);
+        expect(back.json?.error?.code).toBe('E_MOVE_INCOMPLETE');
+        expect((await request(b)).code).toBe(200);
+      });
+      await killed(finish, 'finish:wipe:after');
+      await killed(finish, 'finish:removeLink:after');
+      await killed(finish, 'finish:writeJournal:before');
+      const finished = ok(await retried(['server', 'move', 'finish', '--apply', '--json']));
       expect(finished.json.data.state).toBe('finished');
       expect(await holders()).toEqual(needles.map(() => 'gone'));
-      expect((await onA(`docker ps -aq; docker volume ls -q; find /opt/2server/data /opt/2server/apps /opt/2server/extensions /opt/2server/edge/releases /etc/wireguard -type f`)).trim()).toBe('');
+      expect((await onA(`docker ps -aq; docker volume ls -q; find /opt/2server/data /opt/2server/apps /opt/2server/extensions /opt/2server/edge/releases /etc/wireguard ${disk} -type f`)).trim()).toBe('');
+      await onA(`mountpoint -q ${disk}`);
       expect((await onA('cat /opt/2server/edge/owner; ls /opt/2server/control/revisions | wc -l')).trim()).toBe(`${server}:moved\n1`);
       const old = await run(['deploy', '-f', 'api.yaml', '--apply', ...sshFlags(a)]);
       expect([old.code, old.err]).toEqual([3, expect.stringContaining('E_SERVER_MOVED')]);
@@ -332,7 +408,14 @@ done`)).trim().split('\n');
   }, 600_000);
   else test('AC4 rollback with the exact time returns to the old data and stops the new VM', async () => {
     await part('rollback after open', async () => {
-      const back = ok(await run(['server', 'move', 'rollback', '--discard-since', openedAt, '--apply', '--json']));
+      const args = ['server', 'move', 'rollback', '--discard-since', openedAt, '--apply'];
+      for (const point of ['writeJournal:after', 'withdrawControl:after', 'removeContainers:after', 'unfence:before', 'runUnitScript:before', 'writeJournal:before'])
+        await killed(args, `rollback:${point}`, async () => {
+          // Never both: the App answers on one VM at most.
+          const codes = [(await request(a)).code, (await request(b)).code];
+          expect(codes.filter(c => c === 200).length).toBeLessThan(2);
+        });
+      const back = ok(await retried([...args, '--json']));
       expect(back.json.data.state).toBe('rolled-back');
       expect(await dns()).toBe(a.address);
       expect(await running(b)).toEqual([edge]);
@@ -348,6 +431,9 @@ done`)).trim().split('\n');
       expect(await onA(policies)).toBe(policiesBefore);
       expect((await onA('systemctl is-active two-bs5jmove-postgres-metrics.timer')).trim()).toBe('active');
       expect((await request(a, 'cgi-bin/write?back')).code).toBe(200);
+      await othersUntouched();
+      // The old cluster still archives: the new one had moved to its own timeline.
+      expect((await backup(a)).trim()).toMatch(/^\d{8}-\d{6}F/);
       expect(await Bun.file(join(dir, '.2server/connection.yaml')).text()).toContain(String(a.port));
       expect(ok(await run(['server', 'move', 'status', '--json'])).json.data).toEqual({ state: 'none' });
       expect([await onA(leftovers), await onB(leftovers)]).toEqual(['', '']);

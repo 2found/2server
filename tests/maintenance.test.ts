@@ -191,6 +191,8 @@ test('public verification skips a host that shows the maintenance page, and no o
   } finally { console.warn = warn; }
   expect(warnings).toEqual(['warning: example.com shows the maintenance page; public check skipped']);
   await expect(verifyPublic(c, async () => new Response('',{status:503}), 1, 0)).rejects.toThrow('public HTTPS verification failed');
+  // A move asks for a real answer: the page may come from the VM it leaves.
+  await expect(verifyPublic(c, async () => new Response('',{status:503,headers:{'X-2server-Maintenance':'1f2e'}}), 1, 0, {}, false)).rejects.toThrow('public HTTPS verification failed');
 });
 
 test('the DoH fallback still reads status and marker when the local resolver is stale', async () => {

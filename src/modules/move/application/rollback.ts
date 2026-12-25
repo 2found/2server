@@ -119,7 +119,6 @@ async function closeWarm(a: Assessment, warnings: string[]): Promise<void> {
     await ops.removeLink(newHost);
   }
   await ops.removeLink(oldHost);
-  if (j.lockToken) await unlock(oldHost, j.lockToken);
 }
 
 async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[]): Promise<boolean> {
@@ -131,9 +130,18 @@ async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[])
   const touchNew = newParts(a, warnings);
   if (touchNew && !await retireNew(m, a)) return false;
   const {from} = addresses(j, a.oldSsh);
-  if (j.dns?.changes.length) {
-    await withSecrets(m, () => ops.revertOriginSwitch(withExtensionDomains(m.from), j.dns!));
-    progress(`dns      records point to ${from}`);
+  // Cloudflare may be unreachable, or a record recreated by hand. The old VM comes
+  // back all the same: nothing on the new one runs, and the move stays open until
+  // the records are returned.
+  let dnsError: unknown;
+  if (j.done.start && j.dns?.changes.length) {
+    try {
+      await withSecrets(m, () => ops.revertOriginSwitch(withExtensionDomains(m.from), j.dns!));
+      progress(`dns      records point to ${from}`);
+    } catch (error) {
+      dnsError = error;
+      progress(`dns      ${messageOf(error)}; the old VM starts first`);
+    }
   }
   const state = await ops.readHost(oldHost);
   // Still `current` when the fence never completed; keep whatever it points at.
@@ -150,7 +158,7 @@ async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[])
     progress('new      copies stopped, no control state');
   }
   await ops.removeLink(m.from);
-  await unlock(oldHost, j.lockToken!);
+  if (dnsError) throw dnsError;
   return true;
 }
 
@@ -176,10 +184,13 @@ async function execute(a: Assessment): Promise<CommandResult> {
     throw new CliError('E_FAILED', 'The new VM changed during the rollback; run it again');
   }
   await pointConnection(a.oldSsh, a.newSsh);
-  if (a.answer.reachable && a.answer.door !== 'foreign') await ops.removeOrigin(bare(a.newSsh));
+  // A leftover only points at a closed move.
+  if (a.answer.reachable && a.answer.door !== 'foreign') await ops.removeOrigin(bare(a.newSsh)).catch(() => {});
   j.closedAt = ops.now();
   delete j.failed;
   await record();
+  // Last: once others may deploy here, nothing may start the saved units again.
+  if (j.lockToken) await unlock(oldHost, j.lockToken);
   const downtime = j.frozenAt ? secondsBetween(j.frozenAt, j.closedAt) : 0;
   return {command, server: j.server, warnings, data: {state: 'rolled-back', downtimeSeconds: downtime}, lines: [
     `Back on ${addresses(j, a.oldSsh).from}. ${j.frozenAt ? `Downtime was ${formatDuration(downtime)}.` : 'Apps never stopped.'} The copied files stay on the new VM for a next try.`,
@@ -188,7 +199,12 @@ async function execute(a: Assessment): Promise<CommandResult> {
 
 export async function rollbackMove(ssh: Ssh, o: {apply: boolean; discardSince?: string}): Promise<CommandResult> {
   const at = await locate(ssh, true);
-  if (!isOpenJournal(at.state.journal)) return noMove(command);
+  const closed: MoveJournal | undefined = at.state.journal;
+  if (!isOpenJournal(at.state.journal)) {
+    // An earlier run stopped between closing the move and releasing its lock.
+    if (o.apply && closed?.rollingBackAt && closed.lockToken) await unlock(at.host, closed.lockToken);
+    return noMove(command);
+  }
   setServer(at.state.journal.server);
   if (!o.apply) {
     const a = await assess(at.state.journal, at.ssh);
@@ -208,7 +224,7 @@ export async function rollbackMove(ssh: Ssh, o: {apply: boolean; discardSince?: 
       if (cause === 'E_MOVE_OPENED' || !journal.rollingBackAt) throw error;
       const hint = '2srv server move rollback --apply';
       throw new ReportedError('E_MOVE_INCOMPLETE', messageOf(error), {exit: 5, retryable: true, step: 'rollback', hint, details: {cause}},
-        {err: [`${cause}: ${messageOf(error)}`, 'The rollback is not finished; the move cannot continue.', `Run: ${hint}`]});
+        {err: [`${cause}: ${messageOf(error)}`, ...(error instanceof CliError && error.options.hint ? [error.options.hint] : []), 'The rollback is not finished; the move cannot continue.', `Run: ${hint}`]});
     }
   } finally { await lease.end().catch(() => {}); }
 }

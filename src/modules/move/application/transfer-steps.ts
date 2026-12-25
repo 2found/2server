@@ -33,10 +33,10 @@ export async function prepare(m: MoveRun): Promise<string> {
   return 'new VM ready, link up';
 }
 
-// What exists on the old VM now, with its size.
-export async function presentTrees(m: MoveRun): Promise<{trees: Tree[]; bytes: number; volumes: string[]}> {
+// What exists on the old VM now. Its size is only read while Apps still run.
+export async function presentTrees(m: MoveRun, sizes = false): Promise<{trees: Tree[]; bytes: number; volumes: string[]}> {
   const all = moveTrees(m.units);
-  const uses = (await ops.measureTrees(m.from, all)).filter(u => u.exists);
+  const uses = (await ops.measureTrees(m.from, all, sizes)).filter(u => u.exists);
   const trees = all.filter(t => uses.some(u => u.key === treeKey(t)));
   return {trees, bytes: uses.reduce((sum, u) => sum + u.bytes, 0), volumes: trees.filter(t => t.kind === 'volume').map(t => t.name)};
 }
@@ -56,7 +56,7 @@ async function withSource<T>(m: MoveRun, trees: Tree[], fn: (source: CopySource)
 }
 
 export async function copy(m: MoveRun): Promise<string> {
-  const {trees, bytes, volumes} = await presentTrees(m);
+  const {trees, bytes, volumes} = await presentTrees(m, true);
   await ops.ensureVolumes(m.from, m.to, volumes);
   await withSource(m, trees, async source => {
     for (let n = 1; n <= 3; n++) {
@@ -87,7 +87,13 @@ export async function ensureImages(m: MoveRun): Promise<number> {
   }
   return images.length;
 }
-export const images = async (m: MoveRun) => `${plural(await ensureImages(m), 'image')} on the new VM`;
+export async function images(m: MoveRun): Promise<string> {
+  const count = await ensureImages(m);
+  // A template's check may need its image there. Asked now, `--copy-only` finds a
+  // missing permission days before the window.
+  await assertNoBlockers(m);
+  return `${plural(count, 'image')} on the new VM`;
+}
 
 // The final pass: nothing writes on the old VM now, and it repeats until a
 // checksum comparison has nothing left to fix.

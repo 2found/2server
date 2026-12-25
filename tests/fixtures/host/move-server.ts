@@ -6,12 +6,61 @@ import type { Config } from '../../../src/modules/config/application/config';
 import { acquire, fetchSnapshot, release, storeSnapshot } from '../../../src/modules/control/application/snapshot';
 import { domainSchema } from '../../../src/modules/domains/domain/schema';
 import { installDomains } from '../../../src/modules/domains/infrastructure/edge';
+import { pgbackrestVersion } from '../../../src/modules/extensions/infrastructure/templates/postgres/pgbackrest';
 import type { TestHost, TestHosts } from './hosts';
 
 export const server = 'bs5jmove', host = 'api.example.test';
 export const engines = { postgres: `two-${server}-postgres`, redis: `two-${server}-redis`, api: `two-${server}-api-blue` };
 export const volume = `two-${server}-api-data-blue`, volumeData = `/var/lib/docker/volumes/${volume}/_data`;
-export const trees = [volumeData, '/opt/2server/data/postgres', '/opt/2server/data/redis'];
+export const disk = '/mnt/data', region = 'test-one-1';
+export const trees = [volumeData, `${disk}/postgres`, '/opt/2server/data/redis'];
+export const disks = [{ name: 'data', provider: { kind: 'gcp', project: 'test', zone: 'z-1', disk: 'data' }, device: '/dev/bs5j-data', mountPath: disk }];
+// An App that was deleted before the move and left its volume behind.
+export const removed = { volume: `two-${server}-gone-files-blue`, item: `volume:two-${server}-gone-files-blue` };
+
+// Gives a host its own ext4 disk, mounted before Docker at every boot.
+export const attachDisk = `truncate -s 3G /var/lib/docker/bs5j-disk.img; mkfs.ext4 -q /var/lib/docker/bs5j-disk.img
+cat > /usr/local/sbin/bs5j-disk <<'SH'
+#!/bin/sh
+set -eu
+for n in $(seq 0 31); do [ -e /dev/loop$n ] || mknod /dev/loop$n b 7 $n; done
+mkdir -p ${disk}
+mountpoint -q ${disk} || mount -o loop /var/lib/docker/bs5j-disk.img ${disk}
+ln -sfn "$(findmnt -n -o SOURCE ${disk})" /dev/bs5j-data
+SH
+cat > /etc/systemd/system/bs5j-disk.service <<'UNIT'
+[Unit]
+Before=docker.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh /usr/local/sbin/bs5j-disk
+[Install]
+WantedBy=docker.service
+UNIT
+systemctl daemon-reload; systemctl enable -q --now bs5j-disk.service; mountpoint -q ${disk}`;
+
+// Postgres with pgBackRest in it, told by its environment to find S3 at `address`.
+// The product still writes the configuration for the real endpoint.
+export async function repositoryImage(run: string, address: string): Promise<string> {
+  const base = 'bs5j-postgres-base:18-bookworm', tag = `postgres:18-bs5j-${run}-bookworm`;
+  const build = async (name: string, text: string) => {
+    const p = Bun.spawn(['docker', 'build', '-q', '--label', 'two.exp=bs-5j1ldk4b', '-t', name, '-'], { stdin: new Blob([text]), stdout: 'ignore', stderr: 'pipe' });
+    if (await p.exited !== 0) throw new Error(`building ${name} failed: ${(await new Response(p.stderr).text()).slice(-1500)}`);
+  };
+  if (await Bun.spawn(['docker', 'image', 'inspect', base], { stdout: 'ignore', stderr: 'ignore' }).exited !== 0)
+    // The live repository only keeps the newest versions; its archive has the pinned one.
+    await build(base, `FROM postgres:18.6-bookworm
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \\
+ && sed 's|http://apt.postgresql.org|https://apt-archive.postgresql.org|; s|bookworm-pgdg|bookworm-pgdg-archive|' /etc/apt/sources.list.d/pgdg.list > /etc/apt/sources.list.d/archive.list \\
+ && apt-get update && apt-get install -y --no-install-recommends pgbackrest=${pgbackrestVersion} \\
+ && rm -rf /etc/apt/sources.list.d/archive.list /var/lib/apt/lists/*
+`);
+  await build(tag, `FROM ${base}
+ENV PGBACKREST_REPO1_STORAGE_HOST=${address} PGBACKREST_REPO1_STORAGE_VERIFY_TLS=n PGBACKREST_REPO1_S3_KEY_TYPE=shared PGBACKREST_REPO1_S3_KEY=test PGBACKREST_REPO1_S3_KEY_SECRET=test
+`);
+  return tag;
+}
 
 export interface Run { code: number | null; signal: string | null; out: string; err: string; json?: any }
 // One CLI process. A hung one is killed, so it fails here and not as a test timeout.
@@ -58,9 +107,10 @@ exec httpd -f -p 8080 -h /tmp/www`];
 
 const doc = (kind: string, name: string, more: object) => ({ apiVersion: '2server.app/v1', kind, metadata: { name }, ...more });
 const refs = (...keys: string[]) => Object.fromEntries(keys.map(key => [key, { provider: 'vm', key }]));
-const documents = {
+const documents = (postgresImage: string) => ({
   postgres: doc('Extension', 'postgres', { template: 'postgres',
-    spec: { image: 'postgres:18-alpine', passwordEnv: 'POSTGRES_PASSWORD', adminPasswordEnv: 'POSTGRES_ADMIN_PASSWORD',
+    spec: { image: postgresImage, disk: 'data', dataPath: `${disk}/postgres`,
+      backup: { engine: 'pgbackrest', destination: `s3://bs5j-backup/pgbackrest/${server}`, region }, passwordEnv: 'POSTGRES_PASSWORD', adminPasswordEnv: 'POSTGRES_ADMIN_PASSWORD',
       migrationPasswordEnv: 'POSTGRES_MIGRATION_PASSWORD', memoryMb: 256, cpus: 1 },
     secrets: refs('POSTGRES_PASSWORD', 'POSTGRES_ADMIN_PASSWORD', 'POSTGRES_MIGRATION_PASSWORD') }),
   redis: doc('Extension', 'redis', { template: 'redis',
@@ -68,7 +118,10 @@ const documents = {
     secrets: refs('REDIS_PASSWORD') }),
   api: doc('App', 'api', { spec: { image: 'busybox:1.37', port: 8080, healthPath: '/', memoryMb: 64, cpus: 0.5, stopTimeoutSeconds: 10,
     drainSeconds: 0, secrets: refs('API_TOKEN'), volumeMounts: [{ name: 'data', mountPath: '/data' }], command: appCommand } }),
-};
+});
+const gone = doc('App', 'gone', { spec: { image: 'busybox:1.37', port: 8080, healthPath: '/', memoryMb: 32, cpus: 0.2, stopTimeoutSeconds: 10, drainSeconds: 0,
+  volumeMounts: [{ name: 'files', mountPath: '/files' }],
+  command: ['sh', '-c', 'mkdir -p /tmp/www; echo ok > /tmp/www/index.html; echo invoice > /files/invoice.txt; exec httpd -f -p 8080 -h /tmp/www'] } });
 
 export async function envFile(dir: string, name: string, values: Record<string, string>): Promise<string> {
   const file = join(dir, name);
@@ -76,25 +129,28 @@ export async function envFile(dir: string, name: string, values: Record<string, 
   return file;
 }
 
-// Bootstrap, secrets and the three deploys through the CLI. The Domain needs
+// Bootstrap, secrets and the deploys through the CLI. The Domain needs
 // Cloudflare, so its config entry is published and its edge release installed
 // with the product's functions and a self-signed certificate.
-export async function buildServer(o: { hosts: TestHosts; old: TestHost; dir: string; values: Record<string, string>;
+export async function buildServer(o: { hosts: TestHosts; old: TestHost; dir: string; values: Record<string, string>; postgresImage: string;
   run: (args: string[]) => Promise<Run> }): Promise<void> {
-  const { hosts, old, dir, values, run } = o;
+  const { hosts, old, dir, values, run } = o, docs = documents(o.postgresImage);
   const ok = async (args: string[]) => {
     const result = await run(args);
     if (result.code !== 0) throw new Error(`${args.join(' ')} exited ${result.code}: ${result.err.slice(-3000)}${result.out.slice(-1000)}`);
   };
-  const config = hosts.config(old, server);
+  const config = { ...hosts.config(old, server), disks } as Config;
   await writeFile(join(dir, 'server.json'), JSON.stringify(config));
   await ok(['server', 'bootstrap', '-f', 'server.json', '--apply']);
   for (const name of ['postgres', 'redis', 'api'] as const) {
-    const keys = Object.keys(documents[name].kind === 'App' ? { API_TOKEN: 1 } : (documents[name] as any).secrets);
+    const keys = Object.keys(docs[name].kind === 'App' ? { API_TOKEN: 1 } : (docs[name] as any).secrets);
     await ok(['secret', 'set', '--app', name, '--env-file', await envFile(dir, `${name}.env`, Object.fromEntries(keys.map(k => [k, values[k]!]))), '--apply']);
-    await writeFile(join(dir, `${name}.yaml`), JSON.stringify(documents[name]));
+    await writeFile(join(dir, `${name}.yaml`), JSON.stringify(docs[name]));
     await ok(['deploy', '-f', `${name}.yaml`, '--apply']);
   }
+  await writeFile(join(dir, 'gone.yaml'), JSON.stringify(gone));
+  await ok(['deploy', '-f', 'gone.yaml', '--apply']);
+  await ok(['delete', 'app', 'gone', '--apply']);
 
   await local(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', `/CN=${host}`,
     '-addext', `subjectAltName=DNS:${host}`, '-keyout', 'key.pem', '-out', 'cert.pem'], dir);
@@ -104,7 +160,7 @@ export async function buildServer(o: { hosts: TestHosts; old: TestHost; dir: str
   try {
     const current = await fetchSnapshot(config);
     published = { ...current.config, domains: [domain] };
-    await storeSnapshot(config, { ...current, revision: crypto.randomUUID(), config: published }, token, current.revision);
+    await storeSnapshot(config, { ...current, env: { ...current.env, CLOUDFLARE_API_TOKEN: 'fake-cloudflare-token' }, revision: crypto.randomUUID(), config: published }, token, current.revision);
   } finally { await release(config, token); }
   await installDomains({ ...published, ssh: config.ssh },
     { api: { cert: await Bun.file(join(dir, 'cert.pem')).text(), key: await Bun.file(join(dir, 'key.pem')).text() } });

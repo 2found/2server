@@ -1,13 +1,14 @@
 import { ReportedError } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
+import { connectionLost } from '../../../shared/infrastructure/process';
 import { configSchema } from '../../config/application/config';
 import type { MoveBlocker,MoveInventory,MoveUnit } from '../../extensions/domain/move';
 import { enabledExtensions } from '../../extensions/application/registry';
 import type { DnsPlan } from '../../domains/domain/switch';
 import { treeKey,type HostState,type TreeUse } from '../domain/host';
-import { addressOf,estimateDowntime,formatBytes,formatDuration,plural,supportedSystems,unitTrees } from '../domain/steps';
-import { moveTrees } from '../domain/trees';
-import { domainsOf,withSecrets,type MoveRun } from './context';
+import { addressOf,estimateDowntime,formatBytes,formatDuration,plural,supportedSystems } from '../domain/steps';
+import { moveTrees,unitTrees } from '../domain/trees';
+import { bare,domainsOf,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
 
 export interface MoveCheck {
@@ -61,21 +62,40 @@ async function diskBlockers(m: MoveRun, uses: TreeUse[]): Promise<MoveBlocker[]>
   return found;
 }
 
-// Reads both VMs and changes nothing. Leaves the units on the run.
-export async function checkMove(m: MoveRun): Promise<MoveCheck> {
+// Later commands know one key: the saved connection's. With another one they could
+// reach only one of the VMs, and a rollback would leave the new one running.
+async function keyBlockers(m: MoveRun): Promise<MoveBlocker[]> {
+  const from = m.oldHost.ssh, to = m.newSsh;
+  if (from.kind !== 'ssh' || to.kind !== 'ssh' || from.identityFile === to.identityFile) return [];
+  const opens = async (ssh: typeof from, key: string | undefined) => {
+    try { await ops.readHost(bare({...ssh, identityFile: key})); return true; }
+    catch (error) { if (connectionLost(error)) return false; throw error; }
+  };
+  if (await opens(to, from.identityFile) && (!to.identityFile || await opens(from, to.identityFile))) return [];
+  return [blocker('ssh-key', 'ssh-key', 'the two VMs do not accept the same SSH key; status, rollback and finish need one key for both',
+    'Authorize the key of the saved connection on the new VM, and name it as identityFile in the --to file.')];
+}
+
+// Leaves the units on the run. `probe`: templates may also run their check on the
+// new VM, which a preview must not do, nor a move that is refused anyway.
+export async function checkMove(m: MoveRun, probe = true): Promise<MoveCheck> {
   // The full configs name the edge container, which is not a foreign one.
   const oldState = await ops.readHost(m.from), newState = await ops.readHost(m.to);
   const blockers = targetBlockers(m, oldState, newState);
   if (m.snapshot.config.cluster) blockers.push(blocker('cluster', 'cluster', 'moving a server with worker nodes is not available in this version', 'Remove the nodes first.'));
+  blockers.push(...await keyBlockers(m));
   const parsed = configSchema.safeParse(m.target);
   if (!parsed.success) blockers.push(blocker('config', 'config', `the moved configuration is not valid: ${parsed.error.issues.map(i => i.message).join('; ')}`, 'Fix the --to file.'));
-  const inventory = await withSecrets(m, () => ops.moveInventory(m.from, m.to, m.journal.leaveBehind));
+  const inventory = await withSecrets(m, () => ops.moveInventory(m.from, m.to, m.journal.leaveBehind, probe && !blockers.length));
   m.units = inventory.units;
   const trees = moveTrees(m.units);
   const uses = await ops.measureTrees(m.from, trees);
   blockers.push(...await diskBlockers(m, uses), ...inventory.blockers);
   const dns = domainsOf(m.from).length
     ? await withSecrets(m, () => ops.planOriginSwitch(m.from, m.from.originIp!, m.to.originIp!)) : undefined;
+  // Its own page replaces one that is on, and goes when the move opens.
+  const page = domainsOf(m.from).length && !m.journal.frozenAt ? await ops.readMaintenance(m.from) : undefined;
+  if (page?.on) inventory.notes.push(`the maintenance page of ${page.domains.join(', ')} ends with the move; turn it on again afterwards if you still need it`);
   for (const b of dns?.blockers ?? []) blockers.push(blocker('dns', b.host, b.reason, 'Set it back in Cloudflare, or remove the host from the Domain file.'));
   return {blockers, inventory, uses, dns, oldState, newState};
 }
@@ -90,7 +110,7 @@ export function blocked(m: MoveRun, blockers: MoveBlocker[], step: 'prepare' | '
 }
 
 export async function previewMove(m: MoveRun): Promise<CommandResult> {
-  const check = await checkMove(m);
+  const check = await checkMove(m, false);
   if (check.blockers.length) throw blocked(m, check.blockers, 'prepare');
   const config = m.snapshot.config;
   const bytesOf = (keys: string[]) => check.uses.filter(u => u.exists && keys.includes(u.key)).reduce((sum, u) => sum + u.bytes, 0);
@@ -107,11 +127,12 @@ export async function previewMove(m: MoveRun): Promise<CommandResult> {
   const elsewhere = enabledExtensions(config).filter(e => !handled.has(e.name))
     .map(e => ({name: e.name, template: config.extensionApps[e.name]?.template ?? e.cliName ?? e.name}));
   const changes = check.dns?.changes ?? [];
+  const kept = check.dns?.kept ?? [];
   const estimate = estimateDowntime(config, m.units, m.journal.measured);
   const from = addressOf(m.from), to = addressOf(m.to);
   return {command: 'server move', server: m.journal.server, warnings: [...m.warnings, ...check.inventory.notes], data: {
     state: 'preview', from: {address: from, os: check.oldState.os}, to: {address: to, os: check.newState.os}, units,
-    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), blockers: [], notOnVm: elsewhere.map(e => e.name),
+    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), dnsKept: kept, blockers: [], notOnVm: elsewhere.map(e => e.name),
     downtimeSeconds: estimate?.total ?? null,
   }, lines: [
     `Move ${m.journal.server}: ${from} (${check.oldState.osName}) → ${to} (${check.newState.osName})`, '', 'Moves',
@@ -119,6 +140,7 @@ export async function previewMove(m: MoveRun): Promise<CommandResult> {
     ...(elsewhere.length ? [`Not on this VM: ${elsewhere.map(e => `${e.name} (${e.template})`).join(', ')}`] : []),
     ...check.inventory.notes.map(n => `Note: ${n}`), '',
     ...(changes.length ? ['Cloudflare records that change', ...changes.map(c => `  ${c.host.padEnd(18)} A  ${c.from} → ${c.to}`), ''] : []),
+    ...(kept.length ? ['Cloudflare records that stay', ...kept.map(k => `  ${k}`), ''] : []),
     `Before the switch  installs rsync and wireguard-tools on both VMs, copies ${formatBytes(total)} while Apps run`,
     `Downtime           ${estimate ? `about ${formatDuration(estimate.total)}` : 'unknown until a copy pass has run; use --copy-only --apply to measure it'}`,
     'During downtime    visitors get a 503 maintenance page',

@@ -7,14 +7,17 @@ export const sharedPaths = ['apps', 'edge', 'backups', 'metrics', 'webhooks', 's
 
 const within = (path: string, parent: string) => path === parent || path.startsWith(`${parent}/`);
 
-// Unit paths and volumes plus the shared directories, without nested paths.
-export function moveTrees(units: MoveUnit[]): Tree[] {
-  const paths = [...new Set([...sharedPaths, ...units.flatMap(u => u.paths)].map(p => p.replace(/(?<=.)\/+$/, '')))];
+function collapse(paths: string[], volumes: string[]): Tree[] {
+  const clean = [...new Set(paths.map(p => p.replace(/(?<=.)\/+$/, '')))];
   return [
-    ...paths.filter(p => !paths.some(q => q !== p && within(p, q))).map(name => ({kind: 'path' as const, name})),
-    ...[...new Set(units.flatMap(u => u.volumes))].map(name => ({kind: 'volume' as const, name})),
+    ...clean.filter(p => !clean.some(q => q !== p && within(p, q))).map(name => ({kind: 'path' as const, name})),
+    ...[...new Set(volumes)].map(name => ({kind: 'volume' as const, name})),
   ];
 }
+// What belongs to the units alone, without nested paths.
+export const unitTrees = (units: MoveUnit[]) => collapse(units.flatMap(u => u.paths), units.flatMap(u => u.volumes));
+// The same plus the shared directories.
+export const moveTrees = (units: MoveUnit[]) => collapse([...sharedPaths, ...units.flatMap(u => u.paths)], units.flatMap(u => u.volumes));
 
 // Never copied, never deleted from: the system, Docker's own storage, and what
 // each VM keeps for itself (control state, the runtime setup wrote, its keys).

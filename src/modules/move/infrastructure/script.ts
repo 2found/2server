@@ -34,7 +34,7 @@ export function answer<T>(output: string): T {
     {ok?: T; refused?: string; code?: string; warnings?: string[]};
   for (const warning of reply.warnings ?? []) progress(`warning: ${warning}`);
   if (reply.refused !== undefined)
-    throw new CliError(reply.code ?? 'E_FAILED', reply.refused, reply.code === 'E_MOVE_INCOMPLETE' ? {exit: 3} : {});
+    throw new CliError(reply.code ?? 'E_FAILED', reply.refused, ['E_MOVE_INCOMPLETE', 'E_CONFIRM'].includes(reply.code ?? '') ? {exit: 3} : {});
   return reply.ok as T;
 }
 

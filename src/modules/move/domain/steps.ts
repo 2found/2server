@@ -1,6 +1,5 @@
 import type { Config } from '../../config/application/config';
 import type { MoveUnit } from '../../extensions/domain/move';
-import type { Tree } from './host';
 import { moveSteps,type MoveJournal,type MoveStep } from './journal';
 
 export const link = {cidr: '10.213.0.0/24', old: '10.213.0.1', new: '10.213.0.254', port: 51820};
@@ -41,14 +40,6 @@ export function movedConfig(old: Config, to: MoveJournal['to']): Config {
   return {...rest, ssh: to.ssh, disks: to.disks, ...(to.originIp ? {originIp: to.originIp} : {}), ...(to.vm ? {vm: to.vm} : {})};
 }
 
-// What belongs to the units alone; `moveTrees` adds what every move copies.
-export function unitTrees(units: MoveUnit[]): Tree[] {
-  const paths = [...new Set(units.flatMap(u => u.paths).map(p => p.replace(/(?<=.)\/+$/, '')))];
-  return [
-    ...paths.filter(p => !paths.some(q => q !== p && p.startsWith(`${q}/`))).map(name => ({kind: 'path' as const, name})),
-    ...[...new Set(units.flatMap(u => u.volumes))].map(name => ({kind: 'volume' as const, name})),
-  ];
-}
 export const unitTimers = (units: MoveUnit[]) => [...new Set(units.flatMap(u => u.timers))];
 export const beforeOpen = (units: MoveUnit[]) => units.filter(u => u.start === 'before-open');
 export const afterOpen = (units: MoveUnit[]) => units.filter(u => u.start !== 'before-open');

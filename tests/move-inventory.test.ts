@@ -5,7 +5,7 @@ import { appSchema } from '../src/modules/apps/domain/schema';
 import { deployScript } from '../src/modules/apps/infrastructure/runtime';
 import { configSchema, type Config } from '../src/modules/config/application/config';
 import { extensionMove } from '../src/modules/extensions/application/move';
-import { extensionFor, extensionRegistry } from '../src/modules/extensions/application/registry';
+import { extensionFor, extensionRegistry, withExtensionDomains } from '../src/modules/extensions/application/registry';
 import type { Extension } from '../src/modules/extensions/domain/types';
 import { compileDefinition } from '../src/modules/extensions/infrastructure/definition';
 import { inventoryOperations, moveInventory } from '../src/modules/move/application/inventory';
@@ -86,7 +86,7 @@ test('every shipped template yields a unit or a note saying it runs elsewhere', 
     extensionApps: Object.fromEntries(extensionRegistry.map(e => [`t-${e.cliName}`, { template: e.cliName, spec: e.template ?? {} }])),
     extensions: { services: { search: { image: 'example/search:1', dataPath: '/opt/2server/data/search' } } },
   });
-  const { to } = fakeHosts({});
+  const { to } = fakeHosts({ hosts: withExtensionDomains(c).domains.flatMap(d => d.hosts) });
   const inventory = await moveInventory(c, to, []);
   expect(inventory.blockers).toEqual([]);
   const external = extensionRegistry.filter(e => e.source).map(e => `t-${e.cliName}`);
@@ -105,6 +105,14 @@ test('every shipped template yields a unit or a note saying it runs elsewhere', 
   expect(inventory.units.find(u => u.name === 'search')!.kind).toBe('service');
 });
 
+test('a domain without a site, or a stopped edge, blocks before anything stops', async () => {
+  const c = serverWith({ domains: [{ name: 'web', zone: 'example.com', hosts: ['example.com', 'www.example.com'], upstream: { kind: 'proxy', target: 'web:80' } }] });
+  const blockers = async (hosts: Vm['hosts']) => (await moveInventory(c, fakeHosts({ hosts }).to, [])).blockers.map(b => [b.code, b.subject]);
+  expect(await blockers(['example.com', 'www.example.com'])).toEqual([]);
+  expect(await blockers(['example.com'])).toEqual([['unpublished-domain', 'domain:web']]);
+  expect(await blockers('stopped')).toEqual([['edge-stopped', 'edge']]);
+});
+
 const database = { passwordEnv: 'PG', adminPasswordEnv: 'PG_ADMIN', migrationPasswordEnv: 'PG_MIGRATION' };
 const bucketServer = () => serverWith({
   ssh: { kind: 'gcp', project: 'acme', zone: 'asia-southeast1-b', instance: 'old' }, backupStorage: { kind: 'gcs' },
@@ -119,7 +127,8 @@ test('postgres waits as a standby, opens by promotion and brings only the timers
     bundles: [{ path: '/opt/2server/extensions/postgres', images: [{ ref: '2server/postgres:abc', local: true }] }],
     timers: { [`${metrics}.timer`]: unitFile('m'), [`${metrics}.service`]: unitFile('ms'), [`${backup}.timer`]: unitFile('b'), [`${backup}.service`]: unitFile('bs') },
   });
-  const inventory = await moveInventory(c, { ...c, ssh: to.ssh, backupStorage: undefined, extensions: { ...c.extensions, postgres: { ...c.extensions.postgres!, backup: { ...c.extensions.postgres!.backup!, destination: 'gs://acme-asia-southeast1-prod-2server-backup/pgbackrest/prod' } } } }, []);
+  const inventoryTarget = { ...c, ssh: to.ssh, backupStorage: undefined, extensions: { ...c.extensions, postgres: { ...c.extensions.postgres!, backup: { ...c.extensions.postgres!.backup!, destination: 'gs://acme-asia-southeast1-prod-2server-backup/pgbackrest/prod' } } } };
+  const inventory = await moveInventory(c, inventoryTarget, []);
   const [unit] = inventory.units;
   expect(unit).toMatchObject({ name: 'postgres', kind: 'template', start: 'before-open', images: [{ ref: '2server/postgres:abc', local: true }] });
   expect(unit.timers).toEqual([`${metrics}.timer`, `${backup}.timer`]);
@@ -138,6 +147,12 @@ test('postgres waits as a standby, opens by promotion and brings only the timers
   expect(inventory.blockers).toEqual([]);
   expect(scripts.at(-1)).toMatchObject({ host: 'new' });
   expect(scripts.at(-1)!.script).toContain('repo-ls');
+  // It runs a container there, so a preview only announces it. Nothing is built.
+  expect(scripts.at(-1)!.script).not.toContain('docker build');
+  const count = scripts.length;
+  const preview = await moveInventory(c, inventoryTarget, [], false);
+  expect(scripts.slice(count).map(s => s.host)).toEqual(['old']);
+  expect(preview.notes.join()).toContain('backup-repository is checked when the move runs');
   for (const { script } of scripts) await run(['bash', '-n'], script);
 });
 
@@ -149,10 +164,10 @@ test('postgres blocks a changed backup bucket and a repository the new VM cannot
   const inventory = await moveInventory(c, moved, ['backup-destination', 'postgres']);
   expect(inventory.blockers.map(b => [b.code, b.subject])).toEqual([['backup-destination', 'postgres'], ['backup-repository', 'postgres']]);
   expect(inventory.blockers[0].fix).toContain('gs://acme-asia-southeast1-prod-2server-backup/pgbackrest/prod');
-  const fresh = fakeHosts({}, 'no-docker');
+  const fresh = fakeHosts({}, 'waiting');
   const early = await moveInventory(c, fresh.to, []);
   expect(early.blockers.map(b => b.code)).toEqual(['backup-destination']); // ssh is no longer GCP
-  expect(early.notes).toContain('postgres: backup-repository is checked after the new VM is set up');
+  expect(early.notes).toContain('postgres: backup-repository is checked once its image is on the new VM');
 });
 
 test('native Apps move the colour they serve, with the volumes that exist', async () => {

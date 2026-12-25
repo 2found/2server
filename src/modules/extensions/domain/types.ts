@@ -35,9 +35,10 @@ export interface StatefulMove {
   open?(c: Config): string;
   facts?(c: Config): string;
   blockers?(from: Config, to: Config): MoveBlocker[];
-  // A read-only check that only the new VM can answer: `script` runs there
-  // before the move stops anything, and a failure reports the blocker.
-  probe?(c: Config): (MoveBlocker & {script: string}) | undefined;
+  // A check that only the new VM can answer: `script` runs there before the move
+  // stops anything, and a failure reports the blocker. While `ready` fails, what
+  // it needs has not been copied yet and it waits.
+  probe?(c: Config): (MoveBlocker & {ready: string; script: string}) | undefined;
 }
 
 // Hooks for extensions whose lifecycle is the shared stateful engine

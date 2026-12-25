@@ -1,10 +1,9 @@
 import { quote } from "../../../../../shared/infrastructure/process";
 import type { Config } from "../../../../config/application/config";
-import { extensionProject } from "../../../application/stateful";
+import { extensionProject,extensionRoot } from "../../../application/stateful";
 import { instanceName } from '../../../domain/instance';
 import type { StatefulMove } from "../../../domain/types";
 import { backupDestination } from "./backup-policy";
-import { pgbackrestConfig,postgresDockerfile } from "./pgbackrest";
 
 // Postgres reaches the new VM as a read-only standby (no write is accepted until
 // the move opens) and is promoted onto a new timeline there, so the old cluster
@@ -43,21 +42,18 @@ chmod 600 "$cluster/standby.signal"`,
       fix: `Set spec.backup.destination of ${subject} to ${current} and deploy it`}];
   },
   // The repository is read with the VM's own identity, which only the new VM can
-  // prove. pgBackRest is built there under a throwaway tag, so the image copied
-  // from the old VM is never replaced by this one.
+  // prove: with the image and the configuration that were copied there. Building
+  // one would need a package version that its repository may have dropped.
   probe(c) {
     if (!usesPgbackrest(c)) return undefined;
     const subject = instanceName(c, "postgres"), destination = backupDestination(c);
-    const tag = `two-move-probe-${subject}`;
+    const bundle = `${extensionRoot("postgres", c)}/current`;
     return {code: "backup-repository", subject,
       reason: `the new VM cannot read the backup repository ${destination}`,
       fix: `Give the new VM's identity access to ${destination}`,
-      script: `dir=$(mktemp -d)
-trap 'rm -rf "$dir"; docker rmi ${tag} >/dev/null 2>&1 || true' EXIT
-printf '%s' ${quote(postgresDockerfile(c))} > "$dir/Dockerfile"
-printf '%s' ${quote(pgbackrestConfig(c))} > "$dir/pgbackrest.conf"
-chmod 755 "$dir"; chmod 644 "$dir/pgbackrest.conf"
-docker build -q -t ${tag} "$dir" >/dev/null
-docker run --rm --network host --user postgres --security-opt no-new-privileges:true -v "$dir/pgbackrest.conf:/etc/pgbackrest/pgbackrest.conf:ro" --entrypoint pgbackrest ${tag} --stanza=main repo-ls >/dev/null`};
+      ready: `image=$(jq -er --arg service ${quote(extensionProject(c, "postgres"))} '.services[$service].image' ${quote(`${bundle}/compose.json`)})
+docker image inspect "$image"`,
+      script: `image=$(jq -er --arg service ${quote(extensionProject(c, "postgres"))} '.services[$service].image' ${quote(`${bundle}/compose.json`)})
+docker run --rm --network host --user postgres --security-opt no-new-privileges:true -v ${quote(`${bundle}/pgbackrest.conf`)}:/etc/pgbackrest/pgbackrest.conf:ro --entrypoint pgbackrest "$image" --stanza=main repo-ls`};
   },
 } satisfies StatefulMove;

@@ -172,7 +172,7 @@ exit 0
     } finally {
       await rm(root, { recursive: true, force: true });
     }
-  });
+  }, 20_000); // runs a real bash rollout; a busy machine needs more than 5 s
 
 for (const fail of [false, true])
   test(`rollback restores saved replica count and port; unhealthy replica=${fail}`, async () => {

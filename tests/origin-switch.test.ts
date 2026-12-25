@@ -152,3 +152,14 @@ test('waiting ends when every host answers with the marker, else E_DNS_VERIFY', 
   await expect(waitForMarker(config(), ['example.com','www.example.com'], 'new', 0)).rejects.toMatchObject(
     {code:'E_DNS_VERIFY',message:'public HTTPS for www.example.com still answers from another origin'});
 });
+
+test('on the way back a record set to the old address by hand counts as returned; elsewhere it does not', async () => {
+  const zones = owned(), cf = cloudflare(zones), plan = await planOriginSwitch(config(), OLD, NEW);
+  await applyOriginSwitch(config(), plan);
+  zones['example.org'] = [row('new-id','shop.example.org',undefined,'192.0.2.99')];
+  await expect(revertOriginSwitch(config(), plan)).rejects.toMatchObject({code:'E_PARTIAL'});
+  expect(cf.content()).toContain('new-id=192.0.2.99');
+  zones['example.org'][0]!.content = OLD;
+  await revertOriginSwitch(config(), plan);
+  expect(cf.content()).toEqual([`a=${OLD}`,`b=${OLD}`,`new-id=${OLD}`]);
+});

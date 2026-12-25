@@ -173,6 +173,29 @@ exec '${real}' -F /dev/null -o UserKnownHostsFile='${directory}/known_hosts' -o 
     if ((await Promise.all([save.exited, load.exited])).some((code) => code !== 0)) throw new Error(`Loading ${name} into ${host.name} failed`);
   }
 
+  // Lets `hosts` pull an official-looking `name` that only this machine has: a
+  // mirror asked before Docker Hub, which still answers for every other image.
+  async mirrorImage(name: string, hosts: TestHost[]): Promise<void> {
+    const port = freePort(), address = `${this.prefix}${this.next++}`, pushed = `127.0.0.1:${port}/library/${name}`;
+    await sh(['docker', 'run', '-d', '--label', label, '--label', `two.run=${this.run}`, '--name', `bs5j-${this.run}-registry`,
+      '--network', `bs5j-${this.run}`, '--ip', address, '-p', `127.0.0.1:${port}:5000`, '--tmpfs', '/var/lib/registry', 'registry:2']);
+    await sh(['docker', 'tag', name, pushed]);
+    try {
+      for (let attempt = 0; !await succeeds(['docker', 'push', '-q', pushed]); attempt++) {
+        if (attempt === 20) throw new Error(`Pushing ${name} to the test mirror failed`);
+        await Bun.sleep(500);
+      }
+    } finally { await sh(['docker', 'rmi', pushed]); }
+    await Promise.all(hosts.map((host) => this.exec(host, `python3 - <<'PY'
+import json
+path = '/etc/docker/daemon.json'
+config = json.load(open(path))
+config['registry-mirrors'] = ['http://${address}:5000']
+json.dump(config, open(path, 'w'))
+PY
+systemctl restart docker`)));
+  }
+
   // A clean shutdown and boot: /run is empty again, disks and addresses stay.
   async restart(host: TestHost): Promise<void> {
     await sh(['docker', 'restart', '-t', '30', host.container]);

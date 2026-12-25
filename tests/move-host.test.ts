@@ -9,7 +9,7 @@ import type { MoveUnit } from '../src/modules/extensions/domain/move';
 import type { Tree } from '../src/modules/move/domain/host';
 import type { MoveJournal } from '../src/modules/move/domain/journal';
 import { moveTrees, unsafePath } from '../src/modules/move/domain/trees';
-import { closeDoor, fence, removeContainers, resetFinished, unfence, updateTombstone, wipe, withdrawControl } from '../src/modules/move/infrastructure/fence';
+import { closeDoor, fence, removeContainers, resetFinished, uncopied, unfence, updateTombstone, wipe, withdrawControl } from '../src/modules/move/infrastructure/fence';
 import {
   changedSince, copyRegistryLogins, edgeAnswersMarker, installPackages, measureTrees, missingMounts, readHost,
   readUnits, removeOrigin, runUnitScript, setTimers, takeLease, writeJournal, writeOrigin, writeUnits,
@@ -41,17 +41,18 @@ test('protected, shallow and unnormalised paths are never a tree', () => {
     expect([path, unsafePath(path)]).toEqual([path, undefined]);
 });
 
+const scope = { trees: [] as Tree[], copied: [] as Tree[], keep: [] as string[], discard: [] as string[] };
 test('an unsafe tree, volume or name is refused before anything reaches a host', async () => {
   // Nothing answers here: a call that reached SSH would fail with another error.
   const host = { ssh: { kind: 'ssh', host: 'unused.invalid', user: 'x', port: 22 } } as Config;
   const bad: Tree[][] = [[{ kind: 'path', name: '/opt/2server/data' }, { kind: 'path', name: '/etc' }], [{ kind: 'path', name: '/opt/2server' }],
     [{ kind: 'volume', name: '../etc' }]];
   for (const trees of bad) {
-    for (const attempt of [() => wipe(host, 'prod', trees, []), () => startSource(host, '10.213.0.1', trees),
+    for (const attempt of [() => wipe(host, 'prod', { ...scope, trees }), () => startSource(host, '10.213.0.1', trees),
       () => measureTrees(host, trees), () => copyPass(host, host, { address: '10.213.0.1', password: 'a'.repeat(64), trees })])
       await expect(attempt()).rejects.toThrow('Refusing');
   }
-  await expect(wipe(host, 'prod', [], ['a;reboot'])).rejects.toThrow('Invalid container name');
+  await expect(wipe(host, 'prod', { ...scope, keep: ['a;reboot'] })).rejects.toThrow('Invalid container name');
   await expect(setTimers(host, ['x; reboot'], false)).rejects.toThrow('invalid timer');
   await expect(edgeAnswersMarker(host, ["a'b"], '1f2e3d4c')).rejects.toThrow('Invalid host');
   await expect(missingImages(host, ['--all'])).rejects.toThrow('Invalid image');
@@ -62,6 +63,7 @@ integration('move scripts on two hosts', () => {
   const volume = 'claim-data-blue', data = '/opt/2server/data/app', volumeData = `/var/lib/docker/volumes/${volume}/_data`;
   const units = [unit({ paths: [data, '/opt/2server/data/missing'], volumes: [volume], timers: ['bs5j-job'] })];
   const trees = moveTrees(units), unitTrees: Tree[] = [{ kind: 'path', name: data }, { kind: 'volume', name: volume }];
+  const own = { trees: unitTrees, copied: trees, keep: ['kept'], discard: [] as string[] };
   let hosts: TestHosts, a: TestHost, b: TestHost, old: Config, to: Config, snapshot: Snapshot, temp: string;
   const id = crypto.randomUUID();
   const onA = (script: string) => hosts.exec(a, script), onB = (script: string) => hosts.exec(b, script);
@@ -375,7 +377,7 @@ ${run('two-server-edge', '--restart unless-stopped --label com.docker.compose.pr
     const policies = () => onA(`docker inspect -f '{{.Name}} {{.HostConfig.RestartPolicy.Name}}:{{.HostConfig.RestartPolicy.MaximumRetryCount}} {{.State.Running}}' api worker retry kept two-server-edge`);
     const original = await policies();
     expect((await readHost(old)).containers).toEqual(['api', 'kept', 'retry', 'worker']);
-    await expect(wipe(old, 'bs5j', unitTrees, [])).rejects.toThrow('has locked');
+    await expect(wipe(old, 'bs5j', { ...own, keep: [] })).rejects.toThrow('has locked');
 
     // Fails after the policies are cleared, before the tombstone is in place.
     await onA('mount --bind /opt/2server/control/revisions /opt/2server/control/revisions; mount -o remount,bind,ro /opt/2server/control/revisions');
@@ -419,27 +421,44 @@ docker volume create unrelated >/dev/null
 mkdir -p /srv/foreign ${data}/mnt; echo theirs > /srv/foreign/file; mount --bind /srv/foreign ${data}/mnt
 ln -s /etc /srv/sneaky
 docker run -d --stop-timeout 1 --name later --restart unless-stopped -v /scratch ${image} sh -c 'echo mine > /scratch/file; sleep 600' >/dev/null`);
+    // Kept data of what was removed earlier: a directory, a volume and a loose dump. Empty ones do not count.
+    await onA(`mkdir -p /opt/2server/data/gone/sub /opt/2server/data/hollow/sub /opt/2server/extensions/old; echo rows > /opt/2server/data/gone/sub/table; echo dump > '/opt/2server/data/my dump.sql'
+docker volume create --label io.2server.owner=bs5j --label io.2server.app=gone two-bs5j-gone-files >/dev/null; echo photo > /var/lib/docker/volumes/two-bs5j-gone-files/_data/a
+docker volume create theirs >/dev/null; echo theirs > /var/lib/docker/volumes/theirs/_data/a`);
+    const discard = ['container:api', 'container:retry', 'container:worker', 'path:/opt/2server/data/gone', 'path:/opt/2server/data/my dump.sql', 'volume:bound', 'volume:theirs', 'volume:two-bs5j-gone-files'];
+    const { left: extra, stays } = await uncopied(old, 'bs5j', trees, ['kept']);
+    expect(stays.every(i => i.what === 'of container kept')).toBe(true);
+    expect((await uncopied(old, 'bs5j', trees, ['api'])).stays.map(i => i.item)).toContain(`volume:${volume}`);
+    expect(extra.map(i => i.item)).toEqual(expect.arrayContaining(discard));
+    expect(extra.map(i => i.item).filter(i => !discard.includes(i))).toEqual([]);
+    expect(extra.find(i => i.item.endsWith('gone-files'))).toEqual({ item: 'volume:two-bs5j-gone-files', bytes: 6, what: 'gone' });
+    own.discard = discard;
     const left = () => onA(`ls ${data}/plain ${volumeData}/file /opt/2server/apps/api/app.env | wc -l; ls /opt/2server/control/revisions | wc -l`);
     const before = await left();
     for (const bad of ['/etc', '/opt/2server', '/srv/sneaky'])
-      await expect(wipe(old, 'bs5j', [...unitTrees, { kind: 'path', name: bad }], ['kept'])).rejects.toThrow(bad === '/srv/sneaky' ? 'symlink' : 'Refusing');
+      await expect(wipe(old, 'bs5j', { ...own, trees: [...unitTrees, { kind: 'path', name: bad }] })).rejects.toThrow(bad === '/srv/sneaky' ? 'symlink' : 'Refusing');
     await onA('mv /opt/2server/control/move-restart.json /tmp/restarts');
-    await expect(wipe(old, 'bs5j', unitTrees, ['kept'])).rejects.toThrow('container list saved at the lock is missing');
+    await expect(wipe(old, 'bs5j', own)).rejects.toThrow('container list saved at the lock is missing');
     await onA('mv /tmp/restarts /opt/2server/control/move-restart.json');
+    await expect(wipe(old, 'bs5j', { ...own, discard: discard.filter(i => !i.endsWith('/gone')) })).rejects.toMatchObject({ code: 'E_CONFIRM', message: expect.stringContaining('/opt/2server/data/gone') });
+    await expect(wipe(old, 'bs5j', { ...own, discard: [...discard, 'volume:typo'] })).rejects.toMatchObject({ code: 'E_CONFIRM', message: expect.stringContaining('volume:typo') });
     expect(await left()).toBe(before);
 
     // Fails half way: the old revisions and the containers are already gone.
     await onA(`printf '#!/bin/sh\\n[ "$1 $2" != "volume rm" ] || exit 1\\nexec /usr/bin/docker "$@"\\n' > /usr/local/bin/docker; chmod +x /usr/local/bin/docker`);
-    await expect(wipe(old, 'bs5j', unitTrees, ['kept'])).rejects.toThrow();
+    await expect(wipe(old, 'bs5j', own)).rejects.toThrow();
     await expect(fetchRevision({ ssh: old.ssh } as Config, snapshot.revision)).rejects.toThrow();
     await onA('rm /usr/local/bin/docker');
+    // What was named before the crash needs no naming again.
+    expect((await uncopied(old, 'bs5j', trees, ['kept'])).left).toEqual([]);
+    own.discard = [];
     const errors = spyOn(console, 'error');
     try {
-      await wipe(old, 'bs5j', unitTrees, ['kept']);
+      await wipe(old, 'bs5j', own);
       expect(errors.mock.calls.flat().join('\n')).toContain('warning: Container later was not there when the VM was locked');
     } finally { errors.mockRestore(); }
     expect(await readUnits(old)).toEqual([]);
-    await wipe(old, 'bs5j', [], ['kept']);
+    await wipe(old, 'bs5j', { ...own, trees: [] });
 
     const files = await onA(`cd /opt/2server; find . ! -type d ! -path './security/*' | sed 's|revisions/[^/]*|revisions/R|' | sort`);
     // Left: control state, the owner, links no wipe names, and the file behind the mount.
@@ -450,7 +469,7 @@ docker run -d --stop-timeout 1 --name later --restart unless-stopped -v /scratch
 ls /root/.docker/config.json /etc/wireguard/two0.* /sys/class/net/two0 2>/dev/null || echo no-keys
 docker ps -a --format '{{.Names}} {{.State}}' | sort; docker exec later cat /scratch/file
 docker volume ls -q | grep -cE '^[a-f0-9]{64}$'; docker volume ls -q | grep -vE '^[a-f0-9]{64}$' | sort`)).trim())
-      .toBe(`${data}:\nmnt\n\n${data}/mnt:\nfile\ntheirs\nmounted\nno-keys\nkept exited\nlater running\nmine\n1\nbound\nforeign\nunrelated`);
+      .toBe(`${data}:\nmnt\n\n${data}/mnt:\nfile\ntheirs\nmounted\nno-keys\nkept exited\nlater running\nmine\n1\nforeign\nunrelated`);
     expect(await readHost(old)).toMatchObject({ control: 'tombstone', owner: 'bs5j:moved' });
 
     await expect(resetFinished(old, 'bs5j')).rejects.toThrow('no finished move');

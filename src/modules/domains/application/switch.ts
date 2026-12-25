@@ -84,7 +84,8 @@ async function inspectZone(c: Config, cf: Cloudflare, zoneId: string, changes: D
       row.comment !== `2server:${c.name}:${change.domain}` ||
       (row.content !== change.from && row.content !== change.to)
     )
-      foreign.push(change.host);
+      // On the way back, one set to the old address by hand is as good as returned.
+      (target === "from" && records.some((r) => r.type === "A" && r.name === change.host && r.content === change.from)) || foreign.push(change.host);
     else if (row.content !== change[target]) write.push(change);
   }
   return { write, foreign };

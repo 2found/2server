@@ -129,20 +129,141 @@ with mutex():
         set_owner(name)
 done()`;
 
+// What this VM holds of the server that no copied tree covers: kept data of
+// removed Apps and templates, volumes nothing mounts, unnamed volumes. Shared by
+// the listing and the wipe, so nothing is deleted that was not listed.
+// `accepted` survives a crash: a repeat after half a wipe asks nothing again.
+const uncopiedItems = String.raw`
+DISCARD = CONTROL + '/move-discard.json'
+accepted = set(json.loads(read_file(DISCARD) or '[]'))
+known = set(json.loads(read_file(CONTROL + '/move-restart.json') or '{}'))
+hashed = re.compile('[0-9a-f]{64}')
+def staying(c, edge, keep):
+    return container_name(c) in keep or not (container_name(c) in known or is_edge(c, edge))
+
+# By label, compose project or, before there were labels, by name.
+def ours(name, resource):
+    labels = resource.get('Labels') or resource.get('Config', {}).get('Labels') or {}
+    return labels.get('io.2server.owner') == name or (labels.get('com.docker.compose.project') or resource.get('Name', '').lstrip('/')).startswith(('two-server-', 'two-' + name + '-'))
+
+# Bytes of the files below a path, None when there are none. Mounts are other disks.
+def weigh(path, mounted):
+    if os.path.islink(path) or not os.path.isdir(path):
+        return os.lstat(path).st_size
+    total, seen = 0, False
+    for folder, folders, files in os.walk(path):
+        folders[:] = [f for f in folders if os.path.join(folder, f) not in mounted]
+        for f in files:
+            if os.path.join(folder, f) not in mounted:
+                seen = True
+                with contextlib.suppress(FileNotFoundError):
+                    total += os.lstat(os.path.join(folder, f)).st_size
+    return total if seen else None
+
+def uncopied(name, trees, keep, edge):
+    # The units are deleted last: without them the wipe is over.
+    if not os.path.lexists(CONTROL + '/move-units.json'):
+        return []
+    mounted, items = mounts(), []
+    paths = [t['name'] for t in trees if t['kind'] == 'path']
+    system = [ROOT + '/' + d for d in ('control', 'runtime', 'security', 'node.json')]
+    grouped = [ROOT + '/data', ROOT + '/extensions']
+    def scan(folder):
+        for entry in sorted(os.listdir(folder)):
+            path = folder + '/' + entry
+            if path in system or entry == 'lost+found' or any(path == p or path.startswith(p + '/') for p in paths):
+                continue
+            if os.path.isdir(path) and not os.path.islink(path) and (path in grouped or any(p.startswith(path + '/') for p in paths)):
+                scan(path)
+                continue
+            size = weigh(path, mounted)
+            if size is not None:
+                items.append({'item': 'path:' + path, 'bytes': size, 'what': ''})
+    original = json.loads(read_file(CONTROL + '/move.json') or '{}').get('originalRevision')
+    config = read_file(CONTROL + '/revisions/' + original + '/snapshot.json') if original else None
+    disks = [d['mountPath'] for d in json.loads(config)['config'].get('disks', [])] if config else []
+    for folder in [ROOT] + [d for d in disks if not d.startswith(ROOT + '/')]:
+        if os.path.isdir(folder):
+            scan(folder)
+    listed = {t['name'] for t in trees if t['kind'] == 'volume'}
+    used, unnamed = set(), {}
+    for c in containers():
+        # Stopped before the move, so nothing asked about it.
+        if not staying(c, edge, keep) and not is_edge(c, edge) and not ours(name, c):
+            items.append({'item': 'container:' + container_name(c), 'bytes': 0, 'what': 'a stopped container 2server does not manage'})
+        for m in c['Mounts']:
+            if m['Type'] != 'volume':
+                continue
+            if staying(c, edge, keep):
+                used.add(m.get('Name'))
+            elif is_edge(c, edge):
+                listed.add(m.get('Name'))
+            elif hashed.fullmatch(m.get('Name') or ''):
+                unnamed[m['Name']] = container_name(c) + ' at ' + m['Destination']
+    for volume in sorted(volume_names() - listed - used):
+        info = json.loads(run('docker', 'volume', 'inspect', volume))[0]
+        labels = info.get('Labels') or {}
+        if labels.get('com.docker.compose.project') == 'two-server-edge':
+            continue
+        # A volume with options keeps its data elsewhere until it is mounted.
+        size = 0 if info.get('Options') or not os.path.isdir(info['Mountpoint']) else weigh(info['Mountpoint'], mounted)
+        if size is None:
+            continue
+        if volume in unnamed:
+            what = 'unnamed volume of ' + unnamed[volume]
+        else:
+            what = labels.get('io.2server.app') or labels.get('com.docker.compose.project') or 'not a volume of this server'
+        items.append({'item': 'volume:' + volume, 'bytes': size, 'what': what})
+    return items
+
+# Data of containers left behind by name. The wipe leaves it, the VM's end does not.
+def left_behind(keep):
+    if not os.path.lexists(CONTROL + '/move-units.json'):
+        return []
+    mounted, items = mounts(), []
+    for c in containers():
+        if container_name(c) not in keep:
+            continue
+        for m in c['Mounts']:
+            source = m.get('Source') or ''
+            if m['Type'] == 'volume':
+                item = 'volume:' + m['Name']
+            elif m['Type'] == 'bind' and not re.match('/($|(proc|sys|dev|run|var/run)(/|$))', source):
+                item = 'path:' + source
+            else:
+                continue
+            size = weigh(source, mounted) if os.path.lexists(source) else None
+            if size is not None:
+                items.append({'item': item, 'bytes': size, 'what': 'of container ' + container_name(c)})
+    return items
+`;
+export const listUncopied = `${uncopiedItems}
+done({'left': [i for i in uncopied(ARG['name'], ARG['trees'], set(ARG['keep']), ARG['edge']) if i['item'] not in accepted],
+      'stays': left_behind(set(ARG['keep']))})`;
+
 // The order matters. The control revisions go first: after that no rollback can
 // start half way, and missing units mean "wiped". The container list goes last,
 // so a repeat still knows which containers were the move's.
 export const wipe = `import glob
+${uncopiedItems}
 name, keep = ARG['name'], set(ARG['keep'])
 revision, snapshot = current()
 if snapshot is None or 'moved' not in snapshot or snapshot['config']['name'] != name or owner() != name + ':moved':
     refuse('Only a VM that a move of this server has locked can be wiped')
 
 # The containers that were there at the lock; anything else is not the move's.
-saved = read_file(CONTROL + '/move-restart.json')
-if saved is None and os.path.lexists(CONTROL + '/move-units.json'):
+if not os.path.lexists(CONTROL + '/move-restart.json') and os.path.lexists(CONTROL + '/move-units.json'):
     refuse('The container list saved at the lock is missing; nothing was wiped')
-known = set(json.loads(saved or '{}'))
+edge = snapshot['config']['edge'].get('container')
+extra = uncopied(name, ARG['copied'], keep, edge)
+unnamed_items = [i['item'] for i in extra if i['item'] not in accepted and i['item'] not in ARG['discard']]
+if unnamed_items:
+    refuse('Not copied and not named: ' + ', '.join(unnamed_items) + '; nothing was wiped', 'E_CONFIRM')
+unknown = set(ARG['discard']) - {i['item'] for i in extra} - accepted
+# Without the units an earlier run got past this and has deleted the items.
+if unknown and os.path.lexists(CONTROL + '/move-units.json'):
+    refuse('--discard names what is not in the list: ' + ', '.join(sorted(unknown)) + '; nothing was wiped', 'E_CONFIRM')
+accepted |= {i['item'] for i in extra}
 
 # Every directory is checked before the first deletion.
 shared = ['apps', 'edge/releases', 'edge/apps', 'runtime', 'backups', 'metrics', 'webhooks', 'extensions']
@@ -159,11 +280,12 @@ def remove(path):
         os.unlink(path)
 
 with mutex():
+    if accepted:
+        write_file(DISCARD, json.dumps(sorted(accepted)))
     for entry in os.listdir(CONTROL + '/revisions'):
         if entry != revision:
             remove(CONTROL + '/revisions/' + entry)
 
-edge = snapshot['config']['edge'].get('container')
 stays, gone = [], []
 for c in containers():
     if container_name(c) in keep:
@@ -171,7 +293,7 @@ for c in containers():
         if c['State']['Running']:
             run('docker', 'stop', c['Id'])
         stays.append(c)
-    elif container_name(c) in known or is_edge(c, edge):
+    elif not staying(c, edge, keep):
         gone.append(c['Id'])
     else:
         warnings.append('Container ' + container_name(c) + ' was not there when the VM was locked; it is left alone')
@@ -198,11 +320,9 @@ def empty(folder):
             os.unlink(entry.path)
 
 in_use = {m.get('Name') for c in stays for m in c['Mounts'] if m['Type'] == 'volume'}
-ours = ('two-server-', 'two-' + name + '-')
 for volume in sorted(volume_names()):
     info = json.loads(run('docker', 'volume', 'inspect', volume))[0]
-    labels = info.get('Labels') or {}
-    if not (volume in listed or labels.get('io.2server.owner') == name or (labels.get('com.docker.compose.project') or '').startswith(ours)):
+    if not (volume in listed or ours(name, {'Labels': info.get('Labels')}) or 'volume:' + volume in accepted):
         continue
     if volume in in_use:
         warnings.append('Volume ' + volume + ' stays: a container that stays on this VM uses it')
@@ -217,6 +337,13 @@ for volume in sorted(volume_names()):
 for folder in folders:
     if os.path.isdir(folder):
         empty(folder)
+for path in [i[len('path:'):] for i in sorted(accepted) if i.startswith('path:')]:
+    if os.path.isdir(path) and not os.path.islink(path):
+        empty(path)
+        if path not in mounted and not os.listdir(path):
+            os.rmdir(path)
+    else:
+        remove(path)
 
 conf = read_file('/etc/wireguard/two0.conf')
 if conf is None or conf.startswith('# managed by 2server\\n'):
@@ -232,6 +359,6 @@ with mutex():
     for entry in os.listdir(CONTROL):
         if entry.startswith('next-') or '.tmp-' in entry:
             remove(CONTROL + '/' + entry)
-    for entry in ['broken-locks', 'lock', 'move-origin.json', 'move-units.json', 'move-restart.json']:
+    for entry in ['broken-locks', 'lock', 'move-origin.json', 'move-units.json', 'move-discard.json', 'move-restart.json']:
         remove(CONTROL + '/' + entry)
 done()`;

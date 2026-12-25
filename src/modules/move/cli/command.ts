@@ -16,7 +16,7 @@ import { moveServer } from '../application/run';
 import { moveStatus } from '../application/status';
 import type { MoveJournal } from '../domain/journal';
 
-const synopsis = '2srv server move --to FILE [--copy-only] [--leave-behind ITEM,…] [--endpoint IP] [--apply] | move status | move rollback [--discard-since TIME] [--apply] | move finish [--apply]';
+const synopsis = '2srv server move --to FILE [--copy-only] [--leave-behind ITEM,…] [--endpoint IP] [--apply] | move status | move rollback [--discard-since TIME] [--apply] | move finish [--discard ITEM,…] [--apply]';
 const usage = (message: string) => new CliError('E_USAGE', message, {exit: 2, hint: synopsis});
 
 const connectionFlags = ['--ssh', '--port', '--identity', '--connection'];
@@ -24,7 +24,7 @@ const allowed: Record<string, {values: string[]; switches: string[]}> = {
   move: {values: ['--to', '--leave-behind', '--endpoint'], switches: ['--apply', '--copy-only']},
   status: {values: [], switches: []},
   rollback: {values: ['--discard-since'], switches: ['--apply']},
-  finish: {values: [], switches: ['--apply']},
+  finish: {values: ['--discard'], switches: ['--apply']},
 };
 
 function parse(args: string[]) {
@@ -82,14 +82,17 @@ export async function moveCommand(args: string[]): Promise<CommandResult> {
   if (endpoint && !isIPv4(endpoint)) throw usage('--endpoint is an IPv4 address');
   const since = found['--discard-since'];
   if (since && Number.isNaN(Date.parse(since))) throw usage('--discard-since is the time server move printed');
+  const items = (flag: string) => found[flag]?.split(',').map(i => i.trim()).filter(Boolean);
+  // Exact names: a file name may hold a comma, so only a known prefix starts the next item.
+  const discard = found['--discard']?.split(/,(?=(?:volume|path|container):)/);
+  if (discard?.some(i => !/^(volume|path|container):./.test(i))) throw usage('--discard takes the items move finish lists, such as volume:NAME or path:/DIR');
   try {
     if (sub === 'status') return await moveStatus(await connected(found));
     if (sub === 'rollback') return await rollbackMove(await connected(found), {apply, discardSince: since});
-    if (sub === 'finish') return await finishMove(await connected(found), {apply});
+    if (sub === 'finish') return await finishMove(await connected(found), {apply, discard});
     const to = await target(found['--to']!);
-    const leaveBehind = found['--leave-behind']?.split(',').map(i => i.trim()).filter(Boolean);
     return await moveServer({ssh: await connected(found), target: to, file: found['--to']!, apply,
-      copyOnly: !!found['--copy-only'], leaveBehind, endpoint});
+      copyOnly: !!found['--copy-only'], leaveBehind: items('--leave-behind'), endpoint});
   } catch (error) {
     if (!(error instanceof CliError) && connectionLost(error))
       throw new CliError('E_SSH_UNREACHABLE', (error as Error).message, {exit: 4, retryable: true});

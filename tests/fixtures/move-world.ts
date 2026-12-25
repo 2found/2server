@@ -8,9 +8,10 @@ import { tombstoneSchema,validateSnapshot,type Snapshot } from '../../src/module
 import type { MoveUnit } from '../../src/modules/extensions/domain/move';
 import { moveOperations } from '../../src/modules/move/application/operations';
 import { moveCommand } from '../../src/modules/move/cli/command';
-import { treeKey,type HostState,type Tree } from '../../src/modules/move/domain/host';
+import { treeKey,type HostState,type Tree,type Uncopied } from '../../src/modules/move/domain/host';
 import { journalSchema,moveSteps,type MoveJournal } from '../../src/modules/move/domain/journal';
-import { estimateDowntime,formatBytes,formatDuration,unitTrees } from '../../src/modules/move/domain/steps';
+import { estimateDowntime,formatBytes,formatDuration } from '../../src/modules/move/domain/steps';
+import { unitTrees } from '../../src/modules/move/domain/trees';
 import { emit,emitError,setJson,setServer } from '../../src/shared/cli/output';
 import { CliError } from '../../src/shared/domain/errors';
 import { CommandError } from '../../src/shared/infrastructure/process';
@@ -48,12 +49,13 @@ export interface Host {
   lock?: string; lease: boolean; noSudo?: boolean;
   running: Set<string>; timers: Set<string>; policies: boolean; foreign: string[];
   files: Files; volumes: Set<string>; images: Set<string>;
+  key?: string; edgeStopped?: boolean; uncopied?: Uncopied[]; stays?: Uncopied[]; accepted?: string[];
   maintenance?: {marker?: string}; link?: string; source: boolean; promoted: boolean;
 }
 export interface World {
   clock: number; old: Host; new: Host; dns: Record<string, string>;
   blockers: MoveUnit[] | {code: string; subject: string; reason: string; fix: string}[]; dnsBlockers: {host: string; reason: string}[];
-  dnsStuck: boolean; lateBlocker: boolean; planted: number; factsDiffer: boolean; discardConfirmed: boolean;
+  dnsKept: string[]; dnsLost?: boolean; dnsStuck: boolean; lateBlocker: boolean; planted: number; factsDiffer: boolean; discardConfirmed: boolean;
   violations: string[];
 }
 
@@ -72,7 +74,7 @@ export function freshWorld(): World {
     'path:/opt/2server/data/monitoring': {series: 'm1'}, [`volume:${UPLOADS}`]: {photo: '0'},
   };
   return {clock: Date.parse('2027-01-14T03:00:00Z'), old, new: host(NEW, 'debian-13', 'Debian 13'),
-    dns: {'example.com': OLD, 'www.example.com': OLD}, blockers: [], dnsBlockers: [], dnsStuck: false, lateBlocker: false,
+    dns: {'example.com': OLD, 'www.example.com': OLD}, blockers: [], dnsBlockers: [], dnsKept: [], dnsStuck: false, lateBlocker: false,
     planted: 1, factsDiffer: false, discardConfirmed: false, violations: []};
 }
 
@@ -126,7 +128,7 @@ export function script(h: Host, text: string): string {
 
 export const readHost = (h: Host): HostState => h.noSudo ? {root: false, os: h.os, osName: h.osName, arch: h.arch, control: 'none', containers: []} : ({root: true, os: h.os, osName: h.osName, arch: h.arch, owner: h.owner, control: h.control,
   revision: h.revision, currentSince: h.currentSince, movedId: h.movedId,
-  journal: h.journal ? journalSchema.parse(JSON.parse(h.journal)) : undefined, origin: h.origin && {...h.origin},
+  journal: h.journal ? journalSchema.parse(JSON.parse(h.journal)) : undefined, origin: h.origin && {...h.origin}, edge: h.edgeStopped ? 'stopped' : 'running',
   containers: [...h.foreign, ...[...h.running].map(n => `two-prod-${n}`)]});
 
 export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[]) => any>> = {
@@ -139,13 +141,13 @@ export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[])
   },
   planOriginSwitch: (_c: Config, from: string, to: string) => ({
     changes: Object.entries(world.dns).filter(([, ip]) => ip === from).map(([h]) => ({domain: 'web', zone: 'example.com', zoneId: 'z', host: h, recordId: h, from, to})),
-    kept: [], blockers: world.dnsBlockers,
+    kept: world.dnsKept, blockers: world.dnsBlockers,
   }),
   applyOriginSwitch: (_c: Config, plan: any) => {
     violate(world.old.control !== 'tombstone', 'DNS switched before the old VM was fenced');
     for (const c of plan.changes) world.dns[c.host] = c.to;
   },
-  revertOriginSwitch: (_c: Config, plan: any) => { for (const c of plan.changes) world.dns[c.host] = c.from; },
+  revertOriginSwitch: (_c: Config, plan: any) => { if (world.dnsLost) throw new CliError('E_PARTIAL', 'These DNS records were not returned: example.com', {exit: 5, retryable: true, hint: 'Set them back in Cloudflare'}); for (const c of plan.changes) world.dns[c.host] = c.from; },
   waitForMarker: (_c: Config, hosts: string[], marker: string) => {
     if (world.dnsStuck || hosts.some(h => world.dns[h] !== NEW) || world.new.maintenance?.marker !== marker)
       throw new CliError('E_DNS_VERIFY', 'public HTTPS for example.com still answers from another origin');
@@ -156,7 +158,8 @@ export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[])
     return {on: true, domains: ['web']};
   },
   clearMaintenance: (c: Config) => { at(c).maintenance = undefined; return {on: false, domains: []}; },
-  readHost: (c: Config) => readHost(at(c)),
+  readMaintenance: (c: Config) => ({on: !!at(c).maintenance, domains: at(c).maintenance ? ['web'] : []}),
+  readHost: (c: Config) => { if (c.ssh.kind === 'ssh' && at(c).key && c.ssh.identityFile !== at(c).key) throw lost(); return readHost(at(c)); },
   writeJournal: (c: Config, journal: MoveJournal, create = false) => {
     const h = at(c);
     if (create && h.journal && !JSON.parse(h.journal).closedAt) throw new CliError('E_MOVE_INCOMPLETE', 'another move is open', {exit: 3});
@@ -240,8 +243,14 @@ export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[])
   withdrawControl: (c: Config) => { violate(!world.discardConfirmed, 'discarded without confirmation'); Object.assign(at(c), {control: 'none', revision: undefined}); },
   removeContainers: (c: Config) => { const h = at(c); violate(h === world.old || (h.control === 'live'), 'removed containers of a live server'); h.running.clear(); h.foreign = []; },
   resetFinished: (c: Config, name: string) => { Object.assign(at(c), {control: 'none', owner: name, revision: undefined, journal: undefined}); },
-  wipe: (c: Config, _name: string, trees: Tree[]) => {
-    const h = at(c);
+  uncopied: (c: Config) => ({left: (at(c).units ? at(c).uncopied ?? [] : []).filter(i => !at(c).accepted?.includes(i.item)), stays: at(c).stays ?? []}),
+  wipe: (c: Config, _name: string, {trees, discard}: {trees: Tree[]; discard: string[]}) => {
+    const h = at(c), left = h.units ? h.uncopied ?? [] : [];
+    violate(left.some(i => !discard.includes(i.item) && !h.accepted?.includes(i.item)), 'wiped data nobody named');
+    const unknown = discard.filter(i => !left.some(l => l.item === i) && !h.accepted?.includes(i));
+    if (h.units && unknown.length) throw new CliError('E_CONFIRM', `--discard names what is not in the list: ${unknown}`, {exit: 3});
+    h.accepted = [...h.accepted ?? [], ...left.map(i => i.item)];
+    delete h.uncopied;
     violate(h !== world.old || world.new.control !== 'live' || !sameData() && !afterOpenRunning(world.new), 'wiped without a serving copy');
     for (const t of trees) { delete h.files[treeKey(t)]; if (t.kind === 'volume') h.volumes.delete(t.name); }
     delete h.snapshots[originalRevision]; h.units = undefined; h.lock = undefined;
@@ -361,7 +370,7 @@ export async function invoke(args: string[]) {
 }
 export const move = () => ['--to', toFile, '--apply'];
 export const calledOps = () => log.filter(l => !l.includes(' '));
-export const reads = /^(readHost|readUnits|measureTrees|missingMounts|missingImages|changedSince|fetchSnapshot|fetchRevision|resolveOrigin|moveInventory|planOriginSwitch|waitForMarker|edgeAnswersMarker|verifyPublic|extensionAuth|waitForHandshake)$/;
+export const reads = /^(readHost|readMaintenance|uncopied|readUnits|measureTrees|missingMounts|missingImages|changedSince|fetchSnapshot|fetchRevision|resolveOrigin|moveInventory|planOriginSwitch|waitForMarker|edgeAnswersMarker|verifyPublic|extensionAuth|waitForHandshake)$/;
 // Every call fails or kills the process before its effect, and, if it has one,
 // fails after it too. A kill after call N is a kill before call N+1.
 export const faults = (ops: string[]) => ops.flatMap((name, at) => [

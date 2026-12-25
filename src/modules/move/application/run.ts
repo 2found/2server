@@ -8,7 +8,7 @@ import { causeCode,door,locate,messageOf,movingSnapshot,newRun,openTime,save,typ
 import { moveOperations as ops } from './operations';
 import { previewMove } from './preview';
 import { addresses,doneResult } from './report';
-import { statusResult } from './status';
+import { noPage,statusResult,visitorsSee } from './status';
 import { stepRunners } from './steps';
 
 export interface MoveOptions {
@@ -67,14 +67,16 @@ async function failure(m: MoveRun, step: MoveStep, ran: boolean, error: unknown,
     if (opened) openedAt = openTime(j, answer.state);
   }
   const back = opened === false;
+  const reached = j.frozenAt && !j.done.open ? await ops.readHost(j.done.dns ? m.newHost : m.oldHost).catch(() => undefined) : undefined;
+  const visitors = visitorsSee(j, reached, reached);
   return new ReportedError('E_MOVE_INCOMPLETE', message, {exit: 5, retryable: true, step,
     hint: back ? 'Run the same command to continue, or server move rollback --apply' : 'Run the same command to continue; server move rollback lists what going back would lose',
-    details: {cause, opened, lossOnRollback: back ? [] : null, visitors: j.frozenAt && !j.done.open ? 'maintenance' : 'normal'},
+    details: {cause, opened, lossOnRollback: back ? [] : null, visitors},
   }, {err: [
     `${cause}: ${message}`,
     ...(error instanceof CliError && error.options.hint ? [error.options.hint] : []),
     !j.frozenAt ? 'Apps keep running on the old VM; users see no change.'
-      : back ? 'Visitors see the maintenance page. No write was accepted on the new VM, so nothing can be lost.'
+      : back ? `Visitors see ${visitors === 'unreachable' ? noPage(j) : 'the maintenance page.'} No write was accepted on the new VM, so nothing can be lost.`
       : opened ? `The new VM is open: it accepts writes since ${openedAt}.`
       : 'The new VM does not answer, so it may already accept writes.',
     `Continue: 2srv server move --to ${o.file} --apply`,
@@ -132,7 +134,7 @@ export async function moveServer(o: MoveOptions): Promise<CommandResult> {
     const done = await settled(journal);
     if (done) return done;
     if (journal?.frozenAt) {
-      const status = await statusResult(journal, at.ssh);
+      const status = await statusResult(journal, at.ssh, at.state);
       return {...status, command: 'server move', lines: [...status.lines, 'Nothing changed. Pass --apply to continue the move.']};
     }
     return previewMove(await runFor(at, journal, o));

@@ -17,7 +17,12 @@ export interface HostState {
   journal?: MoveJournal;
   origin?: MoveOrigin;
   containers: string[];          // every container except the edge's
+  edge?: 'running' | 'stopped';  // absent: this VM has no edge container
 }
+// Data of the server on the old VM that no copied tree covers.
+export interface Uncopied { item: string; bytes: number; what: string }
+// `left` dies in the wipe and must be named; `stays` belongs to containers left behind.
+export interface UncopiedData { left: Uncopied[]; stays: Uncopied[] }
 export interface TreeUse { key: string; exists: boolean; bytes: number; filesystem: string; freeBytes: number }
 export interface PassResult {
   startedAt: string;             // old VM's clock, before the first file was read

@@ -15,6 +15,8 @@ locked, until you run `server move finish`.
 - A bootstrap manifest for it, from `init server` or `provision --output`. Only
   `ssh`, `originIp`, `vm` and `disks` are read; its `name` is ignored.
 - Every data disk of the old server attached and mounted at the same path.
+- One SSH key that both VMs accept: `status`, `rollback` and `finish` reach both
+  with the key of your saved connection.
 - Outbound UDP 51820 allowed on both VMs. The copy runs through a WireGuard link
   between them. If your provider blocks replies, also allow it inbound from the
   other VM's address.
@@ -29,10 +31,17 @@ The command installs `rsync` and `wireguard-tools` on both VMs.
 2srv server move --to new.server.json --apply               # move
 ```
 
-The preview lists what moves, the DNS records that change and everything that
-cannot move. Each blocker names its fix, and nothing changes until all are solved.
+The preview lists what moves, the DNS records that change, those that stay and
+why, and everything that cannot move. Each blocker names its fix, and nothing
+changes until all are solved.
+
 Containers and Caddy hosts that 2server does not manage block the move until you
 name them: `--leave-behind host:legacy.example.com,container:cron-runner`.
+A domain that is configured but not served also blocks the move, because the move
+waits until every domain answers.
+
+A check that has to run on the new VM, such as reading the pgBackRest repository
+from there, waits until you pass `--apply`. It still runs before anything stops.
 
 `--copy-only` is optional. It touches no App, can run days earlier and prints the
 expected downtime. Before a first copy the preview cannot know it.
@@ -70,7 +79,10 @@ reason and `error.details.opened` whether the new VM already accepts writes
 
 A failed DNS switch returns the records to the old VM. The maintenance page stays
 until you continue or go back. If the locked old VM reboots in between, visitors
-get no page at all until then.
+get no page at all until then; `server move status` says so.
+
+The move shows its own maintenance page and removes it when it opens. A page you
+turned on earlier ends with it, also after a rollback.
 
 While a move is unfinished, other changes to the server are refused, and
 `server unlock` does not release the move's lock. Finish the move or roll it back.
@@ -92,7 +104,9 @@ To go back after `open` and keep the new data, run `finish`, then move again wit
 the old VM's manifest as `--to`. A finished old VM is accepted as a target.
 
 A rollback that stops part way must be completed: run it again. Until then the
-move cannot continue.
+move cannot continue. If Cloudflare does not accept the old records, the old VM
+starts all the same and the command names the records. Set them by hand or fix the
+token, then run it again.
 
 If the new VM does not answer after the DNS switch, a rollback needs the same
 confirmation and leaves that VM alone. Shut it down yourself: its Apps start again
@@ -111,7 +125,24 @@ are off, so a reboot starts nothing. It still holds all data and secrets.
 
 `finish` works only after `verify` passed and while the new VM serves. It deletes
 secrets, certificates, App env files, data directories, volumes and the containers
-that were part of the server. Disks stay mounted. Deleted files can remain in disk
+that were part of the server. Disks stay mounted.
+
+Some data is never copied: volumes of Apps you deleted, kept data of removed
+templates, unnamed volumes, and stopped containers that 2server does not manage.
+It would be lost with the old VM, so `finish` lists it with sizes and deletes
+nothing until you name every item. Copy what you still need first.
+
+```sh
+2srv server move finish --discard volume:two-prod-old-files-blue,path:/opt/2server/data/old --apply
+```
+
+Without the names it exits 3 with `E_CONFIRM`, prints the full command, and
+`error.details.uncopied` holds the list. Names must match exactly; a name that is
+not in the list is refused. `finish` lists again when it runs, so data that
+appeared since the preview stops it too. Data of containers you left behind is
+shown separately: `finish` keeps it, but it is gone once you delete the VM.
+
+After an interruption run the same command again. Deleted files can remain in disk
 blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
 
 ## Limits

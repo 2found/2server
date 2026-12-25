@@ -1,13 +1,15 @@
-import { setServer } from '../../../shared/cli/output';
+import { ReportedError,setServer } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
+import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
-import type { Tree } from '../domain/host';
+import type { Uncopied } from '../domain/host';
 import { isOpenJournal,type MoveJournal } from '../domain/journal';
-import { formatBytes,plural,unitTrees,withIdentity } from '../domain/steps';
+import { formatBytes,plural,withIdentity } from '../domain/steps';
+import { moveTrees,unitTrees } from '../domain/trees';
 import { bare,locate } from './context';
 import { moveOperations as ops } from './operations';
-import { addresses,noMove } from './report';
+import { addresses,noMove,sshFlagHere } from './report';
 
 const command = 'server move finish';
 const refuse = (message: string) => new CliError('E_MOVE_INCOMPLETE', message, {exit: 3, hint: '2srv server move status'});
@@ -29,7 +31,24 @@ async function providerCommand(oldHost: Config, journal: MoveJournal): Promise<s
   return snapshot?.config.vm?.kind === 'aws' ? '2srv delete vm aws -f old.tfvars' : undefined;
 }
 
-export async function finishMove(ssh: Config['ssh'], o: {apply: boolean}): Promise<CommandResult> {
+const kept = (j: MoveJournal) => j.leaveBehind.filter(i => i.startsWith('container:')).map(i => i.slice('container:'.length));
+const visible = (text: string) => text.replace(/[\x00-\x1f\x7f]/g, '?');
+
+// Data the move did not copy dies with this VM, so each item must be named.
+function uncopiedLines(left: Uncopied[]): string[] {
+  const width = Math.max(...left.map(i => i.item.length)) + 2;
+  return left.map(i => `  ${visible(i.item).padEnd(width)}${formatBytes(i.bytes).padStart(9)}${i.what ? `   ${visible(i.what)}` : ''}`);
+}
+function mustName(ssh: Config['ssh'], left: Uncopied[]): ReportedError {
+  const message = `${plural(left.length, 'item')} on the old VM ${left.length === 1 ? 'was' : 'were'} not copied and must be named; nothing was deleted`;
+  const run = discardCommand(ssh, left);
+  return new ReportedError('E_CONFIRM', message, {exit: 3, hint: `Copy what you still need. To delete all of it: ${run}`, details: {uncopied: left}}, {
+    err: [`E_CONFIRM: ${message}`, ...uncopiedLines(left), 'Copy what you still need. To delete all of it, name it:', `  ${run}`]});
+}
+const discardCommand = (ssh: Config['ssh'], left: Uncopied[]) =>
+  `2srv server move finish ${sshFlagHere(ssh)} --discard ${quote(left.map(i => visible(i.item)).join(','))} --apply`;
+
+export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard?: string[]}): Promise<CommandResult> {
   const at = await locate(ssh, true);
   if (!isOpenJournal(at.state.journal)) {
     // An earlier run stopped between closing the move and this.
@@ -40,13 +59,17 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean}): Promi
   if (!o.apply) {
     const j = at.state.journal;
     await ready(j, at.ssh);
-    const trees: Tree[] = unitTrees(await ops.readUnits(at.host));
+    const units = await ops.readUnits(at.host), trees = unitTrees(units);
+    const {left, stays} = await ops.uncopied(at.host, j.server, moveTrees(units), kept(j));
     const uses = (trees.length ? await ops.measureTrees(at.host, trees) : []).filter(u => u.exists);
     const volumes = uses.filter(u => u.key.startsWith('volume:')).length;
     const bytes = uses.reduce((sum, u) => sum + u.bytes, 0);
     const from = addresses(j, at.ssh).from;
-    return {command, server: j.server, data: {state: 'preview', directories: uses.length - volumes, volumes, bytes}, lines: [
+    return {command, server: j.server, data: {state: 'preview', directories: uses.length - volumes, volumes, bytes, uncopied: left, leftBehind: stays}, lines: [
       `Wipe ${from}: secrets, certificates, App env files, ${uses.length - volumes} data directories, ${plural(volumes, 'volume')} (${formatBytes(bytes)}).`,
+      ...(left.length ? ['', 'Not copied by the move, and deleted too:', ...uncopiedLines(left),
+        'Copy what you still need. To delete all of it, name it:', `  ${discardCommand(at.ssh, left)}`, ''] : []),
+      ...(stays.length ? ['', 'Left behind and not wiped, but gone when you delete the VM:', ...uncopiedLines(stays), ''] : []),
       'After this there is no way back to this VM.',
       'Nothing changed. Pass --apply to run it.',
     ]};
@@ -57,9 +80,12 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean}): Promi
     if (!isOpenJournal(j)) return noMove(command);
     const {newHost, state} = await ready(j, at.ssh);
     const units = await ops.readUnits(at.host);
+    const keep = kept(j), copied = moveTrees(units), discard = o.discard ?? [];
+    const {left, stays} = await ops.uncopied(at.host, j.server, copied, keep);
+    if (left.some(i => !discard.includes(i.item))) throw mustName(at.ssh, left);
     const provider = await providerCommand(at.host, j);
-    const keep = j.leaveBehind.filter(i => i.startsWith('container:')).map(i => i.slice('container:'.length));
-    await ops.wipe(at.host, j.server, unitTrees(units), keep);
+    // The VM lists again before its first deletion, and refuses a name it does not know.
+    await ops.wipe(at.host, j.server, {trees: unitTrees(units), copied, keep, discard});
     // A move onward from the new VM uses its link; leave that one up.
     if (!isOpenJournal(state.journal)) await ops.removeLink(newHost);
     await ops.removeLink(at.host);
@@ -69,8 +95,9 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean}): Promi
     // A leftover only costs a hint in `status` once the old VM is deleted.
     await ops.removeOrigin(newHost).catch(() => {});
     const from = addresses(j, at.ssh).from;
-    return {command, server: j.server, data: {state: 'finished', next: provider ? [provider] : []}, lines: [
+    return {command, server: j.server, data: {state: 'finished', leftBehind: stays, next: provider ? [provider] : []}, lines: [
       `Wiped ${from}. It still refuses 2server commands.`,
+      ...(stays.length ? ['Left behind there, and gone when you delete the VM:', ...uncopiedLines(stays)] : []),
       ...(provider ? ['Deleted files can remain in disk blocks and provider snapshots. Delete the VM, its disk and snapshots:', `  ${provider}`]
         : ['Deleted files can remain in disk blocks and provider snapshots. Delete the VM, its disk and snapshots at your provider.']),
     ]};

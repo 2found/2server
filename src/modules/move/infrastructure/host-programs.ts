@@ -3,10 +3,14 @@
 export const readState = String.raw`release = dict(line.strip().split('=', 1) for line in open('/etc/os-release') if '=' in line)
 field = lambda key: release.get(key, '').strip('"')
 revision, snapshot = current()
+found = containers()
+edges = [c['State']['Running'] for c in found if is_edge(c, ARG['edge'])]
 state = {'root': True, 'os': field('ID') + '-' + field('VERSION_ID'),
     'osName': field('NAME').split(' ')[0] + ' ' + field('VERSION_ID'), 'arch': os.uname().machine, 'control': 'none',
-    'containers': sorted(container_name(c) for c in containers() if not is_edge(c, ARG['edge'])),
+    'containers': sorted(container_name(c) for c in found if not is_edge(c, ARG['edge'])),
     'journal': read_file(CONTROL + '/move.json'), 'origin': read_file(CONTROL + '/move-origin.json')}
+if edges:
+    state['edge'] = 'running' if any(edges) else 'stopped'
 if owner() is not None:
     state['owner'] = owner()
 if revision:
@@ -57,7 +61,7 @@ export const measure = String.raw`result = []
 for tree in ARG['trees']:
     path, exists = resolve(tree)
     size = 0
-    if exists:
+    if exists and ARG['sizes']:
         # du still prints a total when a file vanishes under it.
         out = subprocess.run(['du', '-s', '-B1', '--', path], capture_output=True, text=True).stdout
         if not out:

@@ -6,7 +6,8 @@
   resume after any interruption, `status`, `rollback` and `finish`. See
   [Move a server](docs/move-master.md). Every shipped template and App volume
   states what a move copies, how it stops and starts, what it compares and what
-  blocks it.
+  blocks it. `finish` lists data the move did not copy and deletes nothing until
+  you name every item with `--discard`.
 - **`server maintenance on|off|status` shows a 503 page with `Retry-After`** that
   stays up through domain deploys. The DNS switch of `server move` changes only
   records 2server owns. The GCP Terraform root takes an `image` variable.

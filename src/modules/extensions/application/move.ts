@@ -8,7 +8,7 @@ import { extensionProject,extensionRoot,specOf } from './stateful';
 // The move answer of an extension, and the compose-project unit that the
 // stateful engine and the self-deploying templates share. Nothing here renders a
 // bundle or reads a secret: the new VM starts the files copied from the old one.
-export type MoveProbe = MoveBlocker & {script: string};
+export type MoveProbe = MoveBlocker & {ready: string; script: string};
 export interface MoveAnswer { unit?: MoveUnit; blockers: MoveBlocker[]; note?: string; probe?: MoveProbe }
 
 const ids = (project: string) => `ids=$(docker ps -aq --filter ${quote(`label=com.docker.compose.project=${project}`)})`;

@@ -2,10 +2,11 @@ import { describe,expect,test } from 'bun:test';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { moveSteps,type MoveJournal } from '../src/modules/move/domain/journal';
-import { estimateDowntime,formatBytes,formatDuration,unitTrees } from '../src/modules/move/domain/steps';
+import { estimateDowntime,formatBytes,formatDuration } from '../src/modules/move/domain/steps';
+import { unitTrees } from '../src/modules/move/domain/trees';
 import { setJson } from '../src/shared/cli/output';
 import { CliError } from '../src/shared/domain/errors';
-import { NEW,OLD,SECRET,afterOpenRunning,calledOps,cli,config,connectionTo,dir,fakes,faulted,faults,install,invoke,journal,log,move,moved,newWorld,outcome,output,printed,tick,toFile,unit,units,useMoveWorld,world } from './fixtures/move-world';
+import { NEW,OLD,SECRET,afterOpenRunning,calledOps,cli,config,connectionTo,dir,fakes,faulted,faults,install,invoke,journal,log,move,moved,newWorld,outcome,output,printed,reads,tick,toFile,unit,units,useMoveWorld,world } from './fixtures/move-world';
 
 useMoveWorld();
 
@@ -216,6 +217,41 @@ describe('move', () => {
     const done = await envelope(...move());
     expect(done).toMatchObject({...head, ok: true, data: {state: 'done', dns: [{host: 'example.com', from: OLD, to: NEW}, {host: 'www.example.com'}]}});
     expect(done.data).toContainAllKeys(['state', 'openedAt', 'downtimeSeconds', 'expectedDowntimeSeconds', 'dns', 'next']);
+  });
+
+  test('status and a failure say so when the edge that visitors reach is stopped', async () => {
+    world.dnsStuck = true;
+    await cli(...move());
+    expect((await cli('status')).data.visitors).toBe('maintenance');
+    world.old.edgeStopped = true;
+    printed.length = 0;
+    expect((await cli('status')).data.visitors).toBe('unreachable');
+    expect(output()).toContain('no page: the web server (Caddy) of the old VM is stopped');
+    expect(output()).not.toContain('maintenance page');
+    const again = await cli(...move());
+    expect(again.error!.options.details!.visitors).toBe('unreachable');
+    expect(output()).not.toContain('see the maintenance page');
+  });
+
+  test('two VMs that need different SSH keys are refused before anything changes', async () => {
+    world.new.key = '/keys/new';
+    const file = join(dir, 'other-key.json');
+    writeFileSync(file, JSON.stringify({ssh: {kind: 'ssh', host: 'new.example', user: 'deploy', identityFile: '/keys/new'}, originIp: NEW}));
+    const refused = await cli('--to', file, '--apply');
+    expect(refused.error!.options.details!.blockers).toMatchObject([{code: 'ssh-key'}]);
+    expect(calledOps().filter(o => !reads.test(o) && o !== 'takeLease')).toEqual([]);
+  });
+
+  test('the preview says that a maintenance page set by hand ends with the move', async () => {
+    world.old.maintenance = {marker: 'mine'};
+    await cli('--to', toFile);
+    expect(output()).toContain('the maintenance page of web ends with the move');
+  });
+
+  test('the preview lists every record that stays, with the reason', async () => {
+    world.dnsKept = ["shop.example.com: A record to 192.0.2.99 is not 2server's"];
+    expect((await cli('--to', toFile)).data.dnsKept).toEqual(world.dnsKept);
+    expect(output()).toContain(`Cloudflare records that stay\n  ${world.dnsKept[0]}`);
   });
 
   test('a failed step keeps the hint of its cause', async () => {

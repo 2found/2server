@@ -100,8 +100,9 @@ exec cat >/dev/null`);
   return {alive: lease.alive, end: lease.end};
 }
 
-export async function measureTrees(host: Config, trees: Tree[]): Promise<TreeUse[]> {
-  return python<TreeUse[]>(host, programs.measure, {trees: checkTrees(trees)});
+// Without `sizes` only what exists is answered, which costs nothing while visitors wait.
+export async function measureTrees(host: Config, trees: Tree[], sizes = true): Promise<TreeUse[]> {
+  return python<TreeUse[]>(host, programs.measure, {trees: checkTrees(trees), sizes});
 }
 export async function missingMounts(host: Config, mountPaths: string[]): Promise<string[]> {
   return python<string[]>(host, `done([p for p in ARG if p not in mounts()])`, mountPaths);

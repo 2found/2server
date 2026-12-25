@@ -73,7 +73,7 @@ export async function verify(m: MoveRun): Promise<string> {
   const domains = domainsOf(m.to);
   if (domains.length) {
     const config = withExtensionDomains(m.to);
-    await withSecrets(m, async () => ops.verifyPublic(config, undefined, undefined, undefined, await domainAuth(m, config)));
+    await withSecrets(m, async () => ops.verifyPublic(config, undefined, undefined, undefined, await domainAuth(m, config), false));
   }
   for (const unit of startOrder(m.units)) await ops.runUnitScript(m.to, `verify ${unit.name}`, unit.scripts.verify);
   await pointConnection(m.newSsh, m.oldHost.ssh);

@@ -1,5 +1,5 @@
 import { describe,expect,test } from 'bun:test';
-import { OLD,calledOps,cli,faulted,faults,journal,keep,log,move,moved,outcome,output,printed,restore,restored,tick,toFile,useMoveWorld,world } from './fixtures/move-world';
+import { OLD,allNames,calledOps,cli,faulted,faults,journal,keep,log,move,moved,outcome,output,printed,restore,restored,tick,toFile,useMoveWorld,world } from './fixtures/move-world';
 
 useMoveWorld();
 
@@ -156,6 +156,48 @@ describe('rollback', () => {
   });
 });
 
+describe('rollback when something around it fails', () => {
+  test('records that cannot be returned do not keep the old VM down; the rollback stays open until they are', async () => {
+    world.dnsStuck = true;
+    await cli(...move());
+    world.dnsLost = true;
+    const partial = await cli('rollback', '--apply');
+    expect([partial.exit, partial.error!.code, partial.error!.options.details!.cause]).toEqual([5, 'E_MOVE_INCOMPLETE', 'E_PARTIAL']);
+    expect(output()).toContain('Set them back in Cloudflare');
+    expect([...world.old.running].sort()).toEqual(allNames);
+    expect(world.old.maintenance).toBeUndefined();
+    expect(world.old.lock).toBeDefined();
+    expect(journal().closedAt).toBeUndefined();
+    delete world.dnsLost;
+    expect((await cli('rollback', '--apply')).exit).toBe(0);
+    restored();
+  });
+
+  test('before the DNS step no record is touched, so Cloudflare cannot stop the way back', async () => {
+    world.dnsLost = true;
+    await cli('--to', toFile, '--copy-only', '--apply');
+    world.factsDiffer = true;
+    expect((await cli(...move())).error!.options.step).toBe('start');
+    expect((await cli('rollback', '--apply')).exit).toBe(0);
+    restored();
+  });
+
+  test('the lock goes last: a kill before it leaves nothing that a later deploy could collide with', async () => {
+    world.dnsStuck = true;
+    await cli(...move());
+    const saved = keep();
+    log.length = 0;
+    await cli('rollback', '--apply');
+    const ops = calledOps(), last = ops.lastIndexOf('release');
+    expect(ops.slice(last + 1)).toEqual([]);
+    restore(saved);
+    await faulted({at: last, kill: true, after: false}, 'rollback', '--apply');
+    expect([journal().closedAt !== undefined, world.old.lock !== undefined]).toEqual([true, true]);
+    await cli('rollback', '--apply');
+    expect(world.old.lock).toBeUndefined();
+  });
+});
+
 describe('finish', () => {
   test('is refused before verify and when the new VM does not serve', async () => {
     await stoppedAt['published but not recorded']!();
@@ -183,6 +225,53 @@ describe('finish', () => {
     expect(journal().rollingBackAt).toBeUndefined();
     expect(world.new.control).toBe('live');
     expect((await cli('finish', '--apply')).exit).toBe(0);
+  });
+
+  test('data the move did not copy is listed, and nothing is deleted until every item is named', async () => {
+    await cli(...move());
+    const files = {item: 'path:/opt/2server/data/removed', bytes: 4096, what: ''}, uploads = {item: 'volume:two-prod-gone-files-blue', bytes: 2e6, what: 'gone'};
+    world.old.uncopied = [files, uploads];
+    const base = keep();
+    printed.length = 0;
+    expect((await cli('finish')).data).toMatchObject({state: 'preview', uncopied: [files, uploads]});
+    const command = `2srv server move finish --ssh deploy@old.example --discard '${files.item},${uploads.item}' --apply`;
+    for (const line of ['Not copied by the move', files.item, uploads.item, command]) expect(output()).toContain(line);
+    log.length = 0;
+    // `all` and patterns are names like any other: not in the list.
+    for (const named of [[], ['--discard', files.item], ['--discard', 'volume:other'], ['--discard', 'volume:*,path:*']]) {
+      const refused = await cli('finish', ...named, '--apply');
+      expect([refused.exit, refused.error!.code]).toEqual([3, 'E_CONFIRM']);
+      expect(refused.error!.options.details!.uncopied).toEqual([files, uploads]);
+      expect(refused.error!.options.hint).toContain(command);
+    }
+    expect(calledOps()).not.toContain('wipe');
+    const unknown = await cli('finish', '--discard', `${files.item},${uploads.item},volume:typo`, '--apply');
+    expect([unknown.exit, unknown.error!.code, unknown.error!.message]).toEqual([3, 'E_CONFIRM', expect.stringContaining('volume:typo')]);
+    expect((await cli('finish', '--discard', 'all', '--apply')).exit).not.toBe(0);
+    expect(world.old.uncopied).toEqual([files, uploads]);
+    log.length = 0;
+    const args = ['finish', '--discard', `${files.item},${uploads.item}`, '--apply'];
+    expect((await cli(...args)).exit).toBe(0);
+    const ops = calledOps(), expected = outcome();
+    // A repeat after a crash asks for nothing that was already named.
+    for (const plan of faults(ops)) {
+      restore(base);
+      await faulted(plan, ...args);
+      expect((await cli('finish', ...(world.old.accepted ? [] : args.slice(1, 3)), '--apply')).exit).toBe(0);
+      expect(outcome()).toEqual(expected);
+    }
+  }, 60_000);
+
+  test('a name may hold a comma, and data of containers left behind is shown without asking', async () => {
+    await cli(...move());
+    const dump = {item: 'path:/opt/2server/data/a,b.sql', bytes: 5, what: ''};
+    world.old.uncopied = [dump];
+    world.old.stays = [{item: 'volume:cron-data', bytes: 7000, what: 'of container cron-runner'}];
+    printed.length = 0;
+    expect((await cli('finish')).data).toMatchObject({leftBehind: world.old.stays});
+    expect(output()).toContain('gone when you delete the VM');
+    expect(output()).toContain('volume:cron-data');
+    expect((await cli('finish', '--discard', dump.item, '--apply')).data).toMatchObject({state: 'finished', leftBehind: [{item: 'volume:cron-data'}]});
   });
 
   test('previews, wipes, and survives a failure or a kill at every call', async () => {

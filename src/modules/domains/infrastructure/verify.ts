@@ -71,6 +71,7 @@ export async function verifyPublic(
   attempts = 5,
   delay = 3000,
   auth: AuthMap = {},
+  allowMaintenance = true,
 ) {
   for (const d of c.domains)
     for (const host of d.hosts) {
@@ -89,7 +90,7 @@ export async function verifyPublic(
             if (probe === undefined) throw new Error("unreachable");
             return new Response(null, { status: probe.status, headers: probe.marker ? { [maintenanceHeader]: probe.marker } : {} });
           });
-          if (response.status === 503 && response.headers.has(maintenanceHeader)) {
+          if (allowMaintenance && response.status === 503 && response.headers.has(maintenanceHeader)) {
             console.warn(`warning: ${host} shows the maintenance page; public check skipped`);
             healthy = true;
             await response.body?.cancel();

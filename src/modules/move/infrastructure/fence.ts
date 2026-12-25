@@ -3,7 +3,7 @@ import { CliError } from '../../../shared/domain/errors';
 import { name as serverName } from '../../../shared/domain/schema';
 import type { Config } from '../../config/application/config';
 import { tombstoneSchema,type Tombstone } from '../../control/application/snapshot';
-import type { Tree } from '../domain/host';
+import type { Tree,UncopiedData } from '../domain/host';
 import * as programs from './fence-programs';
 import { checkTrees,python } from './script';
 
@@ -45,8 +45,19 @@ ${programs.removeContainers}`, {edge: to.edge?.container ?? null});
 export async function resetFinished(to: Config, name: string): Promise<void> {
   await python(to, programs.resetFinished, {name: serverName.parse(name)});
 }
+// What the old VM holds of the server that `copied` does not cover and no earlier wipe was told to delete.
+export async function uncopied(old: Config, name: string, copied: Tree[], keep: string[]): Promise<UncopiedData> {
+  return python<UncopiedData>(old, programs.listUncopied, {name: serverName.parse(name), trees: checkTrees(copied), keep: checkKeep(keep), edge: old.edge?.container ?? null});
+}
+export interface WipeScope {
+  trees: Tree[];      // what the units own, emptied
+  copied: Tree[];     // everything the move copied
+  keep: string[];     // containers that stay
+  discard: string[];  // uncopied items the operator named
+}
 // Empties the old VM: containers except `keep`, volumes, trees, releases, keys, logins, revisions. Never a mount point.
-// A container started after the fence is left alone, with its volumes.
-export async function wipe(old: Config, name: string, trees: Tree[], keep: string[]): Promise<void> {
-  await python(old, programs.wipe, {name: serverName.parse(name), trees: checkTrees(trees), keep: checkKeep(keep)});
+// Refuses while data that was not copied is not named in `discard`. A container started after the fence is left alone,
+// with its volumes.
+export async function wipe(old: Config, name: string, o: WipeScope): Promise<void> {
+  await python(old, programs.wipe, {name: serverName.parse(name), trees: checkTrees(o.trees), copied: checkTrees(o.copied), keep: checkKeep(o.keep), discard: o.discard});
 }
