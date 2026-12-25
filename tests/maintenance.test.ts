@@ -219,7 +219,7 @@ test('the CLI routes `server maintenance` and reports its usage errors', async (
     const out = await new Response(p.stdout).text();
     return [await p.exited,JSON.parse(out).error.code];
   };
-  expect(await ask('sideways')).toEqual([2,'E_USAGE']);
+  expect(await ask('sideways')).toEqual([2,'E_UNKNOWN_COMMAND']);
   expect(await ask('status')).toEqual([4,'E_NOT_CONNECTED']);
 });
 

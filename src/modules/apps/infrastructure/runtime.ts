@@ -142,7 +142,7 @@ for new in "\${new_names[@]}"; do
     sleep 2
   done
   [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
-    ${candidateReport('$new')} >&2
+    { ${candidateReport('$new')}; } >&2
     false; }
 done
 ${

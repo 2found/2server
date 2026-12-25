@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { candidateReport } from "../src/modules/apps/infrastructure/workload";
 import { rolloutDiagnoseScript } from "../src/modules/extensions/application/stateful";
 
 // A failed `compose up --wait` must say why without carrying credentials into
@@ -62,4 +63,20 @@ cat ${JSON.stringify(diagnostic)}`;
   } finally {
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("a failed App candidate reports its state and last lines, and the ERR trap runs once, after it", async () => {
+  const script = (logs: string) => `set -Eeuo pipefail
+docker() { if [ "$1" = inspect ]; then echo 'container exited, exit code 1, restarts 3'; else ${logs}; fi; }
+new=web
+trap 'echo trap >&2; exit 7' ERR
+{ ${candidateReport("$new")}; } >&2
+false`;
+  const run = async (logs: string) => {
+    const p = Bun.spawn(["bash", "-c", script(logs)], { stdout: "pipe", stderr: "pipe" });
+    return [await new Response(p.stdout).text(), await new Response(p.stderr).text(), await p.exited];
+  };
+  expect(await run("echo 'chown failed' >&2; echo 'db password is x'")).toEqual(["", "| container exited, exit code 1, restarts 3\n| chown failed\ntrap\n", 7]);
+  // No line left, or no container at all: the rollout still ends as before.
+  expect(await run("return 1")).toEqual(["", "| container exited, exit code 1, restarts 3\ntrap\n", 7]);
 });

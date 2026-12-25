@@ -188,7 +188,10 @@ fi
     if code_file=${TMPDIR:-/tmp}/two-probe-$$; if probe_ip=$(timeout --signal=KILL 2 docker inspect -f '{{with index .NetworkSettings.Networks "edge"}}{{.IPAddress}}{{end}}' "$new" 2>/dev/null) && [[ "$probe_ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]] && command -v curl >/dev/null 2>&1 && [ "$(timeout --signal=KILL 2 docker network inspect -f '{{.Internal}}' 'edge' 2>/dev/null)" = false ]; then timeout --signal=KILL "$remaining" curl -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "http://$probe_ip:3000/healthz"; else timeout --signal=KILL "$remaining" docker run --rm --network 'edge' curlimages/curl:8.12.1 -s --connect-timeout 2 --max-time 3 -o /dev/null -w '%{http_code}' "http://$new:3000/healthz"; fi >"$code_file" 2>/dev/null; code=$(<"$code_file"); rm -f "$code_file"; [[ "$code" =~ ^2[0-9][0-9]$ ]]; then ready=true; break; fi
     sleep 2
   done
-  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2; false; }
+  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
+    { { docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "$new"
+    docker logs --tail 12 "$new" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | cut -c1-300; } 2>/dev/null | sed 's/^/| /' || true; } >&2
+    false; }
 done
 exec 9>/var/lock/2server-edge.lock
 flock -w 120 9
@@ -347,7 +350,10 @@ fi
     if [ "$(timeout --signal=KILL "$remaining" docker inspect -f '{{.State.Health.Status}}' "$new")" = healthy ]; then ready=true; break; fi
     sleep 2
   done
-  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2; false; }
+  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
+    { { docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "$new"
+    docker logs --tail 12 "$new" 2>&1 | grep -viE 'password|secret|token|api[_-]?key|authorization|bearer' | cut -c1-300; } 2>/dev/null | sed 's/^/| /' || true; } >&2
+    false; }
 done
 
 cp /opt/2server/apps/jobs/releases/00000000-0000-0000-0000-000000000000/app.json "$root/$color.json"
