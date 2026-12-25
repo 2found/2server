@@ -6,10 +6,12 @@ import type { MoveBlocker,MoveInventory,MoveUnit } from '../../extensions/domain
 import { enabledExtensions } from '../../extensions/application/registry';
 import type { DnsPlan } from '../../domains/domain/switch';
 import { treeKey,type HostState,type TreeUse } from '../domain/host';
-import { addressOf,estimateDowntime,formatBytes,formatDuration,plural,supportedSystems } from '../domain/steps';
+import { addressOf,estimateDowntime,formatBytes,formatDuration,plural } from '../domain/steps';
+import { supportedSystems } from '../../server/domain/schema';
 import { moveTrees,unitTrees } from '../domain/trees';
 import { bare,domainsOf,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
+import { workerBlockers,workersOf } from './workers';
 
 export interface MoveCheck {
   blockers: MoveBlocker[];
@@ -32,6 +34,7 @@ function targetBlockers(m: MoveRun, oldState: HostState, newState: HostState): M
     target('a move from that VM is not finished; it may still hold data', 'Run server move finish for it first.');
   else if (newState.owner && newState.owner !== name && newState.owner !== `${name}:moved`)
     target('the new VM is set up for another server', 'Use an empty VM.');
+  if (newState.worker) target('the new VM is a worker node of a server', 'Use an empty VM, or remove that node first.');
   if (newState.containers.length) target(`${plural(newState.containers.length, 'container')} already on the new VM`, 'Remove them or use an empty VM.');
   if (newState.arch !== oldState.arch) found.push(blocker('arch', 'arch', `the old VM is ${oldState.arch}, the new VM is ${newState.arch}`, 'Use the same CPU architecture.'));
   return found;
@@ -82,7 +85,8 @@ export async function checkMove(m: MoveRun, probe = true): Promise<MoveCheck> {
   // The full configs name the edge container, which is not a foreign one.
   const oldState = await ops.readHost(m.from), newState = await ops.readHost(m.to);
   const blockers = targetBlockers(m, oldState, newState);
-  if (m.snapshot.config.cluster) blockers.push(blocker('cluster', 'cluster', 'moving a server with worker nodes is not available in this version', 'Remove the nodes first.'));
+  // Only before the link is up: a worker lost after that is reported and does not stop the move.
+  if (!m.journal.done.prepare) blockers.push(...await workerBlockers(m));
   blockers.push(...await keyBlockers(m));
   const parsed = configSchema.safeParse(m.target);
   if (!parsed.success) blockers.push(blocker('config', 'config', `the moved configuration is not valid: ${parsed.error.issues.map(i => i.message).join('; ')}`, 'Fix the --to file.'));
@@ -129,16 +133,17 @@ export async function previewMove(m: MoveRun): Promise<CommandResult> {
   const changes = check.dns?.changes ?? [];
   const kept = check.dns?.kept ?? [];
   const estimate = estimateDowntime(config, m.units, m.journal.measured);
-  const from = addressOf(m.from), to = addressOf(m.to);
+  const from = addressOf(m.from), to = addressOf(m.to), workers = workersOf(config).map(n => n.name);
   return {command: 'server move', server: m.journal.server, warnings: [...m.warnings, ...check.inventory.notes], data: {
     state: 'preview', from: {address: from, os: check.oldState.os}, to: {address: to, os: check.newState.os}, units,
-    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), dnsKept: kept, blockers: [], notOnVm: elsewhere.map(e => e.name),
+    dns: changes.map(c => ({host: c.host, from: c.from, to: c.to})), dnsKept: kept, blockers: [], notOnVm: elsewhere.map(e => e.name), ...(workers.length ? {workers} : {}),
     downtimeSeconds: estimate?.total ?? null,
   }, lines: [
     `Move ${m.journal.server}: ${from} (${check.oldState.osName}) → ${to} (${check.newState.osName})`, '', 'Moves',
     ...m.units.map((u, i) => `  ${u.name.padEnd(14)} ${describe(u).padEnd(40)} ${formatBytes(units[i]!.bytes).padStart(9)}   ${note(u)}`.trimEnd()),
     ...(elsewhere.length ? [`Not on this VM: ${elsewhere.map(e => `${e.name} (${e.template})`).join(', ')}`] : []),
     ...check.inventory.notes.map(n => `Note: ${n}`), '',
+    ...(workers.length ? [`Workers ${workers.join(', ')}: keep their address and learn the new master; their Apps stop for the switch`, ''] : []),
     ...(changes.length ? ['Cloudflare records that change', ...changes.map(c => `  ${c.host.padEnd(18)} A  ${c.from} → ${c.to}`), ''] : []),
     ...(kept.length ? ['Cloudflare records that stay', ...kept.map(k => `  ${k}`), ''] : []),
     `Before the switch  installs rsync and wireguard-tools on both VMs, copies ${formatBytes(total)} while Apps run`,

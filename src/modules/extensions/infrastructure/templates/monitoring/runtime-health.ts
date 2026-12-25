@@ -105,6 +105,13 @@ probe() {
       fi
     done
   done <<< "$generations"
+  # Workers come from the applied snapshot, so one added after this install is
+  # covered. A node with no handshake yet counts from the epoch and alerts.
+  if [ -f /opt/2server/control/current/snapshot.json ]; then
+    jq -r --arg seen "$(wg show two0 latest-handshakes 2>/dev/null || true)" --argjson now "$(date +%s)" '
+      ($seen | split("\\n") | map(split("\\t") | select(length == 2) | {(.[0]): (.[1] | tonumber)}) | add // {}) as $at
+      | .config.cluster.nodes[]? | "two_node_handshake_age_seconds{node=\\"\\(.name)\\"} \\($now - ($at[.publicKey] // 0))"' /opt/2server/control/current/snapshot.json
+  fi
   ${extensionDiscovery(c)}
   # Live extensions, with every template identity read by one jq.
   declare -A template=()
@@ -167,6 +174,9 @@ export const runtimeAlertRules = `
       - alert: RuntimeMetricsStale
         expr: time() - two_runtime_metrics_timestamp_seconds > 180
         for: 2m
+      - alert: ClusterNodeSilent
+        expr: two_node_handshake_age_seconds > 180
+        for: 1m
       - alert: AppNotReady
         expr: two_app_ready == 0
         for: 2m

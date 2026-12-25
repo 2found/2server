@@ -24,7 +24,7 @@ async function template(c: Config, a: App): Promise<Template> {
   if (t['x-2server']?.owner !== c.name || t['x-2server']?.app !== a.name) throw new Error('Compose template ownership mismatch');
   return t;
 }
-function ownership(c: Config, a: App) {
+export function ownership(c: Config, a: App) {
   const p = a.compose!;
   return `test "$(cat ${root(a)}/owner)" = ${quote(c.name)}
 assert_container() {
@@ -131,7 +131,8 @@ digest=digests[0]
 services[p['services'][color]]['image']=digest
 used_networks=set(n for s in services.values() for n in s.get('networks',{}))
 used_volumes=set(v['source'] for s in services.values() for v in s.get('volumes',[]) if v['type']=='volume')
-networks={n:config['networks'][n] for n in used_networks}
+# Compose writes an empty ipam on every network; a filled one is still refused.
+networks={n:{k:v for k,v in config['networks'][n].items() if k!='ipam' or v} for n in used_networks}
 volumes={n:{'name':config['volumes'][n]['name'],'external':True} for n in used_volumes}
 print(json.dumps({'name':p['project'],'services':services,'networks':networks,'volumes':volumes,'color':color,'image':digest}))
 PY`);
@@ -186,7 +187,9 @@ until docker pull ${quote(image)} >/dev/null; do
  sleep $((pull_attempt * 2))
 done`;
 
-type LiveComposeState = { current: 'blue' | 'green'; spec: App };
+// `moved`: a server move recreated the serving generation only and removed
+// the `previous` file, which every adoption and rollout writes.
+type LiveComposeState = { current: 'blue' | 'green'; spec: App; moved?: boolean };
 
 // The VM's own state files are the ground truth of a compose app's live
 // generation. The local template is only a MIRROR: it is written after the
@@ -217,10 +220,10 @@ assert m, 'live upstream serves no reverse_proxy target'
 assert m.group(1)==containers[current], f'live upstream serves {m.group(1)} but the generation file says {current}; VM state is inconsistent, repair by hand'
 spec=json.loads((root/f'{current}.json').read_text())
 assert int(m.group(2))==spec['port'], f'live upstream port {m.group(2)} but the generation spec declares {spec["port"]}'
-print(json.dumps({'current':current,'spec':spec}))
+print(json.dumps({'current':current,'spec':spec,'moved':not (root/'previous').exists()}))
 PY`);
-  const live = JSON.parse(out) as { current: 'blue' | 'green'; spec: unknown };
-  return { current: live.current, spec: appSchema.parse(live.spec) };
+  const live = JSON.parse(out) as { current: 'blue' | 'green'; spec: unknown; moved?: boolean };
+  return { current: live.current, spec: appSchema.parse(live.spec), moved: live.moved };
 }
 
 export function composeRollScript(c: Config,a: App,old: 'blue'|'green',color:'blue'|'green',file:string,rollback=false,activePort=a.port) {
@@ -404,6 +407,7 @@ export async function rollbackCompose(c:Config,a:App):Promise<App> {
   const old=meta.current as 'blue'|'green', color=meta.previous as 'blue'|'green';
   if (!['blue','green'].includes(color) || color===old || !meta.specs[color]) throw new Error('No CLI-managed previous generation; adoption retains old containers but does not certify them for rollback');
   const prior=appSchema.parse(meta.specs[color]);
+  if (live.moved) throw new Error(`The previous generation of ${a.name} is not on this VM (a server move starts rollback history again); deploy the earlier image by digest`);
   t['x-2server']={...meta,current:color,previous:old};
   const file=`${root(a)}/releases/${crypto.randomUUID()}/compose.json`;
   await composeOperations.upload(c,{'compose.json':renderCompose(t)},join(file,'..'));

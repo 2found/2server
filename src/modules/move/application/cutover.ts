@@ -7,6 +7,7 @@ import { bind,domainsOf,hostsOf,marker,save,tombstone,withSecrets,type MoveRun }
 import { moveOperations as ops } from './operations';
 import { blocked,checkMove } from './preview';
 import { ensureImages,presentTrees } from './transfer-steps';
+import { stopWorkers } from './workers';
 
 // Everything that can still refuse, checked under the lock while Apps run.
 // Nothing is frozen until the journal says so, and until then a failure frees the lock.
@@ -67,6 +68,8 @@ export async function freeze(m: MoveRun): Promise<string> {
     if (state.revision !== m.journal.originalRevision)
       throw new CliError('E_SERVER_CHANGED', 'The server changed after it was frozen; run server move rollback --apply and start again', {exit: 3});
     if (domainsOf(m.from).length) await withSecrets(m, () => ops.setMaintenance(m.from, {domains: 'all', retryAfterSeconds}));
+    // Before the master's engines: a worker App writes to them.
+    await stopWorkers(m);
     await stopUnits(m);
   }
   const keep = m.journal.leaveBehind.filter(i => i.startsWith('container:')).map(i => i.slice('container:'.length));

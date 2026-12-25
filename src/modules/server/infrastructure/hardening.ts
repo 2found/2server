@@ -247,19 +247,22 @@ else
   check metadata:isolation 0
 fi
 
-# Listeners reachable beyond loopback and the Docker bridges, plus Docker
+# Listeners reachable beyond loopback, the Docker bridges and the cluster link
+# (whose WireGuard port answers only known keys), plus Docker
 # published ports (iptables DNAT hides them from ss without the userland proxy).
 # Each is labelled with its process (or container) so the owner is evident.
 # Skipped: the GCE guest agent's plugins (random ports, owned by the platform)
 # and resolved's LLMNR/mDNS, which resolved:multicast_off reports instead.
 declare -A public=()
-bridges=" $(ip -o -4 addr show 2>/dev/null | awk '$2 ~ /^(docker0|br-)/ { split($4, a, "/"); printf "%s ", a[1] }')"
+bridges=" $(ip -o -4 addr show 2>/dev/null | awk '$2 ~ /^(docker0|br-|two0$)/ { split($4, a, "/"); printf "%s ", a[1] }')"
+tunnel=$(wg show two0 listen-port 2>/dev/null || true)
 while read -r proto local users; do
   addr="\${local%:*}"; port="\${local##*:}"
   [[ "$port" =~ ^[0-9]+$ ]] || continue
   case "$addr" in 127.*|'[::1]'|::1|*%lo|'[::ffff:127.'*) continue;; esac
   case "$bridges" in *" $addr "*) continue;; esac
   [ "$proto" = udp ] && case "$port" in 68|546) continue;; esac
+  [ "$proto" = udp ] && [ "$port" = "$tunnel" ] && continue
   # users:(("name",pid=N,fd=M),...): the first process owns the socket.
   name=unknown exe=
   case "$users" in 'users:(("'*) name="\${users#'users:(("'}"; name="\${name%%'"'*}";; esac

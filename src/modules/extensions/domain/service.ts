@@ -9,6 +9,9 @@ path,
 secretsSchema,
 } from "../../../shared/domain/schema";
 
+// Publishes a service's port on the master's cluster address, for Apps on workers.
+export const exposeSchema = z.object({ cluster: z.number().int().min(1).max(65535) }).strict();
+
 export const serviceSchema = z
   .object({
     image,
@@ -27,7 +30,9 @@ export const serviceSchema = z
     readOnly: z.boolean().optional(),
     capDropAll: z.boolean().optional(),
     pidsLimit: z.number().int().min(16).max(32768).optional(),
+    expose: exposeSchema.optional(),
   })
   .strict()
-  .refine(s => Object.keys(s.bindings).every(k => !(k in s.env) && !(k in s.secrets)), 'Binding keys must not overlap env or secrets');
+  .refine(s => Object.keys(s.bindings).every(k => !(k in s.env) && !(k in s.secrets)), 'Binding keys must not overlap env or secrets')
+  .refine(s => !s.expose || s.port !== undefined, { path: ['expose'], message: 'expose needs port' });
 export type ServiceSpec = z.infer<typeof serviceSchema>;

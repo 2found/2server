@@ -11,7 +11,7 @@ workloads, prefer named App files, including extension templates.
 - [Provisioning](#provisioning)
 - [Host security baseline](#host-security-baseline)
 - [Cache and optional extensions](#cache-and-optional-extensions)
-- [Single-VM availability](#single-vm-availability)
+- [Availability](#availability)
 - [Advanced and legacy operations](#advanced-and-legacy-operations)
 - [PostgreSQL, Redis and NATS](#postgresql-redis-and-nats)
 
@@ -106,7 +106,8 @@ manifest's ownership comment. Conflicting A/AAAA/CNAME records are rejected.
 TXT/MX and unrelated rules are retained. Zone-wide Full (strict) is displayed
 in the plan; ensure all other origins in that zone support it before applying.
 
-One manifest name owns one VM. Keep all its managed domains in the file.
+One manifest name owns one cluster: a master VM and optional
+[workers](cluster.md). A plain server is a cluster of one. Keep all its managed domains in the file.
 Automatic hostname deletion is deliberately rejected; retire DNS/cache records
 and adjust ownership state as a reviewed operation. Do not declare the same
 host in the legacy Caddyfile and the managed manifest.
@@ -399,13 +400,14 @@ Removing a template from a manifest does not uninstall it. Use scoped retirement
 see [template operations](../skills/2server/references/extensions.md).
 Legacy `extensions.monitoring` and `extensions.imageProxy` remain supported.
 
-## Single-VM availability
+## Availability
 
 See [the reliability runbook](reliability.md) for continuous Caddy health
 checks, app drain/stop settings, Redis/NATS durability, runtime alerts, failure
 recovery and capacity. Two service replicas can survive one app process failure
 while the VM remains available. Defaults do not silently increase replica count.
-This is not host-level HA; stateful services and monitoring still share one VM.
+This is not host-level HA; stateful services, Caddy and monitoring still share the
+master.
 
 ## Advanced and legacy operations
 
@@ -459,7 +461,7 @@ generations. Worker replicas must support concurrent consumers; a worker rollout
 stops the previous generation first. Rollback uses the saved replica count,
 image and readiness contract, and the resource command updates the manifest.
 
-This is not a Kubernetes scheduler. `create pod APP` adds one replica;
+Placement is explicit; this is not a scheduler. `create pod APP` adds one replica;
 `update pod CONTAINER` and `reload pod CONTAINER` replace the owning app generation;
 `delete pod CONTAINER` scales the owner down by one, replacing its generation so
 Caddy cannot retain a deleted upstream. Only active, declared app pods can be

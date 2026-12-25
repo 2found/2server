@@ -1,10 +1,12 @@
-# Availability on one VM
+# Availability
 
 2server provides process restart, health-aware routing, guarded deployments and
-local persistent recovery. It does **not** provide host-level HA: losing the VM,
-its disk or network takes down the edge, databases and monitoring together.
-Running Sentinel or a NATS quorum on this same VM would not remove that failure
-domain. No extra VM, quorum or automatic database promotion is provisioned.
+local persistent recovery. It does **not** provide high availability: losing the
+master takes down the edge, databases and monitoring together.
+[Workers](cluster.md) you add protect stateless Apps from losing a worker.
+Running Sentinel or a NATS quorum on the master would not remove that failure
+domain. No quorum, automatic failover or automatic database promotion is
+provisioned.
 
 | Component | Implemented protection | Remaining boundary |
 | --- | --- | --- |

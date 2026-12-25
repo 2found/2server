@@ -2,11 +2,16 @@ import { remote } from "../../../shared/infrastructure/process";
 import { type Config } from "../../config/application/config";
 import { upload } from "../../domains/infrastructure/edge";
 import { assertBindingsReady } from "../../extensions/application/bindings";
+import { asSource,onMaster } from "../domain/placement";
 import { appSchema,type App } from "../domain/schema";
 import { deployCompose,rollbackCompose } from "../infrastructure/compose";
 import { deployScript,rollbackScript } from "../infrastructure/runtime";
 import { resolveEnv } from "./environment";
+import { rollbackPlaced,rolloutPlaced,usesNodes } from "./placed";
 export async function deployApp(c: Config, a: App) {
+  if (!a.compose && await usesNodes(c, a)) return rolloutPlaced(c, a);
+  // Placed on the master alone: the single-VM script, with the master's count.
+  a = onMaster(a);
   if (a.replicas) await assertBindingsReady(c, a.bindings);
   const hookSecrets = a.replicas && a.preDeploy ? await resolveEnv({name:a.name,env:{},secrets:a.preDeploy.secrets??{}},c) : '\n';
   if (a.compose) return deployCompose(c,a,await resolveEnv(a, c),hookSecrets);
@@ -32,6 +37,8 @@ export async function deployApp(c: Config, a: App) {
 }
 export async function rollbackApp(c: Config, a: App) {
   if (a.compose) return rollbackCompose(c,a);
+  if (await usesNodes(c, a)) return rollbackPlaced(c, a);
+  a = onMaster(a);
   const root = `/opt/2server/apps/${a.name}`;
   const previous = await remote(
     c,
@@ -39,5 +46,5 @@ export async function rollbackApp(c: Config, a: App) {
   );
   const prior = appSchema.parse(JSON.parse(previous));
   await remote(c, rollbackScript(c, a, prior, previous));
-  return prior;
+  return asSource(prior);
 }

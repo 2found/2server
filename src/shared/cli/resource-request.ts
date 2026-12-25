@@ -53,6 +53,7 @@ const valueFlags = [
   "--replicas",
   "--image",
   "--tail",
+  "--node",
   "--database",
   "--id",
   "--recovery",
@@ -119,6 +120,7 @@ export function parseResource(args: string[]): Request | undefined {
   if (verb === "delete" && ["app", "extension"].includes(resource)) allowed.add("purge");
   if (verb === "scale" && resource === "app") allowed.add("replicas");
   if (["logs", "get-log"].includes(verb)) allowed.add("tail");
+  if (["logs", "get-log"].includes(verb) && resource === "app") allowed.add("node");
   if (verb === "restore") {
     allowed.add("id");
     allowed.add("database");

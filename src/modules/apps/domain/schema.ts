@@ -52,7 +52,10 @@ export const appSchema = z
     }).strict().optional(),
   })
   .strict()
-  .refine(a => a.placement === undefined, {path: ['placement'], message: 'placement is not available in this version'})
+  // `replicas` equal to the master's count is the form the VM records.
+  .refine(a => !a.placement || a.replicas === 1 || a.replicas === (a.placement.master ?? 0), {path: ['replicas'], message: 'placement replaces replicas; remove replicas'})
+  .refine(a => !a.compose || !a.placement, {path: ['placement'], message: 'placement does not apply to an adopted Compose App'})
+  .refine(a => !a.volumeMounts.length || Object.keys(a.placement ?? {}).every(node => node === 'master'), {path: ['volumeMounts'], message: 'volumeMounts stay on the master; remove them or place replicas on master only'})
   .refine(a => a.labels['cloud-metadata'] === undefined || ['allow','deny'].includes(a.labels['cloud-metadata']), 'cloud-metadata label must be allow or deny')
   .refine(a => Object.keys(a.instanceEnv).every(k => !(k in a.env) && !(k in a.secrets) && !(k in a.bindings)), 'instanceEnv keys must not overlap env, secrets or bindings')
   .refine(a => Object.keys(a.bindings).every(k => !(k in a.env) && !(k in a.secrets)), 'Binding keys must not overlap env or secrets')

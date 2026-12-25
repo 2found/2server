@@ -63,6 +63,32 @@ printed `2srv connect` command.
 App rollback history starts again on the new VM. To return to an earlier image,
 deploy it by digest.
 
+## An existing Caddy and adopted Apps
+
+A server with `edge.mode: existing` and [adopted Compose Apps](operator-guide.md)
+moves with the same command.
+
+**Caddy.** The Compose project around `edge.container` moves: its project
+directory, named volumes and images. Every Compose file (included ones too), env
+file and bind mount must be inside that directory (or `/opt/2server`), and the directory must not be
+a home or system directory. Upstream files of adopted Apps belong in it too.
+Caddy must log to stderr, not to a file in data that moves. Caddy starts on the
+new VM before the switch; other services of the project start once it opens.
+
+**Adopted Apps** start from the template saved at adoption, with its external
+volumes and networks, and only the colour that serves. An App whose running image,
+route or colour differs from that template blocks the move: deploy it again first.
+`app rollback` has no previous generation on the new VM until the next deploy.
+
+**Visitors.** Only declared Domains show the maintenance page. A site you wrote by
+hand has none, so it fails while the Apps behind it are stopped. The preview names
+such hosts. Declare each as a [Domain](operator-guide.md) (`adoptDns` takes over
+its DNS record), or leave it behind: its file moves with the Caddy project, but
+its DNS record is not changed, so point it at the new VM yourself before
+`finish`.
+
+`finish` empties the Caddy project directory on the old VM with the other data.
+
 ## When a step fails
 
 Run the same command again. It continues where it stopped, also after a lost SSH
@@ -147,8 +173,9 @@ blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
 
 ## Limits
 
-- Servers with `edge.mode: existing`, adopted Compose Apps or volumes with another
-  driver than `local` cannot move yet.
+- Volumes with another driver than `local` cannot move yet.
+- `server maintenance` is not available with an existing Caddy. The move shows the
+  page itself.
 - Workloads that run outside the VM, such as Cloudflare Workers, stay where they
   are. The preview lists them.
 - If the old VM is lost between `freeze` and `open`, restore from your

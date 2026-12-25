@@ -1,9 +1,10 @@
 import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
-import type { MoveBlocker,MoveUnit } from '../../extensions/domain/move';
+import type { MoveUnit } from '../../extensions/domain/move';
 import { replicaNames } from '../domain/replicas';
 import type { App } from '../domain/schema';
 import { volumeName,type Color } from '../domain/workload';
+import { composeMoveScripts,readyLoop,type AdoptedMove } from '../infrastructure/compose-move';
 import { probe } from '../infrastructure/runtime';
 import { containerRunScript } from '../infrastructure/workload';
 
@@ -11,8 +12,15 @@ import { containerRunScript } from '../infrastructure/workload';
 // config, which may be ahead of the last deploy.
 export interface LiveApp { app: App; color: Color; release: string }
 
-export function adoptedBlocker(subject: string): MoveBlocker {
-  return {code: 'adopted', subject, reason: 'adopted Compose Apps and an existing Caddy edge cannot move yet', fix: 'This needs a later 2server version'};
+// An adopted App starts from its saved template, on the external networks and
+// volumes that template names. As for a native App, only the serving generation
+// is recreated; both colours' volumes move.
+export function adoptedMoveUnit(c: Config, o: AdoptedMove & {image: string; volumes: string[]}): MoveUnit {
+  return {
+    name: o.app.name, kind: 'app', start: 'after-open', paths: [`/opt/2server/apps/${o.app.name}`], volumes: o.volumes, timers: [],
+    images: [{ref: o.image, local: false}],
+    scripts: composeMoveScripts(c, o),
+  };
 }
 
 // The new VM starts the same colour from the copied release, so the copied edge
@@ -55,14 +63,7 @@ ${create}
 if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py; fi
 rm -f ${quote(`${root}/previous`)}`,
       verify: `for new in ${list}; do
-  ready=false
-  deadline=$((SECONDS + ${a.progressDeadlineSeconds}))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    remaining=$((deadline - SECONDS))
-    if ${probe(c, a, '$new', true)}; then ready=true; break; fi
-    sleep 2
-  done
-  [ "$ready" = true ] || { echo ${quote(`App ${a.name} failed its readiness check`)} >&2; exit 1; }
+${readyLoop(probe(c, a, '$new', true), a.progressDeadlineSeconds, a.name)}
 done`,
     },
   };

@@ -104,8 +104,10 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
       ]);
     }
 
+    // Only a server move uses the page on an existing Caddy: it names the hand-written sites it cannot cover.
+    if (c.edge.mode === "existing") throw usage("The maintenance page needs edge.mode managed; this server uses an existing Caddy");
+
     if (!o["--apply"]) {
-      if (c.edge.mode === "existing") throw usage("The maintenance page needs edge.mode managed; this server uses an existing Caddy");
       if (action === "on") {
         if (names) requireDomainNames(c, names);
         const domains = names ?? withExtensionDomains(c).domains.map((d) => d.name);

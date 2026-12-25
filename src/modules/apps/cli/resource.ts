@@ -1,5 +1,6 @@
 import { count,resourceContext } from "../../../shared/cli/resource-context";
 import { type Request } from "../../../shared/cli/resource-request";
+import { CliError } from "../../../shared/domain/errors";
 import { quote,remote } from "../../../shared/infrastructure/process";
 import { configSchema,type Config } from "../../config/application/config";
 import { saveManifest } from "../../config/infrastructure/save";
@@ -10,7 +11,9 @@ import { enabledExtensions,withExtensionDomains } from "../../extensions/applica
 import { purgeExtension,purgePlan } from "../../extensions/application/purge";
 import { extensionProject,removeStateful } from "../../extensions/application/stateful";
 import { deployApp,rollbackApp } from "../application/deploy";
+import { placedLogs,placedPods } from "../application/placed";
 import { retireApp } from "../application/retire";
+import { replicaTotal } from "../domain/placement";
 import { replicaNames } from "../domain/replicas";
 import { appSchema } from "../domain/schema";
 import { adoptCompose,composePods } from "../infrastructure/compose";
@@ -18,7 +21,8 @@ const publicApp = (a: Config["apps"][number]) => ({
   name: a.name,
   kind: a.kind,
   image: a.image,
-  replicas: a.replicas,
+  replicas: replicaTotal(a),
+  ...(a.placement ? {placement: a.placement} : {}),
   port: a.port,
   memoryMb: a.memoryMb,
   cpus: a.cpus,
@@ -27,6 +31,7 @@ const publicApp = (a: Config["apps"][number]) => ({
   secretKeys: Object.keys(a.secrets),
   runtime: a.compose ? "compose" : "docker",
 });
+const placedScale = (name: string) => new CliError('E_USAGE', `${name} has a placement; edit \`placement\` in its App file and deploy`, {exit: 2});
 export function podQueryScript(c: Config, name?: string) {
   return `docker ps -a --filter label=io.2server.owner=${c.name}${name ? ` --filter name=^/${name}$` : ""} --format '{"id":{{json .ID}},"name":{{json .Names}},"image":{{json .Image}},"status":{{json .Status}}}'`;
 }
@@ -44,6 +49,7 @@ export async function appResource(r: Request, c: Config, state: string, original
       return;
     }
     if(ext) {
+      if(options.node)throw new CliError('E_USAGE','--node applies to Apps with an image',{exit:2});
       if(ext.source)throw new Error('External apps use their source file for provider operations; VM lifecycle commands do not apply');
       if(verb==='logs') {
         const tail=count(options.tail??'100',1,10000,'--tail');
@@ -109,12 +115,17 @@ export async function appResource(r: Request, c: Config, state: string, original
     if (verb === "logs") {
       const tail = count(options.tail ?? "100", 1, 10000, "--tail");
       if (a.compose) {
+        if (options.node && options.node !== 'master') throw new CliError('E_USAGE', `${a.name} is an adopted Compose App; it runs on master only`, {exit: 2});
         const p=a.compose;
         console.log(await remote(c, `set -euo pipefail
 color=$(cat /opt/2server/apps/${a.name}/current)
 case "$color" in blue) n=${quote(p.containers.blue)};; green) n=${quote(p.containers.green)};; *) exit 1;; esac
 test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$n")" = ${quote(p.project)}
 docker logs --tail ${tail} "$n" 2>&1`));
+        return;
+      }
+      if (a.placement || options.node) {
+        console.log(await placedLogs(c, a, tail, options.node));
         return;
       }
 
@@ -128,6 +139,7 @@ docker logs --tail ${tail} "$n" 2>&1`));
     }
     if (verb === "scale") {
       if (a.compose) throw new Error("Compose pairs have one replica; native apps support scale 0..32");
+      if (a.placement) throw placedScale(a.name);
       const next = {
         ...a,
         replicas: count(options.replicas, 0, 32, "--replicas"),
@@ -164,6 +176,7 @@ docker logs --tail ${tail} "$n" 2>&1`));
     if (inspect) {
       const composeNames=new Set(c.apps.flatMap(a=>a.compose?Object.values(a.compose.containers):[]));
       const rows=(await remote(c,podQueryScript(c,name))).trim().split("\n").filter(Boolean);
+      rows.push(...await placedPods(c,podQueryScript(c,name)));
       console.log(rows.filter(row=>!composeNames.has(JSON.parse(row).name)).join("\n"));
       for (const app of c.apps.filter(a=>a.compose && (!name || Object.values(a.compose.containers).includes(name)))) console.log(await remote(c,composePods(c,app,name)));
       return;
@@ -205,17 +218,19 @@ docker logs --tail ${tail} ${quote(name!)} 2>&1`));
       );
       return;
     }
+    // A placed App names its containers alike on every node; take the largest count.
+    const podNames = (a: Config["apps"][number], color: string) =>
+      replicaNames(c, a.placement ? { ...a, replicas: Math.max(...Object.values(a.placement)) } : a, color);
     const a = c.apps.find((a) =>
-      ["blue", "green"].some((color) =>
-        replicaNames(c, a, color).includes(name!),
-      ),
+      ["blue", "green"].some((color) => podNames(a, color).includes(name!)),
     );
     if (!a) throw new Error("Pod is not in a declared app generation");
+    if (verb === "delete" && a.placement) throw placedScale(a.name);
     if (dry()) return;
     const generation = (
       await remote(c, `cat /opt/2server/apps/${a.name}/current`)
     ).trim();
-    if (!replicaNames(c, a, generation).includes(name!))
+    if (!podNames(a, generation).includes(name!))
       throw new Error("Only active-generation pods can be reconciled");
     // No resident scheduler: replace the generation to avoid dangling Caddy upstreams.
     if (verb === "delete")

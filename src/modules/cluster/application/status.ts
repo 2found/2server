@@ -1,0 +1,50 @@
+import type { CommandResult } from '../../../shared/cli/result';
+import type { Config } from '../../config/application/config';
+import { nodeRows } from '../domain/placement';
+import { openMaster } from './master';
+import { findNode } from './access';
+import { linkDown,nodeStatuses,type NodeStatus } from './nodes';
+
+const table = (rows: string[][], widths: number[]) => rows.map(row => row.map((cell, i) => cell.padEnd(widths[i] ?? 0)).join('').trimEnd());
+
+// Reads the master only: no worker is contacted.
+export async function listNodes(ssh: Config['ssh']): Promise<CommandResult> {
+  const {host: c} = await openMaster(ssh);
+  const nodes = c.cluster ? nodeRows(c.cluster) : [];
+  return {command: 'node list', server: c.name, data: {nodes}, lines: nodes.length > 1
+    ? table([['NODE', 'ADDRESS', 'ENDPOINT'], ...nodes.map(n => [n.name, n.address, n.endpoint])], [11, 13])
+    : [`${c.name} has no worker nodes. Add one: 2srv node add NAME --to FILE`]};
+}
+
+const ago = (s: number) => s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 60)}m ago` : `${Math.floor(s / 3600)}h ago`;
+function linkText(n: NodeStatus): string {
+  if (n.name === 'master') return '-';
+  if (n.handshakeSecondsAgo === undefined) return 'DOWN, never';
+  return `${linkDown(n.handshakeSecondsAgo) ? 'DOWN' : 'ok'}, ${ago(n.handshakeSecondsAgo)}`;
+}
+
+// What a sick node means for the Apps on it.
+function explain(node: NodeStatus, all: NodeStatus[]): string[] {
+  const down = linkDown(node.handshakeSecondsAgo);
+  const what = node.problem === 'unreachable' ? `${node.name} does not answer over SSH${down ? ' either' : ''}.`
+    : node.problem === 'link down' ? `${node.name} has no handshake with the master; check the UDP rule.`
+      : `The host at ${node.name}'s SSH target does not answer as this node.`;
+  const effects = node.apps.filter(a => a.wanted).map(a => {
+    const elsewhere = all.filter(n => n !== node && !n.problem && n.apps.some(o => o.name === a.name && o.running)).map(n => n.name);
+    return elsewhere.length ? `${a.name} keeps serving from ${elsewhere.join(', ')}.` : `${a.name} has no other replica that is known to run.`;
+  });
+  return ['', [what, ...effects].join(' '), ...(node.problem === 'unreachable' ? [`Remove it: 2srv node remove ${node.name} --lost --apply`] : [])];
+}
+
+export async function nodeStatus(ssh: Config['ssh'], name?: string): Promise<CommandResult> {
+  const {host: c} = await openMaster(ssh);
+  if (name && name !== 'master') findNode(c, name);
+  const all = await nodeStatuses(c);
+  const nodes = name ? all.filter(n => n.name === name) : all;
+  const sick = nodes.filter(n => n.problem);
+  return {command: 'node status', server: c.name, data: {nodes},
+    warnings: sick.map(n => `${n.name} ${n.problem === 'unreachable' ? 'is unreachable' : n.problem === 'link down' ? 'has no link to the master' : 'does not answer as this node'}`),
+    lines: [...table([['NODE', 'ADDRESS', 'LINK', 'APPS'], ...nodes.map(n =>
+      [n.name, n.address, linkText(n), n.apps.map(a => `${a.name} ${a.running}/${a.wanted}`).join(', ') || '-'])], [11, 13, 14]),
+    ...sick.flatMap(n => explain(n, all))]};
+}

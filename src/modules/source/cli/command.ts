@@ -1,3 +1,5 @@
+import { defaultNetwork,masterAddress,replicasByNode } from '../../cluster/domain/placement';
+import { resolveBindings } from '../../extensions/application/bindings';
 import { lstat,mkdir,mkdtemp,open,readdir,rm,writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -264,6 +266,8 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    const provisional=await bindWorkload(c,authoritativeApp(doc,'example/app@sha256:'+'a'.repeat(64),runtime),old);
    assertBindings(old,provisional);
    await fileOperations.resolveEnv(provisional,c);
+   // A worker reaches a service only through an exposed port: say so before any change.
+   for(const node of Object.keys(replicasByNode(provisional)))if(node!=='master')resolveBindings({...c,apps:[provisional]},provisional.bindings,node);
    if(provisional.preDeploy)await fileOperations.resolveEnv({name:provisional.name,env:{},secrets:provisional.preDeploy.secrets??{}},c);
    // Check cross-resource collisions before any registry download.
    configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),provisional]});
@@ -345,7 +349,10 @@ export async function fileCommand(args:string[]):Promise<boolean> {
      }
     }
    } else {
-    const spec=doc.kind==='Domain'?{...doc.spec,name}:structuredClone(doc.spec);
+    const spec:Record<string,any>=doc.kind==='Domain'?{...doc.spec,name}:structuredClone(doc.spec);
+    // `expose` sits beside `spec` in the file; a Service entry holds both together.
+    if(doc.kind==='Service'&&doc.expose)spec.expose=doc.expose;
+    const published=doc.kind==='Extension'&&doc.template?{...(doc.expose?{expose:doc.expose}:{})}:{};
     if(doc.kind==='Domain')await fileOperations.planSourceDomains(c,[domainSchema.parse({...doc.spec,name})]);
     if(doc.kind==='Extension') {
       // Named apps resolve their own VM namespace; legacy inputs retain global scope.
@@ -359,7 +366,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
       }
     }
     if(doc.kind==='Extension'&&doc.template) {
-      const preview=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{})}}});
+      const preview=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}});
       const generated=extensionFor(preview,name)?.domains?.(preview)??[];
       // Generated template domains are extension-owned, so inspect separately
       // from configSchema's user-domain collision check during reconciliation.
@@ -383,10 +390,14 @@ export async function fileCommand(args:string[]):Promise<boolean> {
       const locked=doc.kind==='Service'?['dataPath']:(extDoc?.immutable??[]);
       for(const field of locked)if((existing as Record<string,unknown>)[field]!==(spec as Record<string,unknown>)[field])throw new Error(`Changing ${field} requires explicit stateful data migration; refusing implicit replacement`);
     }
+    if(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template)) {
+      const entry=doc.kind==='Service'?c.extensions.services[name]:c.extensionApps[name], was=entry?.expose?.cluster, now=doc.expose?.cluster;
+      if(was!==now)console.log(`${name}: ${now?`publish port ${now} on the cluster address ${masterAddress(c.cluster?.cidr??defaultNetwork.cidr)} (not on the internet)`:'stop publishing on the cluster address'}${entry?`\nRestarts ${name} once.`:''}`);
+    }
     console.log(JSON.stringify({before:redacted(existing??null),after:redacted(spec),...(named&&(configFiles||c.extensionApps[name]?.configFiles)?{configFiles:{before:configFileSummary(c.extensionApps[name]?.configFiles)??null,after:configFileSummary(configFiles)??null}}:{})},null,2));
     if(doc.kind==='Extension'&&doc.template) {
       if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw new Error('Cannot change an installed app template');
-      const updated=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{})}}});
+      const updated=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}});
       const capability=extensionFor(updated,name)?.sourceDeployment;
       if(capability) {
         const input={path,document:doc,config:updated};

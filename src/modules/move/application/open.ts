@@ -3,9 +3,11 @@ import { CliError } from '../../../shared/domain/errors';
 import type { Config } from '../../config/application/config';
 import { connection } from '../../control/infrastructure/connection';
 import { findConnection } from '../../control/infrastructure/files';
-import { afterOpen,plural,sameMachine,secondsBetween,startOrder,stripIdentity,unitTimers } from '../domain/steps';
+import { afterOpen,linkOf,plural,secondsBetween,startOrder,stripIdentity,unitTimers } from '../domain/steps';
+import { sameMachine } from '../../server/domain/schema';
 import { domainAuth,domainsOf,openTime,save,tombstone,unlock,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
+import { linkWorkers,startWorkers,workerPeers } from './workers';
 import { withExtensionDomains } from '../../extensions/application/registry';
 
 type Ssh = Config['ssh'];
@@ -27,12 +29,15 @@ export async function pointConnection(to: Ssh, from: Ssh): Promise<void> {
 export async function open(m: MoveRun): Promise<string> {
   const token = m.journal.lockToken!;
   await ops.acquire(m.newHost, 'server move', ['server'], 0, token);
+  await takeMasterAddress(m);
   const openAt = await publish(m, token);
   m.journal.openedAt = openAt;
   await save(m);
   for (const unit of m.units) if (unit.scripts.open) await ops.runUnitScript(m.to, `open ${unit.name}`, unit.scripts.open);
   for (const unit of afterOpen(m.units)) await ops.runUnitScript(m.to, `start ${unit.name}`, unit.scripts.start);
   await ops.setTimers(m.to, unitTimers(m.units), true);
+  // Published and writable: now the workers may turn to it.
+  if (m.target.cluster) await startWorkers(m, await linkWorkers(m, m.to, m.target.cluster.publicKey));
   if (domainsOf(m.to).length) await withSecrets(m, () => ops.clearMaintenance(m.to));
   m.journal.measured.downtimeSeconds = secondsBetween(m.journal.frozenAt!, ops.now());
   await save(m);
@@ -44,6 +49,16 @@ export async function open(m: MoveRun): Promise<string> {
   await save(m);
   await unlock(m.newHost, token);
   return `new VM accepts writes since ${openAt}`;
+}
+
+// Workers keep dialling `.1`; only the endpoint and key behind it change.
+async function takeMasterAddress(m: MoveRun): Promise<void> {
+  const cluster = m.snapshot.config.cluster;
+  if (!cluster) return;
+  const link = linkOf(m.snapshot.config);
+  const {publicKey} = await ops.ensureLinkHost(m.to, {address: link.old, port: link.port, cidr: link.cidr});
+  await ops.setLinkPeers(m.to, workerPeers(m.from));
+  m.target = {...m.target, cluster: {...cluster, endpoint: m.to.originIp!, publicKey}};
 }
 
 async function publish(m: MoveRun, token: string): Promise<string> {

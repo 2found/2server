@@ -1,3 +1,4 @@
+import { remote } from '../../../shared/infrastructure/process';
 import { clearMaintenance,readMaintenance,setMaintenance } from '../../domains/application/maintenance';
 import { applyOriginSwitch,planOriginSwitch,revertOriginSwitch,waitForMarker } from '../../domains/application/switch';
 import { resolveOrigin } from '../../domains/infrastructure/origin';
@@ -19,5 +20,6 @@ export const moveOperations = {
   acquire, release, fetchSnapshot, fetchRevision, storeSnapshot, saveConnection,
   setup, resolveOrigin, verifyPublic, extensionAuth,
   ensureLinkHost, setLinkPeers, waitForHandshake, removeLink,
+  workerScript: remote,
   now: () => new Date().toISOString(),
 };

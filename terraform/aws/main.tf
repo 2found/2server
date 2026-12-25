@@ -60,17 +60,14 @@ resource "aws_security_group" "main" {
     protocol    = "tcp"
     cidr_blocks = var.ssh_cidrs
   }
-  ingress {
-    from_port   = 80
-    to_port     = 80
-    protocol    = "tcp"
-    cidr_blocks = var.web_cidrs
-  }
-  ingress {
-    from_port   = 443
-    to_port     = 443
-    protocol    = "tcp"
-    cidr_blocks = var.web_cidrs
+  dynamic "ingress" {
+    for_each = var.worker ? [] : [80, 443]
+    content {
+      from_port   = ingress.value
+      to_port     = ingress.value
+      protocol    = "tcp"
+      cidr_blocks = var.web_cidrs
+    }
   }
   egress {
     from_port   = 0
@@ -113,6 +110,11 @@ output "name" { value = var.name }
 output "ssh_host" { value = aws_eip.main.public_ip }
 
 # https://www.cloudflare.com/ips-v4/ — review changes before applying.
+variable "worker" {
+  description = "A worker node serves no public traffic: leave ports 80 and 443 closed."
+  type        = bool
+  default     = false
+}
 variable "web_cidrs" {
   type    = list(string)
   default = ["173.245.48.0/20", "103.21.244.0/22", "103.22.200.0/22", "103.31.4.0/22", "141.101.64.0/18", "108.162.192.0/18", "190.93.240.0/20", "188.114.96.0/20", "197.234.240.0/22", "198.41.128.0/17", "162.158.0.0/15", "104.16.0.0/13", "104.24.0.0/14", "172.64.0.0/13", "131.0.72.0/22"]

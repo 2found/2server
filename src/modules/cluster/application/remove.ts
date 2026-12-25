@@ -1,0 +1,162 @@
+// `node remove` and `node replace`: replicas leave first, then the host.
+import type { CommandResult } from '../../../shared/cli/result';
+import { progress } from '../../../shared/cli/output';
+import { CliError } from '../../../shared/domain/errors';
+import type { App } from '../../apps/domain/schema';
+import type { Config } from '../../config/application/config';
+import { sameMachine } from '../../server/domain/schema';
+import { nextAddress,replicasByNode } from '../domain/placement';
+import type { ClusterNode } from '../domain/schema';
+import { cleanScript,forgetNodeScript,script } from '../infrastructure/host';
+import { onHost,unsavedKey } from './access';
+import { joinHost,network,peer,planJoin,type NodeHost } from './join';
+import { changeCluster,commitCluster,openMaster,type Master } from './master';
+import { findNode,nodeGuard } from './access';
+import { clusterOperations as ops } from './operations';
+
+// Placement may still name a node that was already removed; it runs nothing.
+const running = (c: Config, a: App) => Object.entries(replicasByNode(a))
+  .filter(([name, count]) => count && (name === 'master' || c.cluster?.nodes.some(n => n.name === name)));
+const total = (c: Config, a: App) => running(c, a).reduce((sum, [, count]) => sum + count, 0);
+const replicas = (count: number) => `${count} replica${count === 1 ? '' : 's'}`;
+const names = (apps: App[]) => apps.map(a => a.name);
+
+export interface RemoveOptions { ssh: Config['ssh']; name: string; allowOutage?: string[]; lost: boolean; apply: boolean }
+
+// An App with no replica elsewhere stops serving, so its name has to be typed.
+function assertOutage(c: Config, node: string, apps: App[], allowed: string[] | undefined, lost: boolean): void {
+  const last = names(apps.filter(a => total(c, a) === replicasByNode(a)[node])).sort();
+  const given = [...new Set(allowed ?? [])].sort();
+  if (last.join() === given.join()) return;
+  const flags = `${lost ? ' --lost' : ''}`;
+  if (!last.length) throw new CliError('E_USAGE', `--allow-outage is not needed: every App on ${node} keeps a replica elsewhere`, {exit: 2});
+  throw new CliError('E_LAST_REPLICA', `${last.join(', ')} ${last.length === 1 ? 'runs' : 'run'} only on ${node}`, {exit: 3, details: {apps: last},
+    hint: `Give ${last.length === 1 ? 'it' : 'them'} a replica elsewhere, or accept the outage: 2srv node remove ${node}${flags} --allow-outage ${last.join(',')} --apply`});
+}
+
+async function reach(c: Config, node: ClusterNode): Promise<void> {
+  try { await ops.remote(onHost(c, node.ssh), script('', nodeGuard(c, node))); }
+  catch {
+    throw new CliError('E_NODE_UNREACHABLE', `${node.name} does not answer as this node; nothing was changed`,
+      {exit: 4, retryable: true, hint: `If the VM is gone: 2srv node remove ${node.name} --lost --apply`});
+  }
+}
+
+// Best effort: the node leaves the cluster either way, so the operator is told what stays.
+const left = (node: ClusterNode) => `${node.name} at ${node.endpoint} keeps App env files, copied registry logins and its WireGuard key, and may keep containers. Wipe or delete that VM.`;
+async function retireHost(c: Config, node: ClusterNode): Promise<string | undefined> {
+  const host = onHost(c, node.ssh);
+  try {
+    await ops.remote(host, cleanScript(c.name, nodeGuard(c, node)));
+    await ops.removeLink(host);
+    return undefined;
+  } catch { return `could not be cleaned: ${left(node)}`; }
+}
+
+// Only after the commit: until then a rerun has to recognise the host.
+async function forgetHost(c: Config, node: ClusterNode): Promise<string | undefined> {
+  try { await ops.remote(onHost(c, node.ssh), forgetNodeScript(nodeGuard(c, node))); return undefined; }
+  catch { return `${node.name} at ${node.endpoint} still has /opt/2server/node.json; delete it before reusing that VM.`; }
+}
+
+// App by App, so an interrupted run says what is left and continues where it stopped.
+async function moveApps(apps: App[], move: (a: App) => Promise<void>): Promise<void> {
+  const moved: string[] = [];
+  for (const a of apps) {
+    try { await move(a); }
+    catch (error) {
+      if (!moved.length) throw error;
+      const rest = names(apps.slice(moved.length));
+      throw new CliError('E_PARTIAL', `${a.name}: ${error instanceof Error ? error.message : 'the step failed'}`,
+        {exit: 5, details: {moved, left: rest}, hint: `Moved: ${moved.join(', ')}; left: ${rest.join(', ')}. Run the same command again.`});
+    }
+    moved.push(a.name);
+  }
+}
+
+function planRemove(m: Master, o: RemoveOptions) {
+  const node = findNode(m.host, o.name), apps = ops.placedApps(m.host, o.name);
+  assertOutage(m.host, o.name, apps, o.allowOutage, o.lost);
+  return {node, apps};
+}
+
+export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
+  const base = {command: 'node remove'};
+  if (!o.apply) {
+    const m = await openMaster(o.ssh), {node, apps} = planRemove(m, o);
+    if (!o.lost) await reach(m.host, node);
+    return {...base, server: m.host.name, data: {node: o.name, apps: names(apps), lost: o.lost, applied: false}, lines: [
+      `Remove ${o.name} from ${m.host.name}`,
+      ...apps.map(a => {
+        const here = replicasByNode(a)[o.name]!, elsewhere = running(m.host, a).map(([n]) => n).filter(n => n !== o.name);
+        return `  ${a.name.padEnd(9)}${here} of ${replicas(total(m.host, a))} runs there; ${elsewhere.length ? `${elsewhere.join(', ')} keeps serving` : 'it stops serving'}`;
+      }),
+      ...(apps.length ? [] : ['  No App runs there.']),
+      o.lost ? `  The host is not cleaned: ${left(node)}` : '  Removes this server\'s containers, App env files and link there. Volumes and images stay.',
+      'Nothing changed. Pass --apply to run it.',
+    ]};
+  }
+  return changeCluster(o.ssh, 'node remove', async m => {
+    const {node, apps} = planRemove(m, o), c = m.host;
+    if (!o.lost) await reach(c, node);
+    await moveApps(apps, async a => {
+      await ops.relocateReplicas(c, a, node, undefined);
+      progress(`${a.name.padEnd(9)}${o.name} drained`);
+    });
+    const nodes = c.cluster!.nodes.filter(n => n.name !== o.name);
+    await ops.setLinkPeers(c, nodes.map(n => peer(n, c.cluster!.port)));
+    let warning = o.lost ? left(node) : await retireHost(c, node);
+    progress('link     closed');
+    await commitCluster(m, {...c.cluster!, nodes});
+    if (!warning) warning = await forgetHost(c, node);
+    const listed = names(apps).join(', ');
+    return {...base, server: c.name, data: {node: o.name, apps: names(apps), lost: o.lost, applied: true}, warnings: warning ? [warning] : [],
+      lines: [`Removed ${o.name}.${apps.length ? ` Take it out of placement in: ${listed}. A deploy that still names it is refused.` : ''}`,
+        ...(warning ? [`Warning: ${warning}`] : [])]};
+  });
+}
+
+export interface ReplaceOptions { ssh: Config['ssh']; name: string; target: NodeHost; endpoint?: string; apply: boolean }
+
+// The new host gets the next free address while the old one still holds its own.
+async function planReplace(m: Master, o: ReplaceOptions) {
+  const old = findNode(m.host, o.name);
+  if (sameMachine(old.ssh, o.target.ssh)) throw new CliError('E_NODE_IN_USE', `That SSH target is ${o.name} itself`,
+    {exit: 3, hint: `To repair its link: 2srv node add ${o.name} --to FILE --apply`});
+  const address = nextAddress(network(m.host).cidr, m.host.cluster);
+  const join = await planJoin(m, o.name, o.target, o.endpoint, address);
+  return {old, join, apps: ops.placedApps(m.host, o.name)};
+}
+
+export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
+  const base = {command: 'node replace'};
+  if (!o.apply) {
+    const m = await openMaster(o.ssh), {old, join, apps} = await planReplace(m, o);
+    return {...base, server: m.host.name, data: {node: join.node.name, address: join.node.address, endpoint: join.node.endpoint, apps: names(apps), applied: false}, lines: [
+      `Replace ${o.name} (${old.endpoint}) with ${join.node.endpoint} (${join.osName}) in ${m.host.name}`,
+      `  Sets up the new host as ${o.name} at ${join.node.address}`,
+      ...apps.map(a => `  ${a.name.padEnd(9)}${replicas(replicasByNode(a)[o.name]!)} move: started on the new host first, then traffic switches`),
+      '  Then removes this server\'s containers, App env files and link from the old host.',
+      ...unsavedKey(m.host, o.name, o.target.ssh),
+      'Nothing changed. Pass --apply to run it.',
+    ]};
+  }
+  return changeCluster(o.ssh, 'node replace', async m => {
+    const {old, join, apps} = await planReplace(m, o), c = m.host;
+    const joined = await joinHost(m, join, c.cluster!.nodes);
+    progress(`host     ${join.node.endpoint} ready, linked as ${join.node.address}`);
+    const nodes = c.cluster!.nodes.map(n => n.name === o.name ? joined.node : n);
+    const next: Config = {...c, cluster: {...joined.cluster, nodes}};
+    await moveApps(apps, async a => {
+      await ops.relocateReplicas(next, a, old, joined.node);
+      progress(`${a.name.padEnd(9)}${replicas(replicasByNode(a)[o.name]!)} started on the new host, traffic switched, old one drained`);
+    });
+    await ops.setLinkPeers(c, nodes.map(n => peer(n, joined.cluster.port)));
+    let warning = await retireHost(c, old);
+    progress(warning ? `old      ${old.endpoint} not cleaned` : `old      ${old.endpoint} cleaned`);
+    await commitCluster(m, {...joined.cluster, nodes});
+    if (!warning) warning = await forgetHost(c, old);
+    return {...base, server: c.name, data: {node: o.name, address: join.node.address, endpoint: join.node.endpoint, apps: names(apps), applied: true},
+      warnings: warning ? [warning] : [], lines: [`Replaced ${o.name}. App files do not change.`, ...(warning ? [`Warning: ${warning}`] : [])]};
+  });
+}

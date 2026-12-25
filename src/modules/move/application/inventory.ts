@@ -1,22 +1,27 @@
 import { quote,remote } from '../../../shared/infrastructure/process';
-import { adoptedBlocker,appMoveUnit } from '../../apps/application/move';
+import { adoptedMoveUnit,appMoveUnit } from '../../apps/application/move';
 import { replicaNames } from '../../apps/domain/replicas';
 import { appSchema,type App } from '../../apps/domain/schema';
 import type { Color } from '../../apps/domain/workload';
+import { savedComposeScript,type SavedCompose } from '../../apps/infrastructure/compose-move';
 import type { Config } from '../../config/application/config';
+import { anonymous,existingEdge,inside,unique,type EdgeFacts,type VmContainer } from '../../domains/application/edge-move';
+import { edgeReadScript } from '../../domains/infrastructure/edge-move';
 import { orderedExtensions } from '../../extensions/application/bindings';
 import { extensionMove,withTimers,type MoveProbe } from '../../extensions/application/move';
 import { extensionForCliName,withExtensionDomains } from '../../extensions/application/registry';
 import type { MoveBlocker,MoveInventory,MoveUnit } from '../../extensions/domain/move';
+import { sharedPaths,unsafePath } from '../domain/trees';
 
 export const inventoryOperations = { remote };
 
 // What the old VM holds, read once. Env values and secret files are never read.
-interface OldVm {
+interface OldVm extends EdgeFacts {
   paths: string[];
   bundles: {path: string; images: {ref: string; local: boolean}[]}[];
   timers: Record<string, string>;
-  containers: {name: string; running: boolean; labels: Record<string, string>; mounts: {name: string; path: string}[]}[];
+  containers: VmContainer[];
+  templates?: SavedCompose[];
   volumes: {name: string; driver: string; options: boolean; labels: Record<string, string>}[];
   hosts: string[] | 'stopped' | 'unreadable';
   retired: string[];
@@ -26,8 +31,8 @@ interface OldVm {
 const words = (items: string[]) => items.map(quote).join(' ');
 const jsonLines = (key: string) => `jq -R . | jq -s '{${key}: .}'`;
 
-function readScript(c: Config, roots: string[], paths: string[], timers: string[], apps: string[]) {
-  const edge = quote(c.edge.container);
+function readScript(c: Config, roots: string[], paths: string[], timers: string[]) {
+  const edge = quote(c.edge.container), apps = c.apps.map(a => a.name);
   return `set -Eeuo pipefail
 {
 for p in ${words(paths)}; do if [ -e "$p" ]; then printf '%s\\n' "$p"; fi; done | ${jsonLines('paths')}
@@ -47,12 +52,17 @@ done | jq -s '{timers: (add // {})}'
 { docker ps -aq | xargs -r docker inspect 2>/dev/null || true; } | jq -s '{containers: (add // [] | map({
   name: (.Name | ltrimstr("/")), running: .State.Running,
   labels: ((.Config.Labels // {}) | with_entries(select(.key | startswith("io.2server.") or startswith("com.docker.compose.")))),
-  mounts: [.Mounts[]? | select(.Type == "volume") | {name: .Name, path: .Destination}]}))}'
+  mounts: [.Mounts[]? | select(.Type == "volume") | {name: .Name, path: .Destination}],
+  binds: [.Mounts[]? | select(.Type == "bind") | {source: .Source, path: .Destination}],
+  image: .Config.Image, networks: ((.NetworkSettings.Networks // {}) | keys),
+  health: (.State.Health.Status // ""),
+  restart: (.HostConfig.RestartPolicy | if .Name == "on-failure" and .MaximumRetryCount > 0 then "on-failure:\\(.MaximumRetryCount)" elif (.Name // "") == "" then "no" else .Name end)}))}'
 { docker volume ls -q | xargs -r docker volume inspect 2>/dev/null || true; } | jq -s '{volumes: (add // [] | map({
   name: .Name, driver: .Driver, options: (((.Options // {}) | length) > 0), labels: (.Labels // {})}))}'
 if [ "$(docker inspect -f '{{.State.Running}}' ${edge} 2>/dev/null || true)" = true ]; then
   docker exec ${edge} caddy adapt --config ${quote(c.edge.configPath)} --adapter caddyfile 2>/dev/null \\
-    | jq '{hosts: ([.apps.http.servers[]?.routes[]?.match[]?.host[]?] | unique)}' || echo '{"hosts":"unreadable"}'
+    | jq '{hosts: ([.apps.http.servers[]?.routes[]?.match[]?.host[]?] | unique),
+      logFiles: [.logging.logs[]?.writer | select(.output == "file") | .filename]}' || echo '{"hosts":"unreadable"}'
 else
   echo '{"hosts":"stopped"}'
 fi
@@ -66,12 +76,11 @@ for a in ${words(apps)}; do
   if [ -z "$release" ] || [ ! -f "$file" ] || [ ! -f "$root/releases/$release/app.env" ]; then file="$root/$color.json"; release=; fi
   jq --arg name "$a" --arg color "$color" --arg release "$release" '{name: $name, color: $color, release: $release, app: .}' "$file"
 done | jq -s '{apps: .}'
+${savedComposeScript(c.apps.filter(a => a.compose))}
+${c.edge.mode === 'existing' ? edgeReadScript(c.edge.container) : ''}
 } | jq -s add`;
 }
 
-const unique = <T>(items: T[]) => [...new Set(items)];
-const anonymous = (volume: string) => /^[0-9a-f]{64}$/.test(volume);
-const inside = (path: string | undefined, root: string) => !!path && (path === root || path.startsWith(root + '/'));
 
 // Everything a master move carries from the VM `from` reaches to the one `to`
 // reaches, in dependency order, and what stops it. Reads only, except that
@@ -89,17 +98,12 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
     const kind = from.extensions.services?.[ext.name] ? 'service' as const : 'template' as const;
     templates.push({unit: {...answer.unit, name: ext.name, kind}, blockers: answer.blockers, probe: answer.probe});
   }
-  if (from.edge.mode === 'existing') blockers.push(adoptedBlocker('edge'));
-  const adopted = from.apps.filter(a => a.compose);
-  blockers.push(...adopted.map(a => adoptedBlocker(a.name)));
-  const apps = from.apps.filter(a => !a.compose);
-
+  const existing = from.edge.mode === 'existing';
   const appRoot = (a: App) => `/opt/2server/apps/${a.name}`;
   const vm = JSON.parse(await inventoryOperations.remote(from, readScript(from,
     templates.map(t => t.unit.paths[0]),
-    unique([...templates.flatMap(t => t.unit.paths), ...apps.map(appRoot)]),
-    templates.flatMap(t => t.unit.timers),
-    apps.map(a => a.name)))) as OldVm;
+    unique([...templates.flatMap(t => t.unit.paths), ...from.apps.map(appRoot)]),
+    templates.flatMap(t => t.unit.timers)))) as OldVm;
 
   // A unit's volumes are the named ones its containers mount, and those labelled
   // as its own that nothing mounts now (a parked colour, removed receivers).
@@ -112,6 +116,27 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
     ]).filter(name => !anonymous(name));
   };
   const units: MoveUnit[] = [], claimed = new Set<string>();
+  const appContainers = from.apps.flatMap(a => a.compose ? Object.values(a.compose.containers) : []);
+  const edgeMove = existing ? existingEdge(from, vm.containers, vm, {shared: sharedPaths, apps: appContainers}) : undefined;
+  // Its directories must be ones a move may write and later delete.
+  const add = (unit: MoveUnit) => {
+    for (const path of unit.paths) {
+      const reason = unsafePath(path);
+      if (reason) blockers.push({code: 'unsafe-path', subject: unit.name, reason: `its directory ${path} is ${reason}`, fix: 'Move it to a directory of its own, then rerun'});
+    }
+    unit.paths = unit.paths.filter(path => !unsafePath(path));
+    units.push(unit);
+  };
+  const addEdge = (start: MoveUnit['start']) => {
+    for (const {unit, containers} of edgeMove?.parts.filter(p => p.unit.start === start) ?? []) {
+      carry(unit, containers, () => false);
+      add(unit);
+    }
+  };
+  for (const name of edgeMove?.claimed ?? []) claimed.add(name);
+  blockers.push(...edgeMove?.blockers ?? []);
+  notes.push(...edgeMove?.notes ?? []);
+  addEdge('before-open');
 
   for (const {unit, blockers: own, probe: check} of templates) {
     const root = unit.paths[0], bundle = vm.bundles.find(b => b.path === root);
@@ -122,14 +147,46 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
     carry(unit, containers, labels => projects.includes(labels['com.docker.compose.project']));
     unit.paths = unique(unit.paths.filter(p => vm.paths.includes(p)));
     unit.images = bundle.images.filter((image, i) => bundle.images.findIndex(x => x.ref === image.ref) === i);
-    units.push(withTimers(unit, vm.timers));
+    add(withTimers(unit, vm.timers));
     blockers.push(...own);
     if (check) probes.push(check);
   }
+  addEdge('after-open');
 
-  for (const desired of apps) {
+  // An adopted App's upstream file is a file: it travels inside a directory that
+  // already moves, the edge's or a shared one.
+  const directories = [...sharedPaths, ...units.filter(u => u.name === 'edge').flatMap(u => u.paths)];
+  const adoptedUnit = (desired: App, live: OldVm['apps'][number]) => {
+    const app = appSchema.safeParse(live.app), saved = vm.templates?.find(t => t.name === desired.name);
+    const redeploy = (reason: string) => blockers.push({code: 'app-release', subject: desired.name, reason, fix: `Deploy ${desired.name} again, then rerun`});
+    const compose = app.data?.compose;
+    if (!app.success || !compose) return redeploy('the release it serves cannot be read');
+    const image = saved?.services[compose.services[live.color]]?.image;
+    if (!saved || saved.owner !== from.name || saved.app !== desired.name || !image) return redeploy('its saved Compose template cannot be read');
+    const containers = vm.containers.filter(c => Object.values(compose.containers).includes(c.name));
+    for (const c of containers) claimed.add(c.name);
+    if (saved.current !== live.color || !saved.sameImage || !saved.route || !containers.some(c => c.name === compose.containers[live.color] && c.running))
+      return redeploy('what the VM serves differs from its saved Compose template');
+    if (!directories.some(d => inside(compose.upstreamFile, d))) blockers.push({code: 'app-upstream', subject: desired.name,
+      reason: `its upstream file ${compose.upstreamFile} is outside the directories that move`, fix: 'Keep upstream files in the Caddy project directory, then rerun'});
+    const unit = adoptedMoveUnit(from, {app: app.data, color: live.color, image, networks: Object.values(saved.networks), volumes: [],
+      restart: Object.fromEntries(containers.map(c => [c.name, c.restart ?? 'no']))});
+    carry(unit, containers, () => false);
+    unit.volumes = unique([...Object.values(saved.volumes).filter(name => vm.volumes.some(v => v.name === name)), ...unit.volumes]);
+    unit.paths = unit.paths.filter(p => vm.paths.includes(p));
+    add(unit);
+  };
+
+  for (const desired of from.apps) {
     const live = vm.apps.find(a => a.name === desired.name);
-    if (!live) { notes.push(`${desired.name}: not deployed on this VM; nothing of it moves`); continue; }
+    if (!live) {
+      // Running but never adopted here: nothing would start it on the new VM.
+      if (desired.compose && vm.containers.some(c => c.running && Object.values(desired.compose!.containers).includes(c.name)))
+        blockers.push({code: 'app-release', subject: desired.name, reason: 'its containers run, but this VM has no record that it was adopted', fix: `Adopt ${desired.name} again, then rerun`});
+      else notes.push(`${desired.name}: not deployed on this VM; nothing of it moves`);
+      continue;
+    }
+    if (desired.compose) { adoptedUnit(desired, live); continue; }
     const app = appSchema.safeParse(live.app);
     if (!live.release || !app.success) {
       blockers.push({code: 'app-release', subject: desired.name, reason: 'the release it serves cannot be read', fix: `Deploy ${desired.name} again, then rerun`});
@@ -142,7 +199,7 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
     for (const c of containers) claimed.add(c.name);
     carry(unit, containers, mine);
     unit.paths = unit.paths.filter(p => vm.paths.includes(p));
-    units.push(unit);
+    add(unit);
   }
 
   for (const volume of unique(units.flatMap(u => u.volumes))) {
@@ -153,15 +210,14 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
 
   // What 2server does not manage would silently stop existing with the old VM.
   const edgeProject = vm.containers.find(c => c.name === from.edge.container)?.labels['com.docker.compose.project'];
-  const adoptedNames = adopted.flatMap(a => Object.values(a.compose!.containers));
   for (const c of vm.containers) {
     const project = c.labels['com.docker.compose.project'];
-    if (claimed.has(c.name) || adoptedNames.includes(c.name)
+    if (claimed.has(c.name) || appContainers.includes(c.name)
       || c.name === from.edge.container || (edgeProject && project === edgeProject)) continue;
     if (!c.running && c.labels['io.2server.owner'] !== from.name) { if (!leaveBehind.includes(`container:${c.name}`)) notes.push(`stopped container ${c.name} is not managed by 2server; it does not move`); continue; }
     if (!c.running) continue;
     if (c.labels['io.2server.owner'] === from.name) notes.push(`container ${c.name} is not part of the config; it does not move`);
-    else blockers.push({code: 'unmanaged-container', subject: `container:${c.name}`, reason: 'a running container 2server does not manage', fix: `Deploy it as an App, or pass --leave-behind container:${c.name}`});
+    else blockers.push({code: 'unmanaged-container', subject: `container:${c.name}`, reason: 'a running container 2server does not manage', fix: `Adopt it or deploy it as an App, or pass --leave-behind container:${c.name}`});
   }
   if (vm.hosts === 'unreadable') blockers.push({code: 'edge-unreadable', subject: 'edge', reason: 'the Caddy config cannot be read, so its hosts are unknown', fix: 'Fix the Caddyfile and reload Caddy'});
   else if (vm.hosts === 'stopped') {
@@ -172,10 +228,12 @@ export async function moveInventory(from: Config, to: Config, leaveBehind: strin
   else {
     const {domains} = withExtensionDomains(from), known = new Set(domains.flatMap(d => d.hosts));
     // The move waits until every domain answers, so one without a site would hold it after the stop.
-    for (const d of domains) if (!d.hosts.every(h => (vm.hosts as string[]).includes(h)))
+    for (const d of domains) if (!d.hosts.every(h => (vm.hosts as string[]).includes(h)) || (existing && !vm.sites?.includes(d.name)))
       blockers.push({code: 'unpublished-domain', subject: `domain:${d.name}`, reason: 'configured, but the web server does not serve it', fix: 'Deploy it, or remove it from the server'});
     for (const host of vm.hosts) if (!known.has(host))
-      blockers.push({code: 'unmanaged-host', subject: `host:${host}`, reason: 'served by a Caddy site that is not a declared Domain', fix: `Declare it as a Domain, or pass --leave-behind host:${host}`});
+      blockers.push({code: 'unmanaged-host', subject: `host:${host}`,
+        reason: `served by a Caddy site that is not a declared Domain${existing ? ', so it has no maintenance page and fails while Apps are down' : ''}`,
+        fix: `Declare it as a Domain (adoptDns takes over its DNS record), or pass --leave-behind host:${host}`});
   }
   const carried = new Set(units.flatMap(u => u.volumes));
   for (const v of vm.volumes) if (v.labels['io.2server.owner'] === from.name && !carried.has(v.name))
@@ -195,5 +253,8 @@ else echo failed; fi`);
   }
 
   const left = (b: MoveBlocker) => b.code.startsWith('unmanaged-') && leaveBehind.includes(b.subject);
+  for (const {code, subject} of blockers.filter(left)) notes.push(code === 'unmanaged-container'
+    ? `${subject} is left behind: it stays on the old VM until server move finish stops it`
+    : `${subject} is left behind: ${existing ? 'it has no maintenance page, and ' : ''}its DNS record keeps pointing at the old VM, which server move finish empties`);
   return {units, blockers: blockers.filter(b => !left(b)), notes, ...(checked.length ? {checked} : {})};
 }

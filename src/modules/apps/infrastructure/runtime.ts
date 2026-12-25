@@ -28,15 +28,18 @@ export function probe(c: Config, a: App, variable: string, bounded=false) {
     ? `[ "$(${docker} inspect -f '{{.State.Health.Status}}' "${variable}")" = healthy ]`
     : httpProbe(c.edge.network, {variable: variable.replace(/^\$/, '')}, a.port, a.healthPath, 3, bounded);
 }
-export function upstreamSnippet(a: App, names: string[]) {
+// `remote` upstreams are `address:port` on other nodes: the tunnel needs longer
+// to dial, and longer to move a request off a node that went silent.
+export function upstreamSnippet(a: App, names: string[], remote: string[] = []) {
   // Quarantining the sole peer turns one request's transport error into an
   // outage. Active probes still remove an actually unready singleton, but only
   // after five 10s misses (~50s): a slow answer from a busy host is not
   // unreadiness, and lohi-app's api measured 5-9s probe latency while starved
   // (2026-10-19), which the old 4s x 3 budget read as dead. With replicas a
   // sibling absorbs the traffic, so an unready one leaves fast.
-  const single = names.length === 1;
-  return `(up_two_${a.name}) {\n  ${names.length ? `reverse_proxy ${names.map((n) => `${n}:${a.port}`).join(" ")} {
+  const targets = [...names.map((n) => `${n}:${a.port}`), ...remote];
+  const single = targets.length === 1;
+  return `(up_two_${a.name}) {\n  ${targets.length ? `reverse_proxy ${targets.join(" ")} {
     health_uri ${a.edgeHealthPath ?? a.healthPath}
     health_interval ${single ? "10s" : "5s"}
     health_timeout ${single ? "10s" : "2s"}
@@ -44,18 +47,18 @@ export function upstreamSnippet(a: App, names: string[]) {
     health_fails ${single ? 5 : 2}
     health_passes 2
     ${single ? "" : "fail_duration 10s\n    max_fails 1"}
-    lb_try_duration 3s
+    lb_try_duration ${remote.length ? "5s" : "3s"}
     lb_try_interval 250ms
     lb_retry_match method GET HEAD
     transport http {
-      dial_timeout 1s
+      dial_timeout ${remote.length ? "2s" : "1s"}
     }
   }` : 'respond "Service scaled to zero" 503'}\n}\n`;
 }
-export function deployScript(c: Config, a: App, release: string): string {
-  const root = `/opt/2server/apps/${a.name}`;
-  const snippet = `/opt/2server/edge/apps/${a.name}.caddy`;
-  const volumes=(['blue','green'] as const).flatMap(color=>replicaNames(c,a,color).map((container,i)=>{
+// Sets `mount_args` for the container named by `$new`, creating its volumes
+// unless a saved generation already owns them.
+export function mountScript(c: Config, a: App): string {
+  return (['blue','green'] as const).flatMap(color=>replicaNames(c,a,color).map((container,i)=>{
     const setup=a.volumeMounts.map(m=>{
       const name=volumeName(c,a,m.name,color)+(i?`-${i+1}`:'');
       return `if [ -f "$root/${color}.json" ] && jq -e ${quote(`(.replicas // 1) >= ${i+1} and any(.volumeMounts[]?; .name == ${JSON.stringify(m.name)})`)} "$root/${color}.json" >/dev/null; then
@@ -66,6 +69,11 @@ fi\nmount_args+=(--mount ${quote(`type=volume,src=${name},dst=${m.mountPath}${m.
     }).join('\n');
     return `if [ "$new" = ${quote(container)} ]; then\n${setup || ':'}\nfi`;
   })).join('\n');
+}
+export function deployScript(c: Config, a: App, release: string): string {
+  const root = `/opt/2server/apps/${a.name}`;
+  const snippet = `/opt/2server/edge/apps/${a.name}.caddy`;
+  const volumes=mountScript(c,a);
   return `set -Eeuo pipefail
 ${appLock(a)}
 ${runtimeHelpers(c, a)}

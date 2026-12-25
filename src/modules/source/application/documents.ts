@@ -15,6 +15,7 @@ export function parseDocument(raw:unknown):Document {
  if(d.kind==='Extension') {
   const ext=extensionForCliName(d.template??d.metadata.name);
   if(!ext) throw new Error(`Extension name must be ${extensionCliNames()} (use template with a named App)`);
+  if(d.expose&&!d.template)throw new Error('expose applies to a named template App or a Service file');
   if(!ext.acceptsWebhooks&&d.webhooks.length)throw new Error('This template does not accept webhooks');
   if(d.template && !('dataPath' in d.spec)) {
     const defaults=ext.schema.parse(d.spec) as Record<string,unknown>;

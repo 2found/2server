@@ -3,10 +3,13 @@ import type { Config } from "../../config/application/config";
 import { assertAppUnreferenced } from "../domain/retirement";
 import type { App } from "../domain/schema";
 import { appLock } from "../infrastructure/runtime";
+import { retirePlaced } from "./placed";
 
 export async function retireApp(c: Config, a: App) {
   assertAppUnreferenced(c, a);
   if (a.compose) throw new Error("Retire the adopted Caddy route and Compose pair explicitly; data-preserving adoption does not infer legacy route ownership");
+  // Workers must answer before the route goes: what stays there would keep running.
+  const placed = await retirePlaced(c, a);
   await remote(
     c,
     `set -euo pipefail
@@ -39,4 +42,5 @@ done
 rm -f /opt/2server/apps/${a.name}/current /opt/2server/apps/${a.name}/previous
 `,
   );
+  await placed?.remove();
 }

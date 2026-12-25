@@ -21,10 +21,6 @@ export const maxPageBytes = 64 * 1024;
 const off = (): MaintenanceState => ({ on: false, domains: [] });
 const usage = (message: string) => new CliError("E_USAGE", message, { exit: 2 });
 
-function requireManaged(c: Config) {
-  if (c.edge.mode === "existing")
-    throw usage("The maintenance page needs edge.mode managed; this server uses an existing Caddy");
-}
 // Extension domains (monitoring and others) are domains of the server too.
 export function requireDomainNames(c: Config, requested: string[], also: string[] = []) {
   const known = withExtensionDomains(c).domains.map((d) => d.name);
@@ -34,14 +30,13 @@ export function requireDomainNames(c: Config, requested: string[], also: string[
 }
 
 export async function readMaintenance(c: Config): Promise<MaintenanceState> {
-  if (c.edge.mode === "existing") return off();
   return JSON.parse(await maintenanceOperations.execute(c, readMaintenanceScript(c))) as MaintenanceState;
 }
 
-// Safe to run again: held domains stay held and take the latest retry, marker
+// On an existing edge this covers the managed Domains only; hand-written sites
+// keep what they serve. Safe to run again: held domains stay held and take the latest retry, marker
 // and page. `all` means every domain that is published on the edge.
 export async function setMaintenance(c: Config, options: MaintenanceOptions): Promise<MaintenanceState> {
-  requireManaged(c);
   const { retryAfterSeconds, page = maintenancePage } = options;
   const marker = options.marker ?? crypto.randomUUID().slice(0, 8);
   if (!Number.isInteger(retryAfterSeconds) || retryAfterSeconds < 1 || retryAfterSeconds > 86400)
@@ -75,7 +70,6 @@ export async function setMaintenance(c: Config, options: MaintenanceOptions): Pr
 }
 
 export async function clearMaintenance(c: Config, domains?: string[]): Promise<MaintenanceState> {
-  requireManaged(c);
   if (domains) {
     // A held domain can be restored even after it left the configuration.
     const held = domains.every((n) => withExtensionDomains(c).domains.some((d) => d.name === n))

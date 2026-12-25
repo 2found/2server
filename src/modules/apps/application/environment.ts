@@ -4,9 +4,10 @@ import { vmSecret } from "../../../shared/infrastructure/vm-secrets";
 import { type Config } from "../../config/application/config";
 import { resolveBindings } from "../../extensions/application/bindings";
 import { type App } from "../domain/schema";
-export async function resolveEnvMap(a: Pick<App, "name" | "env" | "secrets"> & { bindings?: Bindings }, c?: Config): Promise<Record<string, string>> {
+// `node` is where the container will run: a binding resolves differently there.
+export async function resolveEnvMap(a: Pick<App, "name" | "env" | "secrets"> & { bindings?: Bindings }, c?: Config, node = 'master'): Promise<Record<string, string>> {
   if (Object.keys(a.bindings ?? {}).length && !c) throw new Error('Binding resolution requires the server config');
-  const values = { ...a.env, ...(c ? resolveBindings(c, a.bindings ?? {}) : {}) };
+  const values = { ...a.env, ...(c && Object.keys(a.bindings ?? {}).length ? resolveBindings(c, a.bindings!, node) : {}) };
   for (const [key, s] of Object.entries(a.secrets)) {
     let value: string | undefined;
     if (s.provider === "env") value = process.env[s.key];
@@ -46,8 +47,8 @@ export async function resolveEnvMap(a: Pick<App, "name" | "env" | "secrets"> & {
   }
   return values;
 }
-export async function resolveEnv(a: Pick<App, "name" | "env" | "secrets"> & { bindings?: Bindings }, c?: Config): Promise<string> {
-  const values = await resolveEnvMap(a, c);
+export async function resolveEnv(a: Pick<App, "name" | "env" | "secrets"> & { bindings?: Bindings }, c?: Config, node?: string): Promise<string> {
+  const values = await resolveEnvMap(a, c, node);
   return (
     Object.entries(values)
       .map(([k, v]) => `${k}=${v}`)

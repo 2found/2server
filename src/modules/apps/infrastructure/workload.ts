@@ -29,14 +29,15 @@ else
 fi`;
 }
 // The `docker run` of one native App container, used by a deploy and by a master
-// move. `name`, `color` and `volumes` are shell words; `publish` adds `-p` ports.
-export function containerRunScript(c:Config,a:App,o:{name:string;color:string;release:string;volumes:string;publish?:string[]}):string {
+// move. `name`, `color`, `volumes` and `envFile` are shell words; `publish` adds
+// `-p` ports; `create` leaves the container stopped.
+export function containerRunScript(c:Config,a:App,o:{name:string;color:string;release:string;volumes:string;publish?:string[];envFile?:string;create?:boolean}):string {
   const root=`/opt/2server/apps/${a.name}`,health=a.healthCheck;
   const healthFlags=health?`--health-cmd ${quote(health.command.map(quote).join(' '))} --health-interval ${health.intervalSeconds}s --health-timeout ${health.timeoutSeconds}s --health-start-period ${health.startPeriodSeconds}s --health-retries ${health.failureThreshold}`:'';
-  return `docker run -d --name ${o.name} --restart unless-stopped --init --stop-timeout ${a.stopTimeoutSeconds} --network ${quote(c.edge.network)} ${(o.publish??[]).map(p=>`-p ${quote(p)} `).join('')}\
+  return `docker ${o.create?'create':'run -d'} --name ${o.name} --restart unless-stopped --init --stop-timeout ${a.stopTimeoutSeconds} --network ${quote(c.edge.network)} ${(o.publish??[]).map(p=>`-p ${quote(p)} `).join('')}\
     --label io.2server.owner=${c.name} --label io.2server.app=${a.name} --label io.2server.generation=${o.color} \
     --label io.2server.cloud-metadata=${(a.labels['cloud-metadata']==='allow')?'allow':'deny'} \
     --memory ${a.memoryMb}m --cpus ${a.cpus} --pids-limit 256 --security-opt no-new-privileges:true --cap-drop ALL \
     --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
-    ${healthFlags} ${a.capabilities.map(v=>`--cap-add ${quote(v)}`).join(' ')} ${Object.entries(a.labels).map(([k,v])=>`--label ${quote(`${k}=${v}`)}`).join(' ')} ${o.volumes} --env-file ${root}/releases/${o.release}/app.env ${quote(a.image)} ${(a.command ?? []).map(quote).join(" ")} >/dev/null`;
+    ${healthFlags} ${a.capabilities.map(v=>`--cap-add ${quote(v)}`).join(' ')} ${Object.entries(a.labels).map(([k,v])=>`--label ${quote(`${k}=${v}`)}`).join(' ')} ${o.volumes} --env-file ${o.envFile??`${root}/releases/${o.release}/app.env`} ${quote(a.image)} ${(a.command ?? []).map(quote).join(" ")} >/dev/null`;
 }

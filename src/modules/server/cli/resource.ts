@@ -1,6 +1,7 @@
 import { count,resourceContext } from "../../../shared/cli/resource-context";
 import { type Request } from "../../../shared/cli/resource-request";
 import { remote } from "../../../shared/infrastructure/process";
+import { nodeRows } from "../../cluster/domain/placement";
 import { type Config } from "../../config/application/config";
 import { provisionBackupStorage } from "../application/backup-storage";
 import { gcsBackupStorage } from "../domain/storage";
@@ -17,7 +18,10 @@ export async function serverResource(r: Request, c: Config, state: string, origi
   }
   if (resource === "vm") {
     if (inspect) {
-      emit(await vmAction(c, "get"));
+      const nodes = c.cluster && nodeRows(c.cluster);
+      // A server reached by plain SSH has no provider to ask, only its nodes.
+      if (nodes && c.ssh.kind === "ssh" && !c.vm) emit({ name: c.name, nodes });
+      else emit({ ...(await vmAction(c, "get")), ...(nodes ? { nodes } : {}) });
       return;
     }
     if (verb === "logs") {

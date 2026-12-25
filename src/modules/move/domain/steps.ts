@@ -1,10 +1,13 @@
+import { defaultNetwork,masterAddress } from '../../cluster/domain/placement';
 import type { Config } from '../../config/application/config';
 import type { MoveUnit } from '../../extensions/domain/move';
 import { moveSteps,type MoveJournal,type MoveStep } from './journal';
 
-export const link = {cidr: '10.213.0.0/24', old: '10.213.0.1', new: '10.213.0.254', port: 51820};
+const linkAt = ({cidr, port}: {cidr: string; port: number}) => ({cidr, port, old: masterAddress(cidr), new: cidr.replace(/0\/24$/, '254')});
+export const link = linkAt(defaultNetwork);
+// A server with workers moves over the network its workers already use.
+export const linkOf = (c: Config) => c.cluster ? linkAt(c.cluster) : link;
 export const retryAfterSeconds = 300;
-export const supportedSystems = ['debian-12', 'debian-13', 'ubuntu-22.04', 'ubuntu-24.04'];
 export const warmSteps: readonly MoveStep[] = ['prepare', 'copy', 'images'];
 export const warmLimitBytes = 256e6;
 
@@ -23,11 +26,6 @@ export function withIdentity(ssh: Ssh, other: Ssh): Ssh {
 }
 const canonical = (ssh: Ssh) => JSON.stringify(Object.entries(stripIdentity(ssh)).sort());
 export const sameSsh = (a: Ssh, b: Ssh) => canonical(a) === canonical(b);
-// Two targets that are one machine, whoever logs in.
-export function sameMachine(a: Ssh, b: Ssh): boolean {
-  if (a.kind === 'ssh') return b.kind === 'ssh' && a.host === b.host && a.port === b.port;
-  return b.kind === 'gcp' && a.instance === b.instance && a.project === b.project && a.zone === b.zone;
-}
 export const addressOf = (c: {originIp?: string; ssh: Ssh}) => c.originIp ?? (c.ssh.kind === 'ssh' ? c.ssh.host : c.ssh.instance);
 export function sshFlag(ssh: Ssh): string {
   if (ssh.kind !== 'ssh') return '--connection FILE';

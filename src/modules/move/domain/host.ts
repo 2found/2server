@@ -17,6 +17,7 @@ export interface HostState {
   journal?: MoveJournal;
   origin?: MoveOrigin;
   containers: string[];          // every container except the edge's
+  worker?: boolean;              // it is a worker node of a server
   edge?: 'running' | 'stopped';  // absent: this VM has no edge container
 }
 // Data of the server on the old VM that no copied tree covers.

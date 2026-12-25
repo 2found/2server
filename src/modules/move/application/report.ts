@@ -3,7 +3,8 @@ import type { CommandResult } from '../../../shared/cli/result';
 import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { MoveJournal } from '../domain/journal';
-import { addressOf,formatDuration,sameMachine,sshFlag } from '../domain/steps';
+import { addressOf,formatDuration,sshFlag } from '../domain/steps';
+import { sameMachine } from '../../server/domain/schema';
 import { savedConnection } from './open';
 
 type Ssh = Config['ssh'];

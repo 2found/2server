@@ -9,6 +9,7 @@ import { formatBytes,plural,withIdentity } from '../domain/steps';
 import { moveTrees,unitTrees } from '../domain/trees';
 import { bare,locate } from './context';
 import { moveOperations as ops } from './operations';
+import { forgetWorkers } from './workers';
 import { addresses,noMove,sshFlagHere } from './report';
 
 const command = 'server move finish';
@@ -87,8 +88,11 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
     const provider = await providerCommand(at.host, j);
     // The VM lists again before its first deletion, and refuses a name it does not know.
     await ops.wipe(at.host, j.server, {trees: unitTrees(units), copied, keep, discard});
-    // A move onward from the new VM uses its link; leave that one up.
-    if (!isOpenJournal(state.journal)) await ops.removeLink(newHost);
+    // A move onward from the new VM uses its link; leave that one up. With
+    // workers, the new VM's link is the cluster itself.
+    const {config} = await ops.fetchSnapshot(newHost);
+    if (config.cluster) await forgetWorkers(config, newHost.ssh);
+    else if (!isOpenJournal(state.journal)) await ops.removeLink(newHost);
     await ops.removeLink(at.host);
     j.closedAt = ops.now();
     await ops.writeJournal(at.host, j);

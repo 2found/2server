@@ -4,21 +4,30 @@ import { upload } from "../../domains/infrastructure/edge";
 import { baseCaddyfile,renderEdge } from "../../domains/infrastructure/render";
 import { hardeningScript } from '../infrastructure/hardening';
 import { installMetadataPolicy } from '../infrastructure/security';
-export async function setup(c: Config) {
+// The baseline every node gets: Docker, hardening, the shared network and the
+// metadata policy. `guard` runs first and `claim` before the network is made.
+export async function setupHost(c: Config, {guard = '', claim = ''} = {}) {
   const bootstrap = await Bun.file(
     new URL("../../../../scripts/bootstrap.sh", import.meta.url),
   ).text();
   await remote(
     c,
     `set -euo pipefail
-if [ -f /opt/2server/edge/owner ]; then test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}; fi
+${guard}
 ${bootstrap}
 ${hardeningScript(c.ssh)}
-printf '%s\n' ${quote(c.name)} > /opt/2server/edge/owner
+${claim}
 docker network inspect ${quote(c.edge.network)} >/dev/null 2>&1 || docker network create ${quote(c.edge.network)}
 `,
   );
   await installMetadataPolicy(c);
+}
+export async function setup(c: Config) {
+  await setupHost(c, {
+    guard: `if [ -e /opt/2server/node.json ]; then echo 'This host is a worker node of a server' >&2; exit 1; fi
+if [ -f /opt/2server/edge/owner ]; then test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}; fi`,
+    claim: `printf '%s\n' ${quote(c.name)} > /opt/2server/edge/owner`,
+  });
   if (c.edge.mode === "managed") {
     // Refuse replacing an unrelated container that happens to share the name.
     await remote(

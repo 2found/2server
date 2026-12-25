@@ -1,4 +1,5 @@
 import { quote,remote } from "../../../shared/infrastructure/process";
+import { masterAddress } from '../../cluster/domain/placement';
 import type { Config } from "../../config/application/config";
 import { upload } from "../../domains/infrastructure/edge";
 import { instanceName } from '../domain/instance';
@@ -29,6 +30,8 @@ export function specOf(c: Config, ext: Extension): StatefulSpec {
   return e;
 }
 
+export const exposedPort = (c: Config, name: string): number | undefined =>
+  (c.extensionApps?.[name] ?? c.extensions?.services?.[name])?.expose?.cluster;
 export const extensionRoot = (name: string, c?: Config) =>
   `/opt/2server/extensions/${c ? instanceName(c,name) : name}`;
 export const extensionProject = (c: Config, name: string) =>
@@ -62,12 +65,14 @@ export async function statefulFiles(
       driver: "json-file",
       options: { "max-size": "10m", "max-file": "3" },
     },
-    // No published ports: clients connect from the same VM's Docker network.
+    // No published ports: clients connect from the same VM's Docker network,
+    // unless expose.cluster publishes one on the encrypted cluster address.
   };
   const baseline = structuredClone(service);
   await ext.stateful!.files(c, files, service);
   mountConfigFiles(c, ext, files, service);
   const sidecars = ext.stateful!.sidecars?.(c, structuredClone(baseline)) ?? {};
+  publishOnCluster(c, ext, service, sidecars);
   for (const [name, sidecar] of Object.entries(sidecars))
     if (name === extensionProject(c, ext.name) || sidecar.container_name !== name)
       throw new Error(`Sidecar ${name} of ${ext.name} must be keyed by its own container_name`);
@@ -78,6 +83,16 @@ export async function statefulFiles(
     networks: { [c.edge.network]: { external: true } },
   }).replaceAll("$", "$$$$");
   return files;
+}
+// Never on a public address: the cluster address exists only inside the tunnel.
+function publishOnCluster(c: Config, ext: Extension, service: Record<string, unknown>, sidecars: Record<string, Record<string, unknown>>) {
+  const port = exposedPort(c, ext.name);
+  if (port === undefined) return;
+  const outputs = Object.values(ext.outputs ?? {});
+  const output = outputs.find(o => o.type === 'connection') ?? outputs.find(o => o.type === 'endpoint');
+  if (!output || !c.cluster) throw new Error(`${ext.name} cannot be exposed`);
+  const target = output.container ? sidecars[extensionProject(c, output.container)] ?? service : service;
+  target.ports = [`${masterAddress(c.cluster.cidr)}:${port}:${output.port}`];
 }
 // An App's configFiles are rendered with its VM secrets into the private
 // release and bind-mounted read-only. A file at a path the template already

@@ -346,6 +346,50 @@ The CLI does not require matching Git checkouts or sync local state. An older
 checkout can intentionally deploy older config; it cannot silently overwrite a
 concurrent transaction. Only one generation serves a given app at a time.
 
+## Replicas on several nodes
+
+`spec.placement` puts replicas on the master and on worker nodes added with `2srv node add`. It
+replaces `replicas`:
+
+```yaml
+spec:
+  placement: {master: 1, worker-1: 2}
+```
+
+There is no scheduler. The file says how many replicas run where, and a node that is down stays in it
+until you edit it. Without `placement`, or when it names only `master`, a rollout works as on a single
+VM. A node name the server does not have fails `plan` with `E_UNKNOWN_NODE`.
+
+A deploy with workers is driven from the CLI:
+
+1. Every worker that gets replicas, or still serves them, must answer as that node. Otherwise the
+   deploy stops with `E_NODE_UNREACHABLE` before any change. Wait for the node, or take a dead one out
+   with `2srv node remove NAME --lost --apply` and remove it from `placement`.
+2. Env and secrets are resolved for each node. `preDeploy` runs once, on the master.
+3. Candidates start on all nodes at the same time. Each is checked on its own host, then from the
+   master through the encrypted link.
+4. Caddy on the master switches once to all replicas. A failure before this removes the candidates
+   everywhere and the previous version keeps serving. A `kind: worker` App instead stops the previous
+   version on every node before the candidates start, and starts it again after a failure.
+5. The previous generation drains and stops on each node.
+
+A service replica on a worker publishes its port only on that node's cluster address (`10.213.0.N`,
+a port from 20000–29999 that the master assigns). A binding used on a worker needs the service exposed
+to the cluster; without that `plan` fails with `E_NOT_EXPOSED`. A worker holds only what its Apps
+need. Env values are written under `/run` for `docker run` and deleted afterwards; Docker keeps them in
+its root-only container config, as it does on the master.
+
+When a worker stops answering, Caddy's health checks (every 5 seconds, two misses) take its replicas
+out. Until then a GET or HEAD that cannot connect within 2 seconds is retried on a live replica.
+Requests already waiting on the lost node can time out, and other methods are not retried once sent.
+An App whose replicas are all on that node is down.
+
+`rollback` starts the previous generation on every node that holds it. `restart` redeploys, `delete`
+removes the worker replicas too, `logs [--node NAME]` reads them and `get pod` lists them with their
+node. `scale` and `create pod` or `delete pod` refuse an App with `placement`: edit the file and
+deploy. `placement` cannot put an App with `volumeMounts` on a worker, or apply to an adopted Compose
+App.
+
 ## Pre-deploy tasks
 
 Declare a migration program shipped inside the app image:

@@ -23,19 +23,20 @@ import { resourceCommand,resourceHelp } from "./resources";
 
 import { connectedCommand,mutatesControl } from "../modules/control/application/session";
 import { moveCommand } from "../modules/move/cli/command";
+import { nodeCommand } from "../modules/cluster/cli/command";
 import { controlCommand,controlHelp } from "../modules/control/cli/command";
 
 // Commands that print a result envelope with --json, wherever the flag is.
 function resultCommand(args: string[]): string[] | undefined {
   const rest = args.filter(a => a !== "--json");
-  return rest[0] === "server" && ["move", "maintenance"].includes(rest[1]!) ? rest : undefined;
+  return rest[0] === "node" || rest[0] === "server" && ["move", "maintenance"].includes(rest[1]!) ? rest : undefined;
 }
 // How an error envelope names the command: never a flag or its value.
 export function commandLabel(args: string[]): string {
   const rest = resultCommand(args);
   if (!rest) return args[0] ?? "help";
-  const flag = rest.findIndex(a => a.startsWith("-"));
-  return rest.slice(0, flag < 0 ? 3 : Math.min(flag, 3)).join(" ");
+  const flag = rest.findIndex(a => a.startsWith("-")), words = rest[0] === "node" ? 2 : 3;
+  return rest.slice(0, flag < 0 ? words : Math.min(flag, words)).join(" ");
 }
 
 export async function main(args = process.argv.slice(2)) {
@@ -55,6 +56,7 @@ Use 2srv (2server is a compatibility alias).
   server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
   server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
   server maintenance on|off|status [--domains a,b] [--apply]  # 503 page while Apps keep running
+  node add|list|status|remove|replace [NAME] [--to FILE] [--apply]  # worker VMs over an encrypted link
   connect --ssh user@host | --connection FILE
   provision <gcp|aws> TFVARS [--output FILE] [--ssh-user USER] [--apply]
 
@@ -71,6 +73,7 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
     return;
   }
   if (command === "server" && file === "move") { emit(await moveCommand(args.slice(2))); return; }
+  if (command === "node") { emit(await nodeCommand(args.slice(1))); return; }
   if (await controlCommand(args)) return;
   if (await connectedCommand(args, main)) return;
   if(command === "app-action")throw new Error("No VM connection; connect before using app commands");

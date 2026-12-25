@@ -9,6 +9,7 @@ import { isOpenJournal,type MoveJournal } from '../domain/journal';
 import { beforeOpen,formatDuration,plural,retryAfterSeconds,secondsBetween,startOrder,unitTimers,withIdentity } from '../domain/steps';
 import { bare,causeCode,door,domainsOf,locate,messageOf,movingSnapshot,newRun,openTime,unlock,warn,withSecrets,type Door,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
+import { linkWorkers,reopenWorkers,startWorkers,workerPeers } from './workers';
 import { pointConnection } from './open';
 import { addresses,noMove } from './report';
 import { lossLines,lossSince } from './status';
@@ -118,7 +119,10 @@ async function closeWarm(a: Assessment, warnings: string[]): Promise<void> {
     if (j.done.prepare) await ops.removeContainers(newHost);
     await ops.removeLink(newHost);
   }
-  await ops.removeLink(oldHost);
+  // A master with workers keeps its link: only the new VM leaves the peer list.
+  const {config} = await ops.fetchSnapshot(oldHost);
+  if (config.cluster) await ops.setLinkPeers(oldHost, workerPeers(config));
+  else await ops.removeLink(oldHost);
 }
 
 async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[]): Promise<boolean> {
@@ -149,6 +153,13 @@ async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[])
   const units = startOrder(m.units);
   for (const unit of units) await ops.runUnitScript(m.from, `resume ${unit.name}`, unit.scripts.resume);
   await ops.setTimers(m.from, unitTimers(m.units), true);
+  const cluster = m.snapshot.config.cluster;
+  if (cluster) {
+    // What runs on workers may be newer than what the old master holds: stop it first.
+    await reopenWorkers(m);
+    await ops.setLinkPeers(m.from, workerPeers(m.from));
+    await startWorkers(m, await linkWorkers(m, {...m.from, originIp: cluster.endpoint}, cluster.publicKey));
+  }
   for (const unit of units) await ops.runUnitScript(m.from, `verify ${unit.name}`, unit.scripts.verify);
   if (domainsOf(m.from).length) await withSecrets(m, () => ops.clearMaintenance(m.from));
   progress(`old      unlocked${units.length ? `, ${units.map(u => u.name).join(', ')} healthy` : ''}`);
@@ -157,7 +168,7 @@ async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[])
     await ops.removeLink(m.to);
     progress('new      copies stopped, no control state');
   }
-  await ops.removeLink(m.from);
+  if (!cluster) await ops.removeLink(m.from);
   if (dnsError) throw dnsError;
   return true;
 }

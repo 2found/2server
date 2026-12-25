@@ -10,7 +10,7 @@ import { enabledExtensions,extensionForCliName,extensionRegistry,extensionSchema
 import type { InstanceContext } from '../../extensions/domain/instance';
 import { instanceConfig } from '../../extensions/domain/instance';
 import { configFileRefs,configFileSchema,uniqueMountPaths } from "../../extensions/domain/config-files";
-import { serviceSchema } from "../../extensions/domain/service";
+import { exposeSchema,serviceSchema } from "../../extensions/domain/service";
 import { diskSchema,sshSchema } from "../../server/domain/schema";
 import { defaultBackupSchedule,gcsBackupStorage } from "../../server/domain/storage";
 export const configSchema = z
@@ -65,7 +65,7 @@ export const configSchema = z
       webhooks:z.array(webhookSchema).default([]),
       // Omitted when empty so snapshots stay readable by CLIs without it.
       configFiles:z.array(configFileSchema).min(1).max(8).refine(uniqueMountPaths,'Config file mount paths must be unique').optional(),
-      expose:z.object({cluster:z.number().int().min(1).max(65535)}).strict().optional(),
+      expose:exposeSchema.optional(),
     }).strict()).default({}),
     // All definition schemas are mounted automatically. The remaining keys
     // are manifest-level receiver settings and arbitrary Service instances.
@@ -83,10 +83,6 @@ export const configSchema = z
   })
   .strict()
   .superRefine((c, ctx) => {
-    // Parsed so the shape is settled, refused until the commands that use them ship.
-    if (c.cluster) ctx.addIssue({code:'custom',path:['cluster'],message:'cluster is not available in this version'});
-    for (const [app,entry] of Object.entries(c.extensionApps))
-      if (entry.expose) ctx.addIssue({code:'custom',path:['extensionApps',app,'expose'],message:'expose is not available in this version'});
     for(const [zone,policy] of Object.entries(c.cloudflare.zones??{})){
       if(!zoneSchema.safeParse({zone,...policy}).success)ctx.addIssue({code:'custom',message:`Invalid Cloudflare zone policy: ${zone}`});
     }
@@ -104,6 +100,22 @@ export const configSchema = z
         catch(error){ctx.addIssue({code:'custom',message:(error as Error).message});}
       }
       ext.validate?.(instanceConfig(c as Config,app,ext,entry),ctx);
+    }
+
+    // One port per service on the master's cluster address.
+    const exposed = new Set<number>();
+    for (const [name, entry, outputs] of [
+      ...Object.entries(c.extensionApps).map(([n, e]) => [n, e, extensionForCliName(e.template)?.outputs] as const),
+      ...Object.entries(c.extensions.services).map(([n, s]) => [n, s, undefined] as const),
+    ]) {
+      const port = entry.expose?.cluster;
+      if (port === undefined) continue;
+      const issue = (message: string) => ctx.addIssue({ code: 'custom', path: ['expose'], message: `${name}: ${message}` });
+      if (!c.cluster) issue('expose needs worker nodes; add one first with 2srv node add');
+      if ('template' in entry && !Object.values(outputs ?? {}).some(o => o.type === 'connection')) issue(`template ${entry.template} has no connection to expose`);
+      if ([22, 80, 443].includes(port)) issue(`port ${port} is already in use on the master`);
+      if (exposed.has(port)) issue(`cluster port ${port} is exposed twice`);
+      exposed.add(port);
     }
 
     try { validateBindings(c); }

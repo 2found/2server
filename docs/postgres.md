@@ -24,8 +24,9 @@ run ordinary app queries or migrations as `two_admin`; privileged extensions
 require a separate reviewed admin operation. The app cannot assume the owner role.
 
 Only private files contain passwords; Compose/build arguments do not. SCRAM
-protects password authentication. Database ports are not published on the host;
-apps use the existing Docker network. This release does not enable PostgreSQL
+protects password authentication. Database ports are not published, unless
+`expose.cluster` publishes one on the encrypted [cluster address](cluster.md);
+apps on the master use the existing Docker network. This release does not enable PostgreSQL
 TLS or isolate apps from each other on that shared network.
 
 Initialization is for fresh data only. Changing secret files does not change

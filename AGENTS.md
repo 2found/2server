@@ -3,7 +3,7 @@
 **2server** is a 2found tool in [2found/2server](https://github.com/2found/2server),
 shipped as the `@2server/cli` package: a Bun
 CLI that deploys apps, domains and named extension templates on operator-owned
-infrastructure. It has no resident control plane. Run all commands from this
+infrastructure. It has no resident control plane on any node. Run all commands from this
 repository's root, even when it is checked out inside another project.
 Deployment targets belong to consuming repositories, not this product.
 
@@ -61,7 +61,8 @@ Do not add empty layers or an interface around every concrete helper.
   Never select an instance by guessing a singleton. Two instances must have
   distinct data, secrets, containers and applicable backup destinations.
   Named apps must not fall back to global secrets.
-- **Source owns desired configuration; the VM owns secrets and applied state.**
+- **Source owns desired configuration; the master VM owns secrets, locks and
+  applied state.** Workers hold only what their Apps need to run.
   Source App files use `provider: vm` references for VM secrets. Connected
   commands have no local `.env` fallback. External workloads may explicitly
   read credentials through a read-only VM session; that session must not

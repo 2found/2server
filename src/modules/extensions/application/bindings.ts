@@ -1,10 +1,12 @@
+import { findNode,nodeConfig,nodeGuard } from '../../cluster/application/access';
+import { masterAddress,replicasByNode } from '../../cluster/domain/placement';
 import { CliError } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { quote,remote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { Extension } from '../domain/types';
 import { enabledExtensions,extensionFor,extensionKey } from './registry';
-import { extensionProject,requiredSecret } from './stateful';
+import { exposedPort,extensionProject,requiredSecret } from './stateful';
 
 export const bindingOperations = { remote };
 const keyOf = (name: string,c:Config) => c.extensionApps[name]?name:extensionKey(name) ?? name;
@@ -27,6 +29,11 @@ function provider(c: Config, ref: Bindings[string]) {
 // secrets here, so plans/state/history only retain references.
 export function validateBindings(c: Config) {
   for (const a of c.apps) for (const ref of Object.values(a.bindings)) provider(c, ref);
+  // Dropping an expose must not silently cut off the workers that use it.
+  for (const a of c.apps) for (const node of c.cluster?.nodes ?? []) {
+    if (!replicasByNode(a)[node.name]) continue;
+    for (const [key, ref] of Object.entries(a.bindings)) if (provider(c, ref).output.type !== 'secret') clusterAddress(c, a.bindings, key, node.name);
+  }
   orderedExtensions(c);
 }
 export function orderedExtensions(c: Config): Extension[] {
@@ -49,9 +56,24 @@ export function assertExtensionUnused(c: Config, name: string) {
   ].filter(a => Object.values(a.bindings).some(r => keyOf(r.extension,c) === target));
   if (consumers.length) throw new Error(`Extension ${name} is used by ${consumers.map(a => a.name).join(', ')}; remove its bindings first`);
 }
+// The port a binding connects to from a worker, on the master's cluster address.
+function clusterAddress(c: Config, bindings: Bindings, key: string, node: string): {host: string; port: number} {
+  const ref = bindings[key]!, name = keyOf(ref.extension, c), port = exposedPort(c, name);
+  if (port !== undefined && c.cluster) return {host: masterAddress(c.cluster.cidr), port};
+  const ext = extensionFor(c, name), output = ext?.outputs?.[ref.output];
+  const exposable = !!output && output.type !== 'secret' && !!(c.extensions.services[name]
+    || c.extensionApps[name] && Object.values(ext!.outputs ?? {}).some(o => o.type === 'connection'));
+  const app = c.apps.find(a => a.bindings === bindings)?.name ?? key;
+  throw new CliError('E_NOT_EXPOSED', `${app} on ${node} binds to ${ref.extension}, which only the master can reach`,
+    {exit: 2, hint: exposable && 'port' in output! ? `Add to ${ref.extension}.yaml:  expose: {cluster: ${output.port}}`
+      : `${ref.extension} cannot be exposed to workers; place this App on the master`});
+}
+
 export function resolveBindings(c: Config, bindings: Bindings, node = 'master'): Record<string, string> {
-  if (node !== 'master') throw new CliError('E_NOT_EXPOSED', `Bindings are not available on node ${node}: no service is exposed to it`, {exit: 2});
   return Object.fromEntries(Object.entries(bindings).map(([key, ref]) => {
+    // A worker hears that a target is not exposed, configured or not.
+    const target = extensionFor(c, keyOf(ref.extension,c));
+    if (node !== 'master' && !(target && extensionSpec(c, target))) clusterAddress(c, bindings, key, node);
     const { ext, output } = provider(c, ref);
     const spec = extensionSpec(c, ext) as Record<string, unknown>;
     const field = (name: string) => {
@@ -60,20 +82,24 @@ export function resolveBindings(c: Config, bindings: Bindings, node = 'master'):
       return value;
     };
     if (output.type === 'secret') return [key, requiredSecret(field(output.envField),ext.context?.(c)??c)];
-    const host = extensionProject(ext.context?.(c)??c, output.container ?? (ext.context?.(c).instance?.template??ext.name));
+    // On the master a container name; from a worker the exposed cluster port.
+    const {host, port} = node === 'master'
+      ? {host: extensionProject(ext.context?.(c)??c, output.container ?? (ext.context?.(c).instance?.template??ext.name)), port: output.port}
+      : clusterAddress(c, bindings, key, node);
     let credentials = '', path = '';
     if (output.type === 'connection') {
       const user = encodeURIComponent(output.usernameField ? field(output.usernameField) : output.username ?? '');
       credentials = `${user}:${encodeURIComponent(requiredSecret(field(output.passwordEnvField),ext.context?.(c)??c))}@`;
       if (output.databaseField) path = `/${encodeURIComponent(field(output.databaseField))}`;
     }
-    return [key, `${output.protocol}://${credentials}${host}:${output.port}${path}`];
+    return [key, `${output.protocol}://${credentials}${host}:${port}${path}`];
   }));
 }
 
 // Do not silently deploy dependencies from an app rollout. Require their
 // declared health checks to have passed; fail before hooks or traffic changes.
-export async function assertBindingsReady(c: Config, bindings: Bindings) {
+// A worker must also reach each exposed port through the tunnel.
+export async function assertBindingsReady(c: Config, bindings: Bindings, node = 'master') {
   const containers = new Set<string>();
   for (const ref of Object.values(bindings)) {
     const { ext, output } = provider(c, ref);
@@ -81,6 +107,22 @@ export async function assertBindingsReady(c: Config, bindings: Bindings) {
       ? extensionProject(ext.context?.(c)??c, output.container) : ext.logTarget?.(c) ?? extensionProject(c, ext.name));
   }
   if (!containers.size) return;
+  const targets = node === 'master' ? [] : Object.keys(bindings)
+    .filter(key => provider(c, bindings[key]!).output.type !== 'secret')
+    .map(key => ({name: bindings[key]!.extension, ...clusterAddress(c, bindings, key, node)}));
   await bindingOperations.remote(c, `set -euo pipefail
 ${[...containers].map(container => `test "$(docker inspect -f '{{if .State.Running}}{{if .State.Health}}{{.State.Health.Status}}{{end}}{{end}}' ${quote(container)})" = healthy || { echo ${quote(`Binding dependency ${container} is not healthy; apply its extension with a health check first`)} >&2; exit 1; }`).join('\n')}`);
+  if (!targets.length) return;
+  const worker = findNode(c, node);
+  try {
+    await bindingOperations.remote(nodeConfig(c, node), `set -euo pipefail
+${nodeGuard(c, worker)}
+${targets.map(t => `timeout 5 bash -c ${quote(`exec 3<>/dev/tcp/${t.host}/${t.port}`)} 2>/dev/null </dev/null || { echo ${t.port}; exit 0; }`).join('\n')}`).then(out => {
+      const closed = targets.find(t => String(t.port) === out.trim());
+      if (closed) throw new CliError('E_FAILED', `${node} cannot connect to ${closed.name} at ${closed.host}:${closed.port}; apply its file so the port is published`);
+    });
+  } catch (error) {
+    if (error instanceof CliError) throw error;
+    throw new CliError('E_NODE_UNREACHABLE', `${node} does not answer as this node`, {exit: 4, retryable: true});
+  }
 }

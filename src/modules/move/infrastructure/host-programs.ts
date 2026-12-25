@@ -13,6 +13,8 @@ if edges:
     state['edge'] = 'running' if any(edges) else 'stopped'
 if owner() is not None:
     state['owner'] = owner()
+if os.path.lexists(ROOT + '/node.json'):
+    state['worker'] = True
 if revision:
     moved = snapshot.get('moved')
     since = datetime.fromtimestamp(os.lstat(CONTROL + '/current').st_mtime, timezone.utc)

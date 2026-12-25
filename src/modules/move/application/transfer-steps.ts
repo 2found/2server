@@ -1,11 +1,12 @@
 import { progress } from '../../../shared/cli/output';
 import { CliError } from '../../../shared/domain/errors';
 import { treeKey,type CopySource,type PassResult,type Tree } from '../domain/host';
-import { estimateDowntime,formatBytes,formatDuration,link,plural,unitImages,warmLimitBytes } from '../domain/steps';
+import { estimateDowntime,formatBytes,formatDuration,linkOf,plural,unitImages,warmLimitBytes } from '../domain/steps';
 import { moveTrees } from '../domain/trees';
 import { save,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
 import { blocked,checkMove } from './preview';
+import { workerPeers } from './workers';
 
 async function assertNoBlockers(m: MoveRun) {
   const check = await checkMove(m);
@@ -23,9 +24,11 @@ export async function prepare(m: MoveRun): Promise<string> {
   await withSecrets(m, () => ops.setup(m.to));
   await ops.installPackages(m.from);
   await ops.installPackages(m.to);
+  const link = linkOf(m.snapshot.config);
   const oldKey = await ops.ensureLinkHost(m.from, {address: link.old, port: link.port, cidr: link.cidr});
   const newKey = await ops.ensureLinkHost(m.to, {address: link.new, port: link.port, cidr: link.cidr});
-  await ops.setLinkPeers(m.from, [{publicKey: newKey.publicKey, address: link.new, endpoint: m.journal.endpoint ?? m.to.originIp!, port: link.port}]);
+  // The peer list is replaced as a whole: the workers stay on the old master beside the new VM.
+  await ops.setLinkPeers(m.from, [{publicKey: newKey.publicKey, address: link.new, endpoint: m.journal.endpoint ?? m.to.originIp!, port: link.port}, ...workerPeers(m.from)]);
   await ops.setLinkPeers(m.to, [{publicKey: oldKey.publicKey, address: link.old, endpoint: m.from.originIp!, port: link.port}]);
   await ops.waitForHandshake(m.to, link.old);
   await ops.copyRegistryLogins(m.from, m.to);
@@ -44,7 +47,7 @@ export async function presentTrees(m: MoveRun, sizes = false): Promise<{trees: T
 // Runs `fn` with the old VM serving `trees` read-only over the link.
 async function withSource<T>(m: MoveRun, trees: Tree[], fn: (source: CopySource) => Promise<T>): Promise<T> {
   await ops.stopSource(m.from); // one left by a killed run has another password
-  const source = await ops.startSource(m.from, link.old, trees);
+  const source = await ops.startSource(m.from, linkOf(m.snapshot.config).old, trees);
   let result: T;
   try { result = await fn(source); }
   catch (error) {
@@ -82,7 +85,7 @@ export async function ensureImages(m: MoveRun): Promise<number> {
   for (const image of images) {
     if (!missing.includes(image.ref)) continue;
     // Built on the old VM: no registry has it.
-    if (image.local) await ops.sendImage(m.from, m.to, link.old, image.ref);
+    if (image.local) await ops.sendImage(m.from, m.to, linkOf(m.snapshot.config).old, image.ref);
     else await ops.pullImage(m.to, image.ref);
   }
   return images.length;

@@ -48,3 +48,10 @@ export const sshSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
 ]);
+
+export const supportedSystems = ['debian-12', 'debian-13', 'ubuntu-22.04', 'ubuntu-24.04'];
+// Two targets that are one machine, whoever logs in.
+export function sameMachine(a: z.infer<typeof sshSchema>, b: z.infer<typeof sshSchema>): boolean {
+  if (a.kind === 'ssh') return b.kind === 'ssh' && a.host === b.host && a.port === b.port;
+  return b.kind === 'gcp' && a.instance === b.instance && a.project === b.project && a.zone === b.zone;
+}

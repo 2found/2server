@@ -1,12 +1,24 @@
 import { join } from 'node:path';
+import { CliError } from '../../../shared/domain/errors';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
 import { type Config } from '../../config/application/config';
+import { resolveBindings } from '../../extensions/application/bindings';
+import { workerNodes } from '../domain/placement';
 import { appSchema,type App } from '../domain/schema';
 
 import { volumeName,type Color } from "../domain/workload";
+// Placement names infrastructure the schema cannot see. Checked here, so a
+// source plan fails on an unknown node or an unexposed binding.
+export function assertPlacement(c:Config,a:App):void {
+ for(const node of workerNodes(a)) {
+  if(!c.cluster?.nodes.some(n=>n.name===node))throw new CliError('E_UNKNOWN_NODE',`${a.name}: placement names ${node}, which is not a node of ${c.name}`,{exit:2});
+  if(Object.keys(a.bindings).length)resolveBindings(c,a.bindings,node);
+ }
+}
 // Only infrastructure identities are inherited from VM state. Desired fields
 // (including omissions) always come from the caller's source checkout.
 export async function bindWorkload(c:Config,a:App,old?:App):Promise<App> {
+ assertPlacement(c,a);
  if(a.compose || !old?.compose)return a;
  const p=old.compose;
  const t=await Bun.file(join(operatorState(c.name),'compose',a.name,'template.json')).json();
