@@ -259,7 +259,10 @@ docker network create edge >/dev/null`);
       expect(await route()).toContain('10.213.0.4:');
       expect(await route()).not.toContain('10.213.0.2:');
       expect(await answering()).toEqual({ containers: 2, versions: ['v4'] });
-      expect((await running(w1)).filter(n => n.includes('-api-'))).toEqual([]);
+      // The old replica had its drain time for open requests; then it goes by itself.
+      const old = async () => (await running(w1)).filter(n => n.includes('-api-'));
+      for (let i = 0; i < 20 && (await old()).length; i++) await Bun.sleep(1000);
+      expect(await old()).toEqual([]);
       expect((await sh(w2, `docker inspect -f '{{.State.Status}}' two-${server}-api-blue`)).trim()).toBe('created');
     });
     await part('rollback on the new host', async () => {

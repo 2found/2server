@@ -5,7 +5,7 @@ import type { Config } from '../../config/application/config';
 import { sameMachine } from '../../server/domain/schema';
 import { masterAddress } from '../domain/placement';
 import { unsavedKey } from './access';
-import { joinHost,planJoin,type JoinPlan,type NodeHost } from './join';
+import { baselineService,joinHost,planJoin,type JoinPlan,type NodeHost } from './join';
 import { changeCluster,commitCluster,openMaster,type Master } from './master';
 
 export interface AddOptions { ssh: Config['ssh']; name: string; target: NodeHost; endpoint?: string; apply: boolean }
@@ -30,6 +30,7 @@ export async function addNode(o: AddOptions): Promise<CommandResult> {
     return {...base, server: m.host.name, data: {...data(planned), applied: false}, lines: [
       `${planned.existing ? 'Relink' : 'Add'} ${o.name} (${join.node.endpoint}, ${join.osName}) to ${m.host.name}`,
       `  Installs Docker, wireguard-tools and the 2server host baseline on ${o.name}`,
+      baselineService,
       `  Opens an encrypted link: master ${masterAddress(join.network.cidr)}, ${o.name} ${join.node.address} (UDP ${join.network.port}, outbound only)`,
       join.registries.length ? `  Copies registry logins for: ${join.registries.join(', ')}` : '  Copies no registry logins: the master has none stored',
       first ? '  First worker: also installs wireguard-tools on the master. Running Apps are not restarted.' : '  Running Apps are not restarted.',

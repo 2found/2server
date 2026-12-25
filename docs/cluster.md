@@ -2,7 +2,10 @@
 
 A server is a cluster: one master VM and optional workers. A plain server is a cluster of one. The
 master runs Caddy, the databases, monitoring and all control state. Workers run App replicas you place
-on them, and hold only what those Apps need. No 2server process stays on any node.
+on them, and hold only what those Apps need. No 2server agent or control process runs on any node.
+Like every VM set up by 2server, a worker gets the [host baseline](operator-guide.md) services; one of
+them, `2server-metadata-events`, stays running to keep containers off the cloud metadata API. It also
+stays on a VM you remove, because other containers may still run there.
 
 Upgrade every operator machine and CI job **before the first `node add`**. A CLI older than this
 feature refuses a server that has workers.
@@ -20,6 +23,7 @@ Describe the new VM in a file with the same `ssh` and `originIp` fields as a ser
 2srv node add worker-1 --to worker-1.json --apply
 ```
 
+Connect to a new VM once with `ssh` and check its host key first; 2server never accepts an unknown key.
 The VM must run Debian 12 or 13, or Ubuntu 22.04 or 24.04, with passwordless sudo, and must not
 already be a 2server server. The key path (`identityFile`) in the file is used for this command only
 and is not saved; later commands use your connection's key, SSH agent or `~/.ssh/config`. `node add` installs the same base packages and host hardening as
@@ -57,7 +61,6 @@ published port is reachable by every container on every node, so passwords still
 ```sh
 2srv node list
 2srv node status            # or: 2srv node status worker-1
-2srv get vm                 # one line per node
 ```
 
 `node status` shows each node's link age, running Apps and, for a node that does not answer, the Apps
@@ -77,10 +80,11 @@ Monitoring records `two_node_handshake_age_seconds` for every node and raises `C
 `remove` takes the worker's replicas out of traffic, waits the longest `drainSeconds` of its Apps for
 open requests, then removes this server's containers, App env
 files, copied registry logins and link from it. Replicas are not recreated elsewhere; other nodes keep
-serving. Volumes, images and other containers stay on the VM. Then take the node out of `placement` in
+serving. Volumes, images, other containers and the host baseline stay on the VM. Then take the node out of `placement` in
 the App files it names.
 
-An App whose only replicas are on that node is refused with `E_LAST_REPLICA`, naming the Apps. Give it
+An App with no running replica on another node is refused with `E_LAST_REPLICA`, naming the Apps. A
+node that is down or runs none does not count, even if `placement` names it. Give the App
 a replica elsewhere, or accept the outage by naming exactly those Apps:
 
 ```sh

@@ -121,6 +121,7 @@ describe('node add', () => {
     expect(result.lines).toEqual([
       `Add worker-1 (${one}, Debian 13) to prod`,
       '  Installs Docker, wireguard-tools and the 2server host baseline on worker-1',
+      '  One of its services keeps running: 2server-metadata-events, which keeps containers off the cloud metadata API',
       '  Opens an encrypted link: master 10.213.0.1, worker-1 10.213.0.2 (UDP 51820, outbound only)',
       '  Copies registry logins for: asia-docker.pkg.dev',
       '  First worker: also installs wireguard-tools on the master. Running Apps are not restarted.',
@@ -193,6 +194,14 @@ describe('node status and list', () => {
     hosts[one]!.running = [container('api')];
   });
 
+  test('templates are not Apps with replicas, and a sick node shows no healthy link', async () => {
+    hosts[master]!.running.push('prod|redis||two-prod-redis|running');
+    hosts[two]!.down = true;
+    const result = await cli('status');
+    expect(result.lines[1]).toBe('master     10.213.0.1   -             api 1/1');
+    expect(result.lines[3]).toBe('worker-2   10.213.0.3   ?, 12s ago    api 0/1');
+  });
+
   test('names the dead node and the Apps it affects', async () => {
     hosts[two]!.down = true;
     ages['10.213.0.3'] = 361;
@@ -260,8 +269,34 @@ describe('node status and list', () => {
 });
 
 describe('node remove', () => {
-  beforeEach(() => withNodes([node('worker-1', one, '10.213.0.2'), node('worker-2', two, '10.213.0.3')],
-    [app('api', { master: 1, 'worker-1': 1 }), app('reports', { 'worker-1': 1 })]));
+  beforeEach(() => {
+    withNodes([node('worker-1', one, '10.213.0.2'), node('worker-2', two, '10.213.0.3')],
+      [app('api', { master: 1, 'worker-1': 1 }), app('reports', { 'worker-1': 1 })]);
+    hosts[master]!.running = [container('api')];
+  });
+
+  test('a node that is dead, unlinked or runs no replica is not one that keeps serving', async () => {
+    snapshot.config.apps = [app('api', { 'worker-1': 1, 'worker-2': 1 })];
+    records = [{ app: 'api', current: 'blue', nodes: ['worker-1', 'worker-2'], left: [] }];
+    hosts[master]!.running = [];
+    const refused = async () => {
+      const error = await failure(cli('remove', 'worker-1', '--apply'));
+      expect([error.code, error.message]).toEqual(['E_LAST_REPLICA', 'api has no running replica outside worker-1; worker-2 should run one but does not']);
+      expect(log.filter(l => l !== 'lock' && l !== 'unlock')).toEqual([]);
+    };
+    await refused();                                                       // answers, runs nothing
+    hosts[two]!.running = [container('api', 'green'), container('api', 'blue', 'exited')];
+    await refused();                                                       // only a candidate or a stopped one
+    hosts[two]!.running = [container('api')];
+    ages['10.213.0.3'] = 400;
+    await refused();                                                       // no traffic can reach it
+    ages['10.213.0.3'] = 12;
+    hosts[two]!.down = true;
+    await refused();
+    expect((await cli('remove', 'worker-1', '--allow-outage', 'api')).lines[1]).toContain('it stops serving');
+    hosts[two]!.down = false;
+    expect((await cli('remove', 'worker-1')).lines[1]).toContain('worker-2 keeps serving');
+  });
 
   test('refuses to remove the last replica unless exactly those Apps are named', async () => {
     for (const extra of [[], ['--allow-outage', 'api'], ['--allow-outage', 'reports,api']]) {
@@ -325,6 +360,7 @@ describe('node replace', () => {
 
   test('an App that only keeps its previous release there is moved for rollback, and removal says it is lost', async () => {
     snapshot.config.apps.push(app('old', { master: 1 }));
+    hosts[master]!.running = [container('api')];
     records = [{ app: 'old', current: 'blue', nodes: ['worker-1'], left: [] }];
     const file = await hostFile(three);
     expect((await cli('replace', 'worker-1', '--to', file)).lines.join('\n')).toContain('old      its previous release is prepared there for app rollback');
@@ -368,6 +404,7 @@ test('addresses and the worker guard', () => {
 describe('node commands: what a rerun, a second machine and a half-removed App meet', () => {
   test('a replica on a node already removed does not count', async () => {
     withNodes([node('worker-1', one, '10.213.0.2'), node('worker-2', two, '10.213.0.3')], [app('api', { 'worker-1': 1, 'worker-2': 1 })]);
+    hosts[two]!.running = [container('api')];
     await cli('remove', 'worker-1', '--apply');
     const error = await failure(cli('remove', 'worker-2', '--apply'));
     expect([error.code, error.options.details]).toEqual(['E_LAST_REPLICA', { apps: ['api'] }]);

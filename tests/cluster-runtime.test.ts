@@ -223,6 +223,12 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
       await ok(['deploy', '-f', 'only.yaml', '--apply']);
       const refused = await run(['node', 'remove', 'worker-2', '--apply', '--json']);
       expect([refused.code, refused.json?.error?.code, refused.json?.error?.details?.apps]).toEqual([3, 'E_LAST_REPLICA', ['only']]);
+      // A replica that placement names but that does not run is no reason to go on.
+      await writeFile(join(dir, 'only.yaml'), JSON.stringify(appDoc('only', { placement: { 'worker-1': 1, 'worker-2': 1 } })));
+      await ok(['deploy', '-f', 'only.yaml', '--apply']);
+      await sh(w1, `docker stop $(docker ps -q --filter label=io.2server.app=only)`);
+      const dead = await run(['node', 'remove', 'worker-2', '--apply', '--json']);
+      expect([dead.code, dead.json?.error?.code, dead.json?.error?.details?.apps]).toEqual([3, 'E_LAST_REPLICA', ['only']]);
       await ok(['delete', 'app', 'only', '--apply']);
       const stop = await visit('remove');
       await ok(['node', 'remove', 'worker-2', '--apply']);
@@ -308,8 +314,9 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
     });
   }, 1_200_000);
 
-  test('AC9 no 2server process stays on any node', async () => {
-    // The metadata watch is a service that host hardening installs on every VM; no command leaves it.
+  test('AC9 no 2server process stays on any node but the metadata watch of the host baseline', async () => {
+    // Except the metadata watch: host hardening keeps it running on every VM, also after
+    // removal, so containers there cannot reach the cloud metadata API (docs/cluster.md).
     for (const h of [master, fresh, spare, w1])
       expect({ host: h.name, found: (await sh(h, `ps -eo args= | grep -E '2srv|2server|src/cli' | grep -vE 'grep|/opt/2server/security/metadata-events' || true`)).trim() }).toEqual({ host: h.name, found: '' });
   }, 120_000);

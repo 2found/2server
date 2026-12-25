@@ -124,7 +124,7 @@ While a move is unfinished, other changes to the server are refused, and
 | --- | --- |
 | Before `open` | Nothing. The old VM starts again and the records return. |
 | After `open` | Everything written on the new VM since it opened. The command lists the changes per service and asks for the exact time: `rollback --discard-since TIME --apply`. |
-| After `finish` | There is no way back; the old VM is empty. |
+| After `finish` | There is no way back; the old VM holds no data of the server. |
 
 To go back after `open` and keep the new data, run `finish`, then move again with
 the old VM's manifest as `--to`. A finished old VM is accepted as a target.
@@ -151,7 +151,9 @@ are off, so a reboot starts nothing. It still holds all data and secrets.
 
 `finish` works only after `verify` passed and while the new VM serves. It deletes
 secrets, certificates, App env files, data directories, volumes and the containers
-that were part of the server. Disks stay mounted.
+that were part of the server. Disks stay mounted. The
+[host baseline](operator-guide.md) stays, and its `2server-metadata-events` service
+keeps running: it keeps containers off the cloud metadata API until you delete the VM.
 
 Some data is never copied: volumes of Apps you deleted, kept data of removed
 templates, unnamed volumes (also those of an existing Caddy),

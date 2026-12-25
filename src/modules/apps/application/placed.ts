@@ -237,6 +237,9 @@ export async function rollbackPlaced(c: Config, a: App): Promise<App> {
   const holders = members(c, Object.keys(parked.nodes));
   const gone = Object.keys(parked.nodes).filter(name => !holders.some(node => node.name === name));
   warn(gone, 'replicas of the previous version are lost with the removed node');
+  // A node that joined or grew since then has no container to start.
+  const fewer = ['master', ...Object.keys(serving.nodes)].filter(name => countOn(parked, name) < countOn(serving, name));
+  if (fewer.length) placedOperations.progress(`Warning: ${a.name}: the previous version has fewer replicas on ${fewer.join(', ')}; deploy it to fill them`);
   const masterCount = countOn(parked, 'master');
   if (!masterCount && !holders.length && replicaTotal(prior))
     throw new CliError('E_FAILED', `${a.name}: no node holds the previous version any more; deploy it instead`);

@@ -31,7 +31,8 @@ async function apps(c: Config, node: string, config: Config, guard: string, reco
     reachable = !connectionLost(error);
     problem = reachable ? 'does not answer as this node' : 'unreachable';
   }
-  const names = new Set([...c.apps.map(a => a.name), ...records.map(r => r.app), ...(found ?? []).filter(x => x.owner === c.name && x.app).map(x => x.app)]);
+  // Templates and services carry no generation: they are not Apps with replicas.
+  const names = new Set([...c.apps.map(a => a.name), ...records.map(r => r.app), ...(found ?? []).filter(x => x.owner === c.name && x.app && x.generation).map(x => x.app)]);
   return {reachable, ...(problem ? {problem} : {}), apps: [...names].flatMap(name => {
     const app = c.apps.find(a => a.name === name), record = records.find(r => r.app === name);
     // An adopted container has no label until its first rollout, only its name.
@@ -57,9 +58,9 @@ async function apps(c: Config, node: string, config: Config, guard: string, reco
   })};
 }
 
-// The master first, then each worker. `c` is bound to the master.
-export async function nodeStatuses(c: Config): Promise<NodeStatus[]> {
-  const nodes = c.cluster?.nodes ?? [];
+// The master first, then each worker; `skip` is never contacted. `c` is bound to the master.
+export async function nodeStatuses(c: Config, skip?: string): Promise<NodeStatus[]> {
+  const nodes = (c.cluster?.nodes ?? []).filter(n => n.name !== skip);
   const [links, records] = await Promise.all([nodes.length ? ops.linkStatus(c) : [], ops.appRecords(c)]);
   const masterApps = apps(c, 'master', c, '', records);
   const workers = await Promise.all(nodes.map(async node => {

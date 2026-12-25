@@ -20,6 +20,8 @@ const ago = (s: number) => s < 60 ? `${s}s ago` : s < 3600 ? `${Math.floor(s / 6
 function linkText(n: NodeStatus): string {
   if (n.name === 'master') return '-';
   if (n.handshakeSecondsAgo === undefined) return 'DOWN, never';
+  // The last handshake outlives a dead host by minutes: no proof of a link.
+  if (n.problem && !linkDown(n.handshakeSecondsAgo)) return `?, ${ago(n.handshakeSecondsAgo)}`;
   return `${linkDown(n.handshakeSecondsAgo) ? 'DOWN' : 'ok'}, ${ago(n.handshakeSecondsAgo)}`;
 }
 

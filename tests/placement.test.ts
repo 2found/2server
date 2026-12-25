@@ -191,6 +191,11 @@ describe('afterwards', () => {
     expect(log.mock.calls.at(-1)![0]).toBe('api: traffic on the previous version (blue) on master, worker-1, worker-2');
     log.mockRestore();
   });
+  test('rollback names the nodes where the previous version has fewer replicas', async () => {
+    state = { ...both(), blue: generation({ ...app(), replicas: 1 }, { 'worker-1': [20000] }) };
+    await rollbackPlaced(config(), app());
+    expect(lines.join('\n')).toContain('Warning: api: the previous version has fewer replicas on worker-2; deploy it to fill them');
+  });
   test('rollback without a saved previous generation changes nothing', async () => {
     state = serving();
     await expect(rollbackPlaced(config(), app())).rejects.toThrow('no previous generation');

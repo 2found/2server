@@ -10,28 +10,36 @@ import { nextAddress } from '../domain/placement';
 import type { ClusterNode } from '../domain/schema';
 import { cleanScript,forgetNodeScript,script } from '../infrastructure/host';
 import { onHost,unsavedKey } from './access';
-import { joinHost,network,peer,planJoin,type NodeHost } from './join';
+import { baselineService,joinHost,network,peer,planJoin,type NodeHost } from './join';
 import { changeCluster,commitCluster,openMaster,type Master } from './master';
 import { findNode,nodeGuard } from './access';
+import { nodeStatuses } from './nodes';
 import { clusterOperations as ops } from './operations';
 
 // Placement may still name a node that was already removed; it runs nothing.
-const running = (c: Config, a: App) => Object.entries(placementOf(a))
+const placed = (c: Config, a: App) => Object.entries(placementOf(a))
   .filter(([name, count]) => count && (name === 'master' || c.cluster?.nodes.some(n => n.name === name)));
-const total = (c: Config, a: App) => running(c, a).reduce((sum, [, count]) => sum + count, 0);
+const total = (c: Config, a: App) => placed(c, a).reduce((sum, [, count]) => sum + count, 0);
 const replicas = (count: number) => `${count} replica${count === 1 ? '' : 's'}`;
 const names = (apps: App[]) => apps.map(a => a.name);
 
 export interface RemoveOptions { ssh: Config['ssh']; name: string; allowOutage?: string[]; lost: boolean; apply: boolean }
 
-// An App with no replica elsewhere stops serving, so its name has to be typed.
-function assertOutage(c: Config, node: string, apps: App[], allowed: string[] | undefined, lost: boolean): void {
-  const last = names(apps.filter(a => total(c, a) === placementOf(a)[node])).sort();
+// Which other nodes run a serving replica of each App now. Placement alone does
+// not tell: a node can be dead, or hold no replica yet.
+async function serving(c: Config, node: string, apps: App[]): Promise<Record<string, string[]>> {
+  const others = apps.length ? (await nodeStatuses(c, node)).filter(n => !n.problem) : [];
+  return Object.fromEntries(apps.map(a => [a.name, others.filter(n => n.apps.some(x => x.name === a.name && x.running)).map(n => n.name)]));
+}
+// An App with no running replica elsewhere stops serving, so its name has to be typed.
+function assertOutage(c: Config, node: string, apps: App[], elsewhere: Record<string, string[]>, allowed: string[] | undefined, lost: boolean): void {
+  const alone = apps.filter(a => !elsewhere[a.name]!.length), last = names(alone).sort();
   const given = [...new Set(allowed ?? [])].sort();
   if (last.join() === given.join()) return;
   const flags = `${lost ? ' --lost' : ''}`;
-  if (!last.length) throw new CliError('E_USAGE', `--allow-outage is not needed: every App on ${node} keeps a replica elsewhere`, {exit: 2});
-  throw new CliError('E_LAST_REPLICA', `${last.join(', ')} ${last.length === 1 ? 'runs' : 'run'} only on ${node}`, {exit: 3, details: {apps: last},
+  if (!last.length) throw new CliError('E_USAGE', `--allow-outage is not needed: every App on ${node} has a running replica elsewhere`, {exit: 2});
+  const idle = [...new Set(alone.flatMap(a => placed(c, a).map(([n]) => n)))].filter(n => n !== node);
+  throw new CliError('E_LAST_REPLICA', `${last.join(', ')} ${last.length === 1 ? 'has' : 'have'} no running replica outside ${node}${idle.length ? `; ${idle.join(', ')} should run one but ${idle.length === 1 ? 'does' : 'do'} not` : ''}`, {exit: 3, details: {apps: last},
     hint: `Give ${last.length === 1 ? 'it' : 'them'} a replica elsewhere, or accept the outage: 2srv node remove ${node}${flags} --allow-outage ${last.join(',')} --apply`});
 }
 
@@ -90,24 +98,25 @@ async function drained(apps: App[], node: string): Promise<void> {
 
 async function planRemove(m: Master, o: RemoveOptions) {
   const node = findNode(m.host, o.name), found = await appsOn(m.host, o.name);
-  assertOutage(m.host, o.name, found.apps, o.allowOutage, o.lost);
-  return {node, ...found};
+  const elsewhere = await serving(m.host, o.name, found.apps);
+  assertOutage(m.host, o.name, found.apps, elsewhere, o.allowOutage, o.lost);
+  return {node, elsewhere, ...found};
 }
 
 export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
   const base = {command: 'node remove'};
   if (!o.apply) {
-    const m = await openMaster(o.ssh), {node, apps, parked} = await planRemove(m, o);
+    const m = await openMaster(o.ssh), {node, apps, parked, elsewhere} = await planRemove(m, o);
     if (!o.lost) await reach(m.host, node);
     return {...base, server: m.host.name, data: {node: o.name, apps: names(apps), lost: o.lost, applied: false}, lines: [
       `Remove ${o.name} from ${m.host.name}`,
       ...apps.map(a => {
-        const here = placementOf(a)[o.name]!, elsewhere = running(m.host, a).map(([n]) => n).filter(n => n !== o.name);
-        return `  ${a.name.padEnd(9)}${here} of ${replicas(total(m.host, a))} runs there; ${elsewhere.length ? `${elsewhere.join(', ')} keeps serving` : 'it stops serving'}`;
+        const here = placementOf(a)[o.name]!, others = elsewhere[a.name]!;
+        return `  ${a.name.padEnd(9)}${here} of ${replicas(total(m.host, a))} runs there; ${others.length ? `${others.join(', ')} ${others.length === 1 ? 'keeps' : 'keep'} serving` : 'it stops serving'}`;
       }),
       ...(apps.length ? [] : ['  No App runs there.']),
       ...parked.map(a => `  ${a.name.padEnd(9)}only its previous release is there; app rollback loses those replicas`),
-      o.lost ? `  The host is not cleaned: ${left(node)}` : '  Removes this server\'s containers, App env files and link there. Volumes and images stay.',
+      o.lost ? `  The host is not cleaned: ${left(node)}` : '  Removes this server\'s containers, App env files and link there. Volumes, images and the host baseline (2server-metadata-events keeps running) stay.',
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
@@ -152,9 +161,10 @@ export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
     return {...base, server: m.host.name, data: {node: join.node.name, address: join.node.address, endpoint: join.node.endpoint, apps: names(apps), applied: false}, lines: [
       `Replace ${o.name} (${old.endpoint}) with ${join.node.endpoint} (${join.osName}) in ${m.host.name}`,
       `  Sets up the new host as ${o.name} at ${join.node.address}`,
+      baselineService,
       ...apps.map(a => `  ${a.name.padEnd(9)}${replicas(placementOf(a)[o.name]!)} move: started on the new host first, then traffic switches`),
       ...parked.map(a => `  ${a.name.padEnd(9)}its previous release is prepared there for app rollback`),
-      '  Then removes this server\'s containers, App env files and link from the old host.',
+      '  Then removes this server\'s containers, App env files and link from the old host. Its host baseline stays (2server-metadata-events keeps running).',
       ...unsavedKey(m.host, o.name, o.target.ssh),
       'Nothing changed. Pass --apply to run it.',
     ]};

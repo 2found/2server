@@ -26,11 +26,15 @@ async function facts(host: Config, name: string): Promise<Record<string, string>
   let out: string;
   try { out = await ops.remote(host, factsScript); }
   catch (error) {
-    throw new CliError('E_NODE_UNREACHABLE', connectionLost(error) ? `${name} does not answer over SSH` : `${name}: cannot run commands; the SSH user needs passwordless sudo`,
-      {exit: 4, retryable: true});
+    const lost = connectionLost(error);
+    throw new CliError('E_NODE_UNREACHABLE', lost ? `${name}: no SSH connection` : `${name}: cannot run commands; the SSH user needs passwordless sudo`,
+      {exit: 4, retryable: true, ...(lost ? {hint: 'On a new VM, first connect once with ssh and check its host key. Also check the address, port, user and key in the file.'} : {})});
   }
   return Object.fromEntries(out.trim().split('\n').map(line => [line.slice(0, line.indexOf('=')), line.slice(line.indexOf('=') + 1)]));
 }
+
+// What setup leaves running on a host, said before it does.
+export const baselineService = '  One of its services keeps running: 2server-metadata-events, which keeps containers off the cloud metadata API';
 
 // Everything is checked before any change. `address` is kept when the node already has one.
 export async function planJoin(m: Master, name: string, target: NodeHost, endpoint: string | undefined, address?: string): Promise<JoinPlan> {
