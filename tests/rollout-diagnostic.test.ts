@@ -90,6 +90,10 @@ false`;
   expect(auth).not.toContain("authentication failed");
   expect(auth).not.toContain("JWT_SECRET");
   expect(auth).toContain("| bye\n| 2 log lines mentioning a password, token or secret not shown. The failed container is removed;");
+  const words = ["Incorrect API key provided: V", "API key V rejected", "apikey V", "X-Api-Key: V", "passwd V", "passphrase V", "PWD=V", "DB_PASS=V", "bad credentials V", "signing key V", "AWS access key V", "Set-Cookie: V"];
+  const named = (await run(words.map(w => `echo '${w.replace("V", "zq7Xv41Lm")}'`).join("; ")))[1];
+  expect(named).not.toContain("zq7Xv41Lm");
+  expect(named).toContain(`| ${words.length} log lines mentioning`);
   expect((await run("echo fine"))[1]).not.toContain("not shown");
   // A secret with the same words must not hide 2server's own lines.
   registerSecrets(["my-password, token or secret", "container-exited, exit code 1", "characters is left"]);

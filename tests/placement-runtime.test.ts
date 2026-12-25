@@ -57,7 +57,9 @@ integration('placed App: master and two workers', () => {
   // Who answers over a few requests: version per container.
   const answering = async () => {
     const seen = new Map<string, string>();
-    for (let i = 0; i < 12; i++) {
+    // Caddy picks at random: 12 requests miss one of three replicas in 2 % of the runs.
+    // 40 still end well inside the 10 s for which a failing replica is left out.
+    for (let i = 0; i < 40; i++) {
       const [version, container, hash, pong] = (await get()).split(' ');
       expect([hash, pong]).toEqual([secretHash, '+PONG']);
       seen.set(container!, version!);

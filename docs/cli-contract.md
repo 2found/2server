@@ -77,9 +77,10 @@ URL-encoded), private key blocks, `Bearer` tokens, passwords in URLs and
 `password=`/`token=` values are replaced by `[redacted]`. When a
 release fails, the last lines of the App's own log are quoted, each starting with
 `| `. In those lines any 8 characters in a row that also occur in a secret of the
-session are hidden too. Lines that mention a password, secret, token, API key,
-`authorization` or `bearer` are not quoted, because an App can log a value that
-2server was never given. Their number stands in their place, and in
+session are hidden too. Lines that mention a password (also `passwd`,
+`passphrase`, `pwd`, `_pass`), secret, token, credential, cookie, API, access or
+signing key, `authorization` or `bearer` are not quoted, because an App can log a
+value that 2server was never given. Their number stands in their place, and in
 `error.details.hiddenLogLines` with `--json`. So `password authentication failed`
 or `JWT_SECRET is not set` shows up only in that number. The failed container is
 removed and `2srv app NAME logs` shows the serving release: to read the full log,

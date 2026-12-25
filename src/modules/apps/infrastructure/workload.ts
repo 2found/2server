@@ -52,7 +52,7 @@ export function containerRunScript(c:Config,a:App,o:{name:string;color:string;re
 export const candidateMark = quotedMark;
 export function candidateReport(variable: string): string {
   return `{ docker inspect -f 'container {{.State.Status}}, exit code {{.State.ExitCode}}{{if .State.OOMKilled}}, out of memory{{end}}, restarts {{.RestartCount}}' "${variable}"
-    docker logs --tail 12 "${variable}" 2>&1 | awk 'tolower($0) ~ /password|secret|token|api[_-]?key|authorization|bearer/ { hidden++; next }
+    docker logs --tail 12 "${variable}" 2>&1 | awk 'tolower($0) ~ /password|passwd|passphrase|_pass|pwd|secret|token|credential|cookie|(api|access|signing)[ _-]?key|authorization|bearer/ { hidden++; next }
       length($0) > 4000 { print "(a line of " length($0) " characters is left out)"; next }
       { print }
       END { if (hidden) print hidden " log line" (hidden > 1 ? "s" : "") " mentioning a password, token or secret not shown. The failed container is removed; to read the full log, run the image with the same settings elsewhere." }'; } 2>/dev/null | sed 's/^/${candidateMark}/' || true`;
