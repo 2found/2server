@@ -92,7 +92,7 @@ unpublishing or moving a dist-tag repairs users' existing installations.
 
 ## Upgrade and live acceptance
 
-The [unreleased changelog](../CHANGELOG.md) covers current changes. In particular,
+The [changelog](../CHANGELOG.md) covers current changes. In particular,
 review cloud identity requirements before applying setup: bridge workloads that
 need VM metadata must declare `spec.labels.cloud-metadata: allow`. That grants the
 VM identity, not per-app isolation. See [the operator guide](operator-guide.md#applications).
