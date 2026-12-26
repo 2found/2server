@@ -84,7 +84,13 @@ docker run --rm --volumes-from "$ctr" -v /opt/2server/edge:/etc/2server:ro "$ima
 jq -n --arg s "$service" --arg image "$image" '{services:{($s):{image:$image,volumes:["/opt/2server/edge:/etc/2server:ro"]}}}' > /opt/2server/edge.override.json
 docker compose -p "$project" -f "$compose" -f /opt/2server/edge.override.json up -d --no-deps "$service"
 ${reattachNetworks}
-docker exec "$ctr" caddy reload --config "$config" >/dev/null
+# Recreated a moment ago, Caddy may not listen for the reload yet.
+attempt=0
+until answer=$(docker exec "$ctr" caddy reload --config "$config" 2>&1); do
+  case "$answer" in *'connection refused'*) attempt=$((attempt + 1));; *) attempt=30;; esac
+  if [ "$attempt" -ge 30 ]; then printf '%s\\n' "$answer" >&2; false; fi
+  sleep 1
+done
 trap - ERR
 rm -f "$backup"
 `;

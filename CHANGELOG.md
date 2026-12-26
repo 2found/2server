@@ -32,6 +32,9 @@
   key and need the new connection file, which the move names. `move finish` no
   longer asks you to name `/opt/2server/access`.
 
+- `server bootstrap` on a server with its own Caddy waits for the restarted Caddy
+  before it reloads it. On a slow server it could fail with `connection refused`.
+
 ## 0.4.0
 
 2server is safer to hand to an AI agent: a read-only key, a plan that is released

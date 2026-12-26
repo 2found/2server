@@ -128,6 +128,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
     [policiesBefore, rowsBefore, keysBefore] = [await onA(policies), await onA(rows), await onA(keys)];
     expect(rowsBefore).toStartWith('20000 ');
     await local(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'ci')]);
+    await local(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'kept')]);
     ok(await run(['server', 'access', 'add', 'ci', '--public-key', 'ci.pub', '--apply']));
     expect([await readKey(a), await access(b)]).toEqual(['answers', '']);
   }, 120_000);
@@ -435,6 +436,9 @@ done`)).trim().split('\n');
   else test('AC4 rollback with the exact time returns to the old data and stops the new VM', async () => {
     await part('rollback after open', async () => {
       const args = ['server', 'move', 'rollback', '--discard-since', openedAt, '--apply'];
+      // Revoked where the server is now: it must not work again on the old VM.
+      ok(await run(['server', 'access', 'add', 'kept', '--public-key', 'kept.pub', '--apply']));
+      ok(await run(['server', 'access', 'remove', 'ci', '--apply']));
       for (const point of ['writeJournal:after', 'withdrawControl:after', 'removeContainers:after', 'removeReadKeys:after', 'unfence:before', 'runUnitScript:before', 'writeJournal:before'])
         await killed(args, `rollback:${point}`, async () => {
           // Never both: the App answers on one VM at most.
@@ -447,7 +451,9 @@ done`)).trim().split('\n');
       expect(await running(b)).toEqual([edge]);
       expect((await onB(`ls /opt/2server/control/current 2>/dev/null || echo none`)).trim()).toBe('none');
       expect((await onB('systemctl is-active two-bs5jmove-postgres-metrics.timer || true')).trim()).toBe('inactive');
-      expect([await readKey(a), await access(b)]).toEqual(['answers', '']);
+      expect(await access(b)).toBe('');
+      // Asked on the VM: a refused login would make sshd drop the next connections.
+      expect(await onA(`cat /var/lib/2server-read/.ssh/authorized_keys /etc/sudoers.d/2server-access 2>/dev/null; ls /opt/2server/access/keys`)).toBe('');
       const read = await request(a);
       expect(read.code).toBe(200);
       const lines = read.body.split('\n');
