@@ -7,7 +7,7 @@ import { join,resolve } from 'node:path';
 import { type TestHost,TestHosts } from './fixtures/host/hosts';
 import { cli,envFile,local,operatorEnv,type Run } from './fixtures/host/move-server';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const server = 's3backup', postgres = `two-${server}-postgres`, root = '/opt/2server/extensions/postgres/current';
 const base = 'postgres:18.6-bookworm', testImage = 'postgres:18-i0tyqzzz-s3-bookworm', rclone = 'rclone/rclone:1.71.0', gateway = 'versity/versitygw:latest';
 const secret = () => crypto.randomUUID().replaceAll('-', '');

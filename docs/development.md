@@ -8,7 +8,8 @@ for module ownership and [release](release.md) for artifact verification.
 
 ```bash
 bun run check
-DOCKER_TESTS=1 bun run check # Caddy routing/recovery and Prometheus startup/security
+DOCKER_TESTS=1 HOST_TESTS=0 bun run check # Caddy routing/recovery and Prometheus startup/security
+DOCKER_TESTS=1 bun test tests/move-runtime.test.ts # one suite on systemd hosts at a time
 TERRAFORM_TESTS=1 bun test tests/provision.test.ts # local built-in Terraform provider
 terraform -chdir=terraform/gcp init -backend=false
 terraform -chdir=terraform/gcp validate

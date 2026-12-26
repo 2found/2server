@@ -23,7 +23,7 @@ change production; npm installation downloads public dependencies.
 For runtime/provider changes, also run:
 
 ```sh
-DOCKER_TESTS=1 bun run check
+DOCKER_TESTS=1 HOST_TESTS=0 bun run check   # without the suites on systemd hosts
 TERRAFORM_TESTS=1 bun test tests/provision.test.ts
 TERRAFORM_BIN=terraform scripts/test-terraform.sh
 terraform fmt -check -recursive terraform
@@ -33,6 +33,11 @@ Use Terraform >= 1.7 for mocked-provider tests (CI pins 1.9.8). Docker checks ne
 Docker Compose, jq and flock; macOS also needs GNU gmv. See
 [development prerequisites and limits](development.md). Mock cloud transfers do
 not prove bucket IAM or live provider permissions.
+
+The suites on systemd hosts (server move, workers, readers, S3 backup) take over an
+hour and need a privileged Docker, so run one file at a time:
+`DOCKER_TESTS=1 bun test tests/move-runtime.test.ts`. The publish workflow leaves
+them out (`HOST_TESTS=0`), so run them before you release a change to those parts.
 
 ## Before releasing 0.3.0
 

@@ -77,6 +77,11 @@ function parseArgs(args:string[]) {
 }
 // configFiles name files beside the App file; their text (never a secret
 // value) becomes part of the App's desired state, so the VM holds what ran.
+// `init` never replaces a file of the operator.
+async function writeNew(file:string,content:string,mode:number) {
+  await writeFile(file,content,{flag:'wx',mode}).catch(error=>{throw (error as NodeJS.ErrnoException).code==='EEXIST'?usageError(`${file} already exists; init does not overwrite it`,'Choose another file with -o, or remove that one first'):error;});
+}
+
 async function loadConfigFiles(path:string,doc:Document):Promise<ConfigFile[]|undefined> {
  if(doc.kind!=='Extension'||!doc.configFiles?.length)return undefined;
  if(!doc.template||!extensionForCliName(doc.template)?.stateful)throw coded('E_INVALID_FILE','configFiles require a named App whose template runs a container');
@@ -177,13 +182,13 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   const name=/^[a-z][a-z0-9-]{0,47}$/.test(id)?id:('source-'+id.replaceAll('_','-')).slice(0,48);
   const doc={apiVersion:'2server.app/v1',kind:'SootSource',metadata:{name},spec:{runtime,bundle:'.',...(name===id?{}:{source:id})}};parseDocument(doc);
   await mkdir(dirname(file),{recursive:true});
-  await writeFile(file,`# One repository's Soot slice (sources.d/${id}) on the Soot runtime App/${runtime}.\n# The bundle is this directory: soot spawn --source ${id} <dir>; after edits run\n# soot bundle --refresh <dir>, then: 2srv deploy -f <this file> --apply\n`+`apiVersion: 2server.app/v1\nkind: SootSource\nmetadata: {name: ${name}}\nspec:\n  runtime: ${runtime}\n  bundle: "."\n${name===id?'':`  source: "${id}"\n`}`,{flag:'wx',mode:0o644});
+  await writeNew(file,`# One repository's Soot slice (sources.d/${id}) on the Soot runtime App/${runtime}.\n# The bundle is this directory: soot spawn --source ${id} <dir>; after edits run\n# soot bundle --refresh <dir>, then: 2srv deploy -f <this file> --apply\n`+`apiVersion: 2server.app/v1\nkind: SootSource\nmetadata: {name: ${name}}\nspec:\n  runtime: ${runtime}\n  bundle: "."\n${name===id?'':`  source: "${id}"\n`}`,0o644);
   console.log(`Created SootSource/${id} -> App/${runtime}; its bundle is ${dirname(file)}.\nDeploy: 2srv deploy -f ${args[6]} --apply`);return true;
  }
  if(args[0]==='init'&&args[1]==='app'&&args.includes('--template')) {
   if(args.length!==7||args[3]!=='--template'||args[5]!=='-o')throw usageError('Use init app NAME --template TEMPLATE -o FILE');
   const file=resolve(args[6]),d=templateApp(args[2],args[4]);
-  await mkdir(dirname(file),{recursive:true});await writeFile(file,Bun.YAML.stringify(d,null,2)+'\n',{flag:'wx',mode:0o644});
+  await mkdir(dirname(file),{recursive:true});await writeNew(file,Bun.YAML.stringify(d,null,2)+'\n',0o644);
   const source=extensionForCliName(args[4])?.source;
   console.log(`Created App/${args[2]} from ${args[4]}; ${source?.initHint??`set secrets with secret set --app ${args[2]} --env-file FILE --apply`}`);return true;
  }
@@ -192,7 +197,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   const templates={server:serverTemplate,app:appTemplate,service:serviceTemplate,extension:extensionTemplate};
   const d=templates[args[1] as keyof typeof templates](args[2]);const file=resolve(args[4]);
   if(args[1]==='server'&&!file.endsWith('.json'))throw usageError('Bootstrap server manifests use .json; source App/Extension files also support YAML');
-  await mkdir(dirname(file),{recursive:true});await writeFile(file,file.endsWith('.json')?JSON.stringify(d,null,2)+'\n':Bun.YAML.stringify(d,null,2)+'\n',{flag:'wx',mode:args[1]==='server'?0o600:0o644});
+  await mkdir(dirname(file),{recursive:true});await writeNew(file,file.endsWith('.json')?JSON.stringify(d,null,2)+'\n':Bun.YAML.stringify(d,null,2)+'\n',args[1]==='server'?0o600:0o644);
   console.log(`Created ${file}; ${args[1]==='server'?'put the address and SSH user of your VM in it':'edit it, and store the secrets it declares with 2srv secret set'} before --apply.`);return true;
  }
  if(!args.includes('-f')&&!args.includes('--file')&&args[0]!=='apply')return false;

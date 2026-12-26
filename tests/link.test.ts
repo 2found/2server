@@ -3,7 +3,7 @@ import { ensureLinkHost, linkOperations, linkStatus, removeLink, setLinkPeers, w
 import type { Config } from '../src/modules/config/application/config';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const publicKey = `${'A'.repeat(43)}=`;
 const peer: LinkPeer = { publicKey, address: '10.213.0.2', endpoint: '198.51.100.31', port: 51820 };
 const self = { address: '10.213.0.1', port: 51820, cidr: '10.213.0.0/24' };

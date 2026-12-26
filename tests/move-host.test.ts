@@ -17,7 +17,7 @@ import {
 import { copyPass, ensureVolumes, missingImages, pullImage, sendImage, startSource, stopSource } from '../src/modules/move/infrastructure/transfer';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 
 const unit = (more: Partial<MoveUnit> = {}): MoveUnit => ({ name: 'api', kind: 'app', start: 'after-open', paths: [], volumes: [],
   timers: [], images: [], scripts: { stop: 'true', resume: 'true', start: 'true', verify: 'true' }, ...more });

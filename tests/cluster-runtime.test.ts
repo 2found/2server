@@ -12,7 +12,7 @@ import type { DnsRecord } from './fixtures/host/move-cli';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 import { cli, envFile, local, operatorEnv, type Run } from './fixtures/host/move-server';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const moveCli = resolve(import.meta.dir, 'fixtures/host/move-cli.ts');
 const server = 'eueo', hostname = 'api.example.test', published = '0.2.39';
 

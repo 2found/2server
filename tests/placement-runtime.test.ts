@@ -19,7 +19,7 @@ import { directHost } from '../src/shared/infrastructure/process';
 import { setVmSecrets } from '../src/shared/infrastructure/vm-secrets';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const server = 'bb5g', hostname = 'api.example.test';
 
 async function local(args: string[], cwd?: string): Promise<string> {

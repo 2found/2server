@@ -4,9 +4,9 @@
   "type": "module",
   "scripts": {
     "start": "bun src/cli.ts",
-    "check": "bun scripts/gen-extension-types.ts --check && tsc --noEmit && tsc --noEmit -p scripts/live/tsconfig.json && bun test ./tests ./scripts/live",
+    "check": "bun scripts/gen-extension-types.ts --check && tsc --noEmit && tsc --noEmit -p scripts/live/tsconfig.json && bun test --timeout 20000 ./tests ./scripts/live",
     "gen:extension-types": "bun scripts/gen-extension-types.ts",
-    "test": "bun test ./tests",
+    "test": "bun test --timeout 20000 ./tests",
     "release:check": "node scripts/release-check.mjs"
   },
   "dependencies": {

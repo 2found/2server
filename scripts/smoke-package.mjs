@@ -38,16 +38,18 @@ try {
   cpSync(join(root, 'examples/soot/runtime-receipt.json'), join(work, 'project/runtime-receipt.json'));
   run(cli, ['init', 'app', 'smoke-soot', '--template', 'soot', '-o', 'project/soot.yaml']);
   run(cli, ['validate', '-f', 'project/soot.yaml']);
-  run(cli, ['deploy', '-f', 'project/soot.yaml', '--apply'], 1); // reviewed artifact required before connection
+  assert.match(run(cli, ['deploy', '-f', 'project/soot.yaml', '--apply'], 4), /E_NOT_CONNECTED/); // no connection, nothing sent
+  // Node must leave the CLI's own --env-file to the CLI.
+  assert.match(run(cli, ['server', 'bootstrap', '-f', 'project/server.local.json', '--env-file', 'project/none.env'], 2), /E_INVALID_FILE/);
   assert.ok(readFileSync(join(root, 'skills/2server/references/soot.md'), 'utf8').includes('reviewed_replacement'));
   // Init must not overwrite operator files; bad schema/unknown templates must fail.
   const before = readFileSync(join(work, 'project/api.yaml'), 'utf8');
-  run(cli, ['init', 'app', 'api', '-o', 'project/api.yaml'], 1);
+  run(cli, ['init', 'app', 'api', '-o', 'project/api.yaml'], 2);
   assert.equal(readFileSync(join(work, 'project/api.yaml'), 'utf8'), before);
-  run(cli, ['init', 'app', 'bad', '--template', 'not-installed', '-o', 'project/bad.yaml'], 1);
+  run(cli, ['init', 'app', 'bad', '--template', 'not-installed', '-o', 'project/bad.yaml'], 2);
   writeFileSync(join(work, 'project/invalid.yaml'), 'apiVersion: unsupported\nkind: App\n');
-  run(cli, ['validate', '-f', 'project/invalid.yaml'], 1);
-  run(join(work, 'node_modules/.bin/2server'), ['validate', '-f', 'project/invalid.yaml'], 1);
+  run(cli, ['validate', '-f', 'project/invalid.yaml'], 2);
+  run(join(work, 'node_modules/.bin/2server'), ['validate', '-f', 'project/invalid.yaml'], 2);
   // A copied skill must work without sibling src/ or docs/ directories.
   const skill = join(work, 'copied-skill');
   cpSync(join(root, 'skills/2server'), skill, {recursive: true});

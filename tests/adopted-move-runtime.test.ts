@@ -12,7 +12,7 @@ import { type TestHost, TestHosts } from './fixtures/host/hosts';
 import type { DnsRecord } from './fixtures/host/move-cli';
 import { cli, local, operatorEnv, type Run } from './fixtures/host/move-server';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const moveCli = resolve(import.meta.dir, 'fixtures/host/move-cli.ts');
 const server = 'bsz6move', domains = ['shop', 'blog'], legacy = 'legacy.example.test';
 const hostOf = (app: string) => `${app}.example.test`;

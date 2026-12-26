@@ -11,7 +11,7 @@ import {
   server, trees, untouched, visit, type Visit, volumeData,
 } from './fixtures/host/move-server';
 
-const integration = process.env.DOCKER_TESTS === '1' ? describe : describe.skip;
+const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
 const pairs: Record<string, [HostOs, HostOs]> = { debian: ['debian-12', 'debian-13'], ubuntu: ['ubuntu-22.04', 'ubuntu-24.04'] };
 const chosen = process.env.MOVE_PAIR ? [process.env.MOVE_PAIR] : Object.keys(pairs);
 if (chosen.some(name => !pairs[name])) throw new Error('MOVE_PAIR is debian or ubuntu');
