@@ -357,8 +357,7 @@ the same baseline. It refuses hosts without `/opt/2server/edge/owner`, and with
 2srv server harden --apply        # set the baseline, then audit again
 ```
 
-`--apply` changes only these four parts. Each is validated before it is
-reloaded:
+`--apply` changes only these parts. Each is validated before it is reloaded:
 
 - **SSH:** a `00-2server.conf` drop-in, checked with `sshd -t`. The previous
   file is restored if the check fails, and the current session survives the
@@ -383,6 +382,9 @@ reloaded:
 - **Name resolution:** where `systemd-resolved` is installed, a drop-in turns
   off LLMNR and mDNS, which otherwise answer on every interface (5355/5353).
   It restarts `systemd-resolved` only when that file changes.
+- **Network programs:** the programs on the VM that keep Apps away from the cloud
+  metadata address and keep the networks of isolated Apps are updated to those of
+  your CLI. A server that never had them is left as it is.
 
 It never restarts Docker, reboots, flushes a firewall, upgrades a package or
 changes SSH keys. After it restarts fail2ban, it waits up to 20 seconds for the

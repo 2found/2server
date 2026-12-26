@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { Config } from '../../config/application/config';
 import { remote } from '../../../shared/infrastructure/process';
 import { upload } from '../../domains/infrastructure/edge';
@@ -70,6 +71,21 @@ AccuracySec=1s
 WantedBy=timers.target
 `,
   };
+}
+
+export type PolicyState = 'current' | 'outdated' | 'missing';
+// Read-only: whether the VM has the programs of this CLI.
+export async function policyStateScript(): Promise<string> {
+  const sums = Object.entries(await metadataPolicyFiles()).map(([name, text]) => `${createHash('sha256').update(text).digest('hex')}  ${name}`);
+  return `if [ -f /opt/2server/security/metadata-firewall.py ]; then
+  if (cd /opt/2server/security && sha256sum -c - >/dev/null 2>&1) <<'SUMS'
+${sums.join('\n')}
+SUMS
+  then echo '# network-programs current'; else echo '# network-programs outdated'; fi
+else echo '# network-programs missing'; fi`;
+}
+export function readPolicyState(text: string): PolicyState {
+  return (/^# network-programs (current|outdated)$/m.exec(text)?.[1] ?? 'missing') as PolicyState;
 }
 
 export async function installMetadataPolicy(c: Config) {

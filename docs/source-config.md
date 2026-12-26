@@ -152,7 +152,7 @@ Adding or removing `isolated` is a normal release: no request is dropped,
 network stays while the previous release may start again, and goes when the App
 is deleted or after two releases without isolation.
 
-On a server set up by an earlier `2srv`, run `2srv server bootstrap --apply` once
+On a server set up by an earlier `2srv`, run `2srv server harden --apply` once
 first, and deploy your monitoring App again. A deploy that is refused says so.
 
 It applies to Apps from an image on the master. Adopted Compose Apps, template

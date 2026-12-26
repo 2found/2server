@@ -23,7 +23,7 @@ for f in /opt/2server/monitoring/runtime-metrics.sh /opt/2server/extensions/*/ru
   if [ -f "$f" ] && ! grep -q own_network "$f"; then echo old-monitoring; break; fi
 done`)).split('\n');
   if (!found.includes('ready'))
-    throw coded('E_FAILED', 'This server cannot isolate Apps yet; nothing was changed', { hint: 'Run 2srv server bootstrap --apply once, then deploy again' });
+    throw coded('E_FAILED', 'This server cannot isolate Apps yet; nothing was changed', { hint: 'Run 2srv server harden --apply once, then deploy again' });
   if (found.includes('old-monitoring'))
     progress('Warning: deploy the monitoring App again, or it reports the isolated App as not ready');
 }

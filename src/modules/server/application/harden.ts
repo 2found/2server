@@ -1,6 +1,7 @@
 import { quote } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import { type AuditReport,hardenedChecks,hardeningScript,parseAudit,securityAuditScript } from "../infrastructure/hardening";
+import { installMetadataPolicy,policyStateScript,readPolicyState,type PolicyState } from "../infrastructure/security";
 
 type Remote = (c: Config, script: string) => Promise<string>;
 
@@ -18,9 +19,12 @@ export type HardenResult = {
   // Failing checks --apply would fix, and findings it never changes.
   fixable: string[];
   reportOnly: string[];
+  // The programs on the VM that keep workload networks (metadata, isolated Apps).
+  networkPrograms: PolicyState;
 };
 
-function result(applied: boolean, report: AuditReport): HardenResult {
+function result(applied: boolean, text: string): HardenResult {
+  const report = parseAudit(text), networkPrograms = readPolicyState(text);
   const reportOnly = [
     ...report.failing.filter((c) => !hardenedChecks.test(c)),
     ...(report.rebootRequired ? ["reboot required"] : []),
@@ -28,11 +32,18 @@ function result(applied: boolean, report: AuditReport): HardenResult {
     ...report.publicListeners.map((p) => `public listener ${p}`),
     ...report.containerRisks.map((r) => `container ${r.container}: ${r.risk}`),
   ];
-  return { applied, report, fixable: report.failing.filter((c) => hardenedChecks.test(c)), reportOnly };
+  const fixable = [...report.failing.filter((c) => hardenedChecks.test(c)), ...(networkPrograms === "outdated" ? ["network programs"] : [])];
+  return { applied, report, fixable, reportOnly, networkPrograms };
 }
 
-export async function hardenServer(c: Config, apply: boolean, remote: Remote, owner?: string): Promise<HardenResult> {
-  const guard = ownerGuard(owner);
-  if (apply) await remote(c, `${guard}\n${hardeningScript(c.ssh)}`);
-  return result(apply, parseAudit(await remote(c, `${guard}\n${securityAuditScript()}`)));
+export async function hardenServer(c: Config, apply: boolean, remote: Remote, owner?: string, install = installMetadataPolicy): Promise<HardenResult> {
+  const guard = ownerGuard(owner), policy = await policyStateScript();
+  const audit = () => remote(c, `${guard}\n${policy}\n${securityAuditScript()}`);
+  if (apply) {
+    await remote(c, `${guard}\n${hardeningScript(c.ssh)}`);
+    // Only what the server already runs is brought up to date: a first install
+    // closes the metadata address to Apps that never declared they need it.
+    if (readPolicyState(await remote(c, `${guard}\n${policy}`)) === "outdated") await install(c);
+  }
+  return result(apply, await audit());
 }

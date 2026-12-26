@@ -47,7 +47,7 @@ Never put build secrets in image layers or tracked env files.
 For an App that must not reach other containers, set `spec.isolated: true`: only
 the web server and the services in `spec.bindings` share its network. Bind every
 service it uses (a host name in env or a secret does not join), and check nothing
-calls it by container name. On an older server run `server bootstrap --apply`
+calls it by container name. On an older server run `server harden --apply`
 once first and deploy the monitoring App again. Image Apps on the master only.
 Read `docs/source-config.md#network-isolation`.
 

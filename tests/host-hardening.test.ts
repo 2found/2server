@@ -7,6 +7,7 @@ import { readConfig } from "../src/modules/config/infrastructure/file";
 import { renderEdge,renderSite } from "../src/modules/domains/infrastructure/render";
 import { monitoringFiles,monitoringInstallScript } from "../src/modules/extensions/infrastructure/templates/monitoring/hooks";
 import { hardenServer } from "../src/modules/server/application/harden";
+import { metadataPolicyFiles } from "../src/modules/server/infrastructure/security";
 import { allowedExceptionsDir,hardeningScript,parseAudit,securityAuditScript,sshdBaseline,sysctlBaseline } from "../src/modules/server/infrastructure/hardening";
 
 // Each stubbed probe is a process start; macOS runners need more than 5s.
@@ -233,12 +234,36 @@ test("server harden plans read-only, applies baseline then re-audits, and refuse
   expect(sent[0]).toContain("test -s /opt/2server/edge/owner");
   sent.length = 0;
   await hardenServer(c, true, remote, "prod's");
-  expect(sent).toHaveLength(2);
+  expect(sent).toHaveLength(3);
   expect(sent[0]).toContain("/usr/sbin/sshd -t");
-  expect(sent[1]).toContain("two_security_check");
+  expect(sent[2]).toContain("two_security_check");
   for (const script of sent) expect(script).toContain(`= 'prod'\\''s' ||`);
   const failing = async () => { throw new Error("ssh failed (exit 1)"); };
   await expect(hardenServer(c, true, failing, "prod")).rejects.toThrow("ssh failed");
+}, slow);
+
+test("server harden updates the network programs a server has, and installs none on a server without them", async () => {
+  const clean = (await audit({})).text;
+  const dir = await mkdtemp(join(tmpdir(), "two-policy-")), c = { ssh: { kind: "direct" } } as unknown as Config;
+  try {
+    // The state check runs for real; the hardening and the audit do not.
+    const remote = async (_c: Config, script: string) => {
+      if (script.includes("sshd -t")) return "";
+      const check = script.slice(script.indexOf("if [ -f /opt/2server/security/")).split("\n#!/bin/bash")[0]!;
+      const p = Bun.spawn(["bash", "-se"], { stdin: new Blob([check.replaceAll("/opt/2server/security", dir)]), stdout: "pipe", stderr: "pipe" });
+      return `${await new Response(p.stdout).text()}${script.includes("two_security_check") ? clean : ""}`;
+    };
+    let installs = 0;
+    const install = async () => { installs++; for (const [name, text] of Object.entries(await metadataPolicyFiles())) await writeFile(join(dir, name), text); };
+    expect(await hardenServer(c, true, remote, undefined, install)).toMatchObject({ networkPrograms: "missing", fixable: [] });
+    expect(installs).toBe(0);
+    await writeFile(join(dir, "metadata-firewall.py"), "# from an earlier release\n");
+    expect(await hardenServer(c, false, remote, undefined, install)).toMatchObject({ networkPrograms: "outdated", fixable: ["network programs"] });
+    expect(installs).toBe(0);
+    expect(await hardenServer(c, true, remote, undefined, install)).toMatchObject({ networkPrograms: "current", fixable: [] });
+    await hardenServer(c, true, remote, undefined, install);
+    expect(installs).toBe(1);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 }, slow);
 
 // `server harden --apply` through the real entry point. The ssh stub runs both

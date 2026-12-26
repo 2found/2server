@@ -33,8 +33,8 @@ left behind. The CLI also updates itself.
 - **`2srv upgrade`** installs the latest release now; `--check` only looks.
 - **Network isolation, opt-in per App.** An App with `isolated: true` reaches
   only the web server and the services it binds to, and only the web server and
-  those services reach it. Run `2srv server bootstrap --apply` once before the
-  first use. [Network isolation](docs/source-config.md#network-isolation)
+  those services reach it. On a server you already have, run `2srv server harden --apply` once
+  before the first use. [Network isolation](docs/source-config.md#network-isolation)
 - **Authenticated origin pulls, opt-in per Domain.** With `originPull: true`
   the server refuses a connection that does not present the client certificate
   your Cloudflare zone holds. It needs SSL and Certificates: Edit, and it is not
