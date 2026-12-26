@@ -40,11 +40,20 @@ test("only a server reached through GCP IAP exempts the IAP range from fail2ban"
   }
 });
 
-test("the metadata audit checks the same DOCKER-USER jump the metadata firewall installs", async () => {
-  const firewall = await Bun.file(new URL("../scripts/metadata-firewall.py", import.meta.url)).text();
-  expect(firewall).toContain("CHAIN = 'TWO-METADATA'");
-  expect(firewall).toContain("jump = ['DOCKER-USER', '-d', '169.254.169.254/32', '-p', 'tcp', '-m', 'multiport', '--dports', '80,443', '-j', CHAIN]");
-  expect(securityAuditScript()).toContain("iptables -w 10 -C DOCKER-USER -d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA");
+const firewallFile = new URL("../scripts/metadata-firewall.py", import.meta.url);
+
+test("the metadata audit checks the same DOCKER-USER jumps the metadata firewall installs", async () => {
+  const p = Bun.spawn(["python3", "-B", "-c", `
+import importlib.util
+spec=importlib.util.spec_from_file_location('policy',${JSON.stringify(firewallFile.pathname)})
+p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
+for v in (4,6):
+  for j in p.jumps(v): print('iptables' if v==4 else 'ip6tables', j[1], j[7])
+`], { stdout: "pipe" });
+  const installed = (await new Response(p.stdout).text()).trim().split("\n");
+  const audited = [...securityAuditScript().matchAll(/\bjump (ip6?tables) (\S+) (\S+)/g)].map(m => m.slice(1).join(" "));
+  expect(audited).toEqual(installed);
+  expect(installed[0]).toBe("iptables 169.254.169.254/32 80,443");
 });
 
 test("hardening and audit scripts are valid bash", async () => {
@@ -57,7 +66,7 @@ test("hardening and audit scripts are valid bash", async () => {
 type Host = {
   sshd?: string; sysctl?: Record<string, string>; fail2ban?: boolean; listeners?: string[];
   containers?: unknown[]; kernels?: string[]; apt?: string; aptHeld?: string; metadata?: boolean; allowPorts?: string; allowContainers?: string; broken?: boolean; metadataRule?: boolean;
-  llmnr?: boolean; exes?: Record<string, string>; declared?: Record<string, string>;
+  program?: string; ipv6?: "none" | "open" | "off"; llmnr?: boolean; exes?: Record<string, string>; declared?: Record<string, string>;
 };
 const goodSshd = "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin without-password\npermitemptypasswords no\nx11forwarding no\nallowagentforwarding no\nallowtcpforwarding local\nallowstreamlocalforwarding no\nmaxauthtries 3\nlogingracetime 30\n";
 const goodSysctl = Object.fromEntries(sysctlBaseline.map((s) => [s.key, s.value]));
@@ -75,6 +84,14 @@ async function fakeVm(root: string, host: Host) {
     await mkdir(join(root, "fs/proc", pid), { recursive: true });
     await symlink(exe, join(root, "fs/proc", pid, "exe"));
   }
+  if (host.program !== undefined) {
+    await mkdir(join(root, "fs/opt/2server/security"), { recursive: true });
+    await writeFile(join(root, "fs/opt/2server/security/metadata-firewall.py"), host.program);
+  }
+  if (host.ipv6 !== "off") {
+    await mkdir(join(root, "fs/proc/net"), { recursive: true });
+    await writeFile(join(root, "fs/proc/net/if_inet6"), "");
+  }
   const stubs: Record<string, string> = {
     timeout: 'shift; exec "$@"',
     sshd: host.sshd === undefined ? `printf '%s' '${goodSshd}'` : host.sshd ? `printf '%s' '${host.sshd}'` : "exit 255",
@@ -90,6 +107,8 @@ async function fakeVm(root: string, host: Host) {
     docker: host.broken ? `case "$1" in ps) echo abc;; *) exit 1;; esac` : `case "$1" in ps) ${host.containers?.length ? "echo abc" : "true"};; inspect) cat '${root}/inspect.json';; esac`,
     systemctl: host.metadata === false ? "exit 3" : "exit 0",
     iptables: host.metadataRule === false ? "exit 1" : `[ "$*" = '-w 10 -C DOCKER-USER -d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA' ]`,
+    // "none": no IPv6 filter table. "open": there is one, without the jumps.
+    ip6tables: host.ipv6 === "open" || host.ipv6 === "off" ? `[ "$*" = '-w 10 -S' ]` : "exit 3",
     resolvectl: `printf 'Global\\n       Protocols: ${host.llmnr ? "+LLMNR" : "-LLMNR"} -mDNS -DNSOverTLS DNSSEC=no/unsupported\\n'`,
   };
   for (const [name, body] of Object.entries(stubs)) await stub(bin, name, body);
@@ -101,10 +120,11 @@ async function stub(bin: string, name: string, body: string) {
   await chmod(join(bin, name), 0o755);
 }
 
-async function audit(host: Host, env: Record<string, string> = {}) {
+async function audit(host: Host, env: Record<string, string> = {}, stubs: Record<string, string> = {}) {
   const root = await mkdtemp(join(tmpdir(), "two-security-audit-"));
   try {
     const bin = await fakeVm(root, host);
+    for (const [name, body] of Object.entries(stubs)) await stub(bin, name, body);
     // remote() runs `sudo -n bash -se`: errexit is on, as on the VM.
     const p = Bun.spawn(["bash", "-se"], {
       env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SECURITY_AUDIT_ROOT: join(root, "fs"), SECURITY_ALLOWED_PORTS: host.allowPorts ?? "", SECURITY_ALLOWED_CONTAINERS: host.allowContainers ?? "", ...env },
@@ -189,6 +209,18 @@ test("a running metadata refresher without its firewall jump fails metadata isol
   const { report } = await audit({ metadataRule: false });
   expect(report.failing).toEqual(["metadata:isolation"]);
 }, slow);
+
+test("only the program that installs the other metadata jumps is held to them", async () => {
+  const current = await Bun.file(firewallFile).text();
+  // An older program: the one jump is all it promises, so no alert until it is upgraded.
+  expect((await audit({ program: "# older", ipv6: "open" })).report.failing).toEqual([]);
+  // The stub has only the first jump.
+  expect((await audit({ program: current })).report.failing).toEqual(["metadata:isolation"]);
+  const all = `case "$*" in '-w 10 -C DOCKER-USER -d '*' -j TWO-METADATA') ;; *) exit 1;; esac`;
+  expect((await audit({ program: current }, {}, { iptables: all })).report.failing).toEqual([]);
+  expect((await audit({ program: current, ipv6: "open" }, {}, { iptables: all })).report.failing).toEqual(["metadata:isolation"]);
+  expect((await audit({ program: current, ipv6: "off" }, {}, { iptables: all })).report.failing).toEqual([]);
+}, slow * 5);
 
 test("an unreadable SSH configuration or failing probe fails closed and the report still completes", async () => {
   const { report } = await audit({ sshd: "", broken: true });

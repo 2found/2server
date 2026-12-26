@@ -159,6 +159,12 @@ function acceptTest(variable: string, accept: Accept) {
 // deliberate operator decision (reboot, runtime upgrade, port, container).
 export const hardenedChecks = /^(ssh|sysctl|fail2ban|apt:unattended_upgrades|resolved)/;
 
+// The jumps of scripts/metadata-firewall.py beside the first one.
+const metadataJumps = {
+  v4: [["168.63.129.16/32", "80,32526"], ["100.100.100.200/32", "80,443"], ["169.254.170.2/32", "80"], ["169.254.170.23/32", "80"]],
+  v6: [["fd00:ec2::254/128", "80,443"], ["fd20:ce::254/128", "80,443"], ["fd00:ec2::23/128", "80"]],
+};
+
 // Read-only. Prints Prometheus text format; exits 0 with partial results when
 // a probe fails, which surfaces as a failing check rather than a missing file.
 // The allowlists come from every file in allowedExceptionsDir (one per
@@ -263,9 +269,19 @@ if systemctl is-active --quiet systemd-resolved 2>/dev/null; then
   if [[ "$protocols" == *-LLMNR* && "$protocols" != *+mDNS* ]]; then check resolved:multicast_off 1; else check resolved:multicast_off 0; fi
 fi
 
-# The refresher running is not enough: the DOCKER-USER jump must be in place.
-if systemctl is-active --quiet 2server-metadata-events.service 2>/dev/null \\
-  && iptables -w 10 -C DOCKER-USER -d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA 2>/dev/null; then
+# The refresher running is not enough: the DOCKER-USER jumps must be in place.
+jump() { "$1" -w 10 -C DOCKER-USER -d "$2" -p tcp -m multiport --dports "$3" -j TWO-METADATA 2>/dev/null; }
+metadata_jumps() {
+  jump iptables 169.254.169.254/32 80,443 || return 1
+  # An older program has only that one. \`server harden\` reports it as outdated;
+  # it must not raise the drift alert on every server not yet upgraded.
+  grep -qs fd20:ce::254 "$root/opt/2server/security/metadata-firewall.py" || return 0
+${metadataJumps.v4.map(([address, ports]) => `  jump iptables ${address} ${ports} || return 1`).join("\n")}
+  # As the program: nothing to verify where there is no IPv6 to filter.
+  { [ -e "$root/proc/net/if_inet6" ] && ip6tables -w 10 -S >/dev/null 2>&1; } || return 0
+${metadataJumps.v6.map(([address, ports]) => `  jump ip6tables ${address} ${ports} || return 1`).join("\n")}
+}
+if systemctl is-active --quiet 2server-metadata-events.service 2>/dev/null && metadata_jumps; then
   check metadata:isolation 1
 else
   check metadata:isolation 0

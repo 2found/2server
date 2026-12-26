@@ -42,13 +42,15 @@ DIGEST_TITLES = {
     'worker-app-unverified': 'An app on a second server is not health-checked',
     'node-silent': 'A second server cannot be reached',
     'alert-firing': 'Monitoring raised an alert',
+    'network-link': 'An app is cut off from the web server or a service it uses',
     'digest-failed': 'A weekly message is not being delivered',
 }
 # What each check looks at.
 DIGEST_AREAS = {
     'host-baseline': 'security settings', 'updates': 'waiting updates', 'reboot': 'whether a restart is needed',
     'os-support': 'operating system support', 'disk': 'disk space', 'certificates': 'website certificates',
-    'apps': 'whether the apps are running', 'workers': 'the second servers', 'backup': 'database backups',
+    'apps': 'whether the apps are running', 'network-link': 'the networks of isolated apps',
+    'workers': 'the second servers', 'backup': 'database backups',
     'alerts': 'active alerts', 'digest': 'the weekly message',
 }
 DIGEST_GROUPS = {'critical': ('Urgent', 'urgent'), 'warning': ('To fix soon', 'to fix soon'), 'info': ('Good to know', 'for information')}
@@ -217,16 +219,11 @@ function digestOptions(c: Config) {
   const digest = typeof m === "object" ? m.digest : undefined;
   return digest?.enabled ? digest : undefined;
 }
-// The preview and `--apply` send the program in a heredoc, and past 64 KiB bash
-// puts one in a file in /tmp. Comment lines and most of the indentation go, which
-// Python does not read (only docstrings span lines here, and their text is unused).
-export const compactPython = (source: string) => source.split('\n').filter(line => !/^\s*(#.*)?$/.test(line))
-  .map(line => line.replace(/^(?: {4})+/, indent => ' '.repeat(indent.length / 4))).join('\n');
 // The whole program: the probe with every template's checks, then the digest.
 function digestProgram(c: Config, send: boolean): string {
   // JSON strings are Python strings; names are schema-validated.
   const args = [c.instance?.name ?? 'monitoring', digestUnit(c).slice(0, -'digest'.length), root(c)];
-  return `${compactPython(`${doctorSource(extensionDoctorChecks(), {weekly: true})}${digestSource}`)}\ndigest_main(${args.map(a => JSON.stringify(a)).join(', ')}, send=${send ? 'True' : 'False'})`;
+  return `${doctorSource(extensionDoctorChecks())}${digestSource}\ndigest_main(${args.map(a => JSON.stringify(a)).join(', ')}, send=${send ? 'True' : 'False'})`;
 }
 
 export function digestFiles(c: Config): Record<string, string> {
@@ -263,10 +260,11 @@ systemctl enable --now ${unit}.timer`;
 }
 /** For remote(): prints the message, or posts it now with `send`. */
 export function digestScript(c: Config, send: boolean): string {
+  // Python reads its program from the rest of the script, so it must come last. Not a
+  // heredoc: past 64 KiB bash puts one in a file in /tmp, and a full disk is when this is needed.
   return `set -euo pipefail
 test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}
-python3 -I -B - <<'TWO_DIGEST'
+python3 -I -B -
 ${digestProgram(c, send)}
-TWO_DIGEST
-${send ? `systemctl reset-failed ${digestUnit(c)}.service >/dev/null 2>&1 || true\n` : ''}`;
+${send ? `# Only after a post: digest_main exits on a failure.\nsubprocess.run(['systemctl', 'reset-failed', '${digestUnit(c)}.service'], capture_output=True)\n` : ''}`;
 }

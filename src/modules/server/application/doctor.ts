@@ -18,7 +18,7 @@ export const DOCTOR_VM_SECONDS = 360;
 export async function diagnose(c: Config, remote: Remote, checks: string[] = extensionDoctorChecks()): Promise<DoctorReport> {
   let raw: string;
   try {
-    // doctorScript is one python3 command with a heredoc, so `timeout` can lead it.
+    // doctorScript starts with its python3 command, so `timeout` can lead it.
     raw = await remote(c, `${ownerGuard()}
 case "$(cat /opt/2server/edge/owner)" in *:moved) echo ${MOVED}; exit 0;; esac
 timeout -k 10 ${DOCTOR_VM_SECONDS} ${doctorScript(checks)}`);

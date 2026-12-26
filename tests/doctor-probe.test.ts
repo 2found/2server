@@ -544,11 +544,14 @@ test('a report that cannot be read is an error that quotes none of it', () => {
   }
 });
 
-test('the script for remote() is one Python heredoc that prints the report', () => {
+test('the script for remote() hands the rest of stdin to Python, whatever its size', async () => {
   const script = doctorScript(extensionDoctorChecks());
-  expect(script.startsWith("python3 -I -B - <<'TWO_DOCTOR'\n")).toBe(true);
-  expect(script.endsWith('\nprint(json.dumps(probe()))\nTWO_DOCTOR\n')).toBe(true);
-  expect(script.split('\n').filter(line => line === 'TWO_DOCTOR').length).toBe(1);
+  expect(script.startsWith('python3 -I -B -\nimport json\n')).toBe(true);
+  expect(script.endsWith('\nprint(json.dumps(probe()))\n')).toBe(true);
+  // Far past what a heredoc keeps in memory, after a guard line, as remote() sends it.
+  const grown = `true\npython3 -I -B -\n${'# room\n'.repeat(40_000)}print("end reached")\n`;
+  const child = Bun.spawn(['bash', '-se'], { stdin: new Blob([grown]), stdout: 'pipe' });
+  expect(await new Response(child.stdout).text()).toBe('end reached\n');
   expect(doctorSource([])).not.toContain("@check('backup')\ndef postgres_backup");
   expect(extensionDoctorChecks().join('\n')).toContain("@check('backup')");
 });

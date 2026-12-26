@@ -1,6 +1,5 @@
 // The client certificate of Authenticated Origin Pulls: once it expires the edge
-// refuses Cloudflare. Run as part of doctor-probe.ts, and sent with the weekly
-// message, which has a size limit: keep it short. Only the public file is read.
+// refuses Cloudflare. Run as part of doctor-probe.ts. Only the public file is read.
 export const originPullCheck = `
 @check('origin-pull')
 def origin_pull(ctx):

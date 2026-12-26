@@ -1,6 +1,5 @@
-// The links of isolated Apps, as scripts/app-networks.py wants them. Part of
-// `2srv doctor` and the read-only key; left out of the weekly message, whose
-// script has no room for it.
+// The links of isolated Apps, as scripts/app-networks.py wants them. Run as
+// part of doctor-probe.ts.
 export const networkLinkCheck = `
 @check('network-link')
 def network_link(ctx):

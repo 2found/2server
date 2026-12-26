@@ -74,7 +74,10 @@ The command exits 0 when it could look, also when it found problems. Scripts rea
 after it says which one: an SSH setting (`ssh:`), a kernel setting (`sysctl:`),
 the login blocker (`fail2ban:sshd`), automatic security updates
 (`apt:unattended_upgrades`), name broadcasting (`resolved:multicast_off`) or the
-block on the cloud metadata address (`metadata:isolation`).
+block on the cloud metadata addresses (`metadata:isolation`). On a VM whose
+network programs are older than your CLI, this check looks only at
+169.254.169.254; `2srv server harden` says `network programs` and `--apply`
+closes [the other addresses](operator-guide.md#applications).
 
 Why it matters: these settings stop password guessing and limit what an attacker
 or a broken App can reach.
@@ -477,8 +480,6 @@ How to fix it:
 2. When the summary says the container does not exist, deploy the service first.
 
 The server also tries to attach it on every container start and every minute.
-The weekly message does not include this finding: its script has no room for it.
-
 ### node-silent
 
 `critical`. The master has not heard from a worker over the encrypted link for

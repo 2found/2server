@@ -63,3 +63,99 @@ test('metadata policy refreshes once at start and once per container start event
   expect((await Bun.file(join(root,'runs')).text()).trim().split('\n')).toHaveLength(4);
  } finally { await rm(root,{recursive:true,force:true}); }
 });
+
+const program = new URL('../scripts/metadata-firewall.py', import.meta.url).pathname;
+// main() against an in-memory iptables: what an upgraded server, a host without
+// IPv6 filtering and a failing ip6tables look like to it.
+async function firewall(scenario: string) {
+  return JSON.parse(await run(['python3', '-B', '-c', `
+import importlib.util,io,json,subprocess,sys,types
+spec=importlib.util.spec_from_file_location('policy',${JSON.stringify(program)})
+p=importlib.util.module_from_spec(spec);spec.loader.exec_module(p)
+tables={'iptables':{'FORWARD':['-j DOCKER-USER'],'DOCKER-USER':[]},'ip6tables':{'FORWARD':[]}}
+writes=[];broken={}
+def fake(args,**kwargs):
+  done=lambda code,out='':subprocess.CompletedProcess(args,code,out,'')
+  if args[0]=='docker': return done(0)
+  tool=args[0].removesuffix('-restore')
+  if broken.get(args[0])=='missing': raise FileNotFoundError(args[0])
+  if broken.get(args[0]):
+    if kwargs.get('check'): raise subprocess.CalledProcessError(broken[args[0]],args)
+    return done(broken[args[0]])
+  table=tables[tool]
+  if args[0]!=tool:
+    writes.append((tool,kwargs['input']))
+    for line in kwargs['input'].splitlines():
+      words=line.split()
+      if line.startswith(':'): table[words[0][1:]]=[]
+      elif line.startswith('-A '): table[words[1]].append(line)
+      elif line.startswith('-I '): table[words[1]].insert(0,' '.join(words[3:]))
+    return done(0)
+  op,rest=args[3],args[4:]
+  if op=='-S': return done(1) if rest and rest[0] not in table else done(0,'\\n'.join(['-N x',*table.get(rest[0] if rest else 'x',[])]))
+  if op=='-N': table[rest[0]]=[];return done(0)
+  if op=='-C': return done(0 if ' '.join(rest[1:]) in table.get(rest[0],[]) else 1)
+  raise AssertionError(args)
+p.subprocess.run=fake
+p.ALLOW_FILE=types.SimpleNamespace(exists=lambda:False)
+p.open=lambda *a:open('/dev/null','w')
+p.IPV6=types.SimpleNamespace(exists=lambda:True)
+def main(*argv):
+  sys.argv=['policy',*argv];sys.stderr=errors=io.StringIO()
+  try: p.main();return {'ok':True,'stderr':errors.getvalue()}
+  except Exception as error: return {'ok':False,'error':type(error).__name__}
+  finally: sys.stderr=sys.__stderr__
+old=' '.join(p.jumps(4)[0])
+${scenario}
+`]));
+}
+
+test('an upgrade keeps the old jump in place, adds the rest in one write per IP version and then writes nothing', async () => {
+  const r = await firewall(`
+tables['iptables']['DOCKER-USER']=[old,'-s 10.0.0.0/8 -j DROP']
+tables['iptables']['TWO-METADATA']=['-A TWO-METADATA -j REJECT --reject-with icmp-port-unreachable']
+first=main();count=len(writes);second=main()
+print(json.dumps({'first':first,'second':second,'writes':writes,'count':count,'tables':tables,'old':old}))`);
+  expect([r.first.ok, r.second.ok, r.count, r.writes.length]).toEqual([true, true, 2, 2]);
+  const v4 = r.tables.iptables['DOCKER-USER'] as string[], v6 = r.tables.ip6tables['DOCKER-USER'] as string[];
+  expect(r.old).toBe('-d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA');
+  expect(v4.filter(rule => rule === r.old)).toHaveLength(1);
+  expect(v4).toContain('-s 10.0.0.0/8 -j DROP');
+  expect(v4).toContain('-d 168.63.129.16/32 -p tcp -m multiport --dports 80,32526 -j TWO-METADATA');
+  expect(v4).toContain('-d 100.100.100.200/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA');
+  expect(v6).toContain('-d fd00:ec2::254/128 -p tcp -m multiport --dports 80,443 -j TWO-METADATA');
+  expect([v4.length, v6.length]).toEqual([6, 3]);
+  expect(v4.concat(v6).join('\n')).not.toMatch(/\b53\b/);
+  expect(r.tables.ip6tables.FORWARD).toEqual(['-j DOCKER-USER']);
+  expect(r.tables.ip6tables['TWO-METADATA']).toEqual(['-A TWO-METADATA -j REJECT --reject-with icmp6-port-unreachable']);
+  // Nothing is deleted, and DOCKER-USER is never declared, which would flush it.
+  for (const [, input] of r.writes) expect(input).not.toMatch(/^-D|^:DOCKER-USER|-F DOCKER-USER/m);
+});
+
+test('a host without IPv6 filtering gets the IPv4 rules, and a failing ip6tables never stops Docker', async () => {
+  const off = 'p.IPV6=types.SimpleNamespace(exists=lambda:False)';
+  for (const state of ["broken['ip6tables']='missing'", "broken['ip6tables']=3", off]) {
+    const r = await firewall(`
+${state}
+print(json.dumps({'runs':[main('--initialize'),main()],'v4':tables['iptables']['DOCKER-USER'],'writes':[w[0] for w in writes]}))`);
+    expect(r.runs).toEqual([{ ok: true, stderr: '' }, { ok: true, stderr: '' }]);
+    expect(r.v4).toHaveLength(5);
+    expect(r.writes).toEqual(['iptables']);
+  }
+  const r = await firewall(`
+broken['ip6tables-restore']=1
+print(json.dumps({'start':main('--initialize'),'refresh':main(),'v4':tables['iptables']['DOCKER-USER']}))`);
+  expect(r.start).toEqual({ ok: true, stderr: 'IPv6 metadata rules not installed (CalledProcessError)\n' });
+  expect(r.refresh).toEqual({ ok: false, error: 'CalledProcessError' });
+  expect(r.v4).toHaveLength(5);
+});
+
+test('allow rules follow the address family of the workload', async () => {
+  const r = await firewall(`
+c={'Name':'/api','Config':{'Labels':{'cloud-metadata':'allow'}},'State':{'Running':True},'HostConfig':{'NetworkMode':'edge'}}
+peers=lambda c:[('172.18.0.2','vethabc'),('fd00:1::2','vethabc')]
+print(json.dumps([p.rules([c],peers,set()),p.rules([c],peers,set(),6)]))`);
+  expect(r.map((rules: string[]) => rules[0])).toEqual([
+    '-A TWO-METADATA -s 172.18.0.2/32 -m physdev --physdev-in vethabc -j ACCEPT',
+    '-A TWO-METADATA -s fd00:1::2/128 -m physdev --physdev-in vethabc -j ACCEPT']);
+});

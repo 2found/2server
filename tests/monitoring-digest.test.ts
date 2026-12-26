@@ -12,7 +12,7 @@ import { extensionRegistry } from '../src/modules/extensions/application/registr
 import { instanceConfig } from '../src/modules/extensions/domain/instance';
 import { run as monitoringCommand } from '../src/modules/extensions/infrastructure/templates/monitoring/cli';
 import {
-  compactPython, digestFiles, digestInstall, digestRemove, digestScript,
+  digestFiles, digestInstall, digestRemove, digestScript,
 } from '../src/modules/extensions/infrastructure/templates/monitoring/digest';
 import { monitoringDoctorCheck } from '../src/modules/extensions/infrastructure/templates/monitoring/doctor-check';
 import { monitoringFiles, monitoringHooks, monitoringInstallScript } from '../src/modules/extensions/infrastructure/templates/monitoring/hooks';
@@ -95,23 +95,14 @@ describe('spec and files', () => {
     expect(withTimers(unit, {}).timers).toEqual([]);
   });
 
-  test('the program is compacted without changing what Python reads, and stays clear of the heredoc limit', async () => {
-    const source = doctorSource(extensionDoctorChecks());
-    // Docstrings lose their indentation; every other node must be the same.
-    const same = `import ast, sys
-def code(source):
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        body = getattr(node, 'body', None)
-        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) and isinstance(getattr(body[0], 'value', None), ast.Constant):
-            body[0].value.value = ''
-    return ast.dump(tree)
-a, b = sys.stdin.read().split(chr(0))
-print(code(a) == code(b))`;
-    const child = Bun.spawn(['python3', '-I', '-c', same], { stdin: new Blob([`${source}\0${compactPython(source)}`]) });
-    expect((await new Response(child.stdout).text()).trim()).toBe('True');
-    for (const c of [on(), named({ enabled: true })])
-      for (const send of [true, false]) expect(Buffer.byteLength(digestScript(c, send))).toBeLessThan(60_000);
+  test('the program has no size limit: it is read from stdin and from a file, never from a heredoc', async () => {
+    for (const c of [on(), named({ enabled: true })]) {
+      for (const send of [true, false]) {
+        const script = digestScript(c, send);
+        expect(script).toContain('\npython3 -I -B -\nimport json\n');
+        expect(script).not.toContain('<<\'TWO_');
+      }
+    }
     // The oldest Python a supported release has.
     const parse = Bun.spawn(['python3', '-I', '-c', 'import ast,sys; ast.parse(sys.stdin.read(), feature_version=(3, 10))'], { stdin: new Blob([digestFiles(on())['digest.py']!]) });
     expect(await parse.exited).toBe(0);
@@ -136,7 +127,7 @@ describe('the command', () => {
     expect(calls[0]).toContain('send=False)');
     expect(calls[0]).not.toContain('reset-failed');
     expect(calls[1]).toContain('send=True)');
-    expect(calls[1]).toContain('systemctl reset-failed two-prod-digest.service');
+    expect(calls[1]).toContain("subprocess.run(['systemctl', 'reset-failed', 'two-prod-digest.service']");
     expect(printed).toEqual(['message', 'message']);
     expect(mutatesControl(['app-action', 'monitoring', 'digest', '--apply'], c)).toBe(false);
     expect(mutatesControl(['app-action', 'monitoring', 'webhooks', 'test', 'ops', '--apply'], c)).toBe(true);
@@ -214,7 +205,7 @@ describe('on the VM', () => {
     script = swap(script, 'HTTPSConnection(webhook.netloc, timeout=15)', `HTTPConnection('127.0.0.1', ${discord.port}, timeout=2)`);
     script = swap(script, 'time.time() if now is None else now', `${NOW} if now is None else now`);
     script = swap(script, 'CONFIRM_SECONDS = 5', 'CONFIRM_SECONDS = 0');
-    script = swap(script, "<<'TWO_DIGEST'\n", `<<'TWO_DIGEST'\n${stubbed}`);
+    script = swap(script, 'python3 -I -B -\n', `python3 -I -B -\n${stubbed}`);
     script = patch(swap(script, '\ndigest_main(', `\n${keep}digest_main(`));
     await vm.remove('calls.log');
     const child = Bun.spawn(['bash', '-se'], {
@@ -315,6 +306,12 @@ describe('on the VM', () => {
     expect(result.argv).not.toContain('reset-failed');
   }, 120_000);
 
+  test('a container cut off from an isolated App is in the message, with its own title', async () => {
+    await vm.write('vm/srv/security/networks.json', { 'two-net-api': { app: 'api', containers: ['two-db-1'] } });
+    expect((await digest(true, p => p, on(), ['network-link'])).code).toBe(0);
+    expect(content()).toContain('\u2022 **An app is cut off from the web server or a service it uses**\n  two-db-1, which api connects to, does not exist\n  Fix: `2srv app api restart --apply`');
+  }, 120_000);
+
   test('without Prometheus the message still goes, and says what it could not see', async () => {
     const result = await digest(true, script => swap(script, `:${prometheus.port}' %`, ":1' %"));
     expect(result.code).toBe(0);
@@ -355,7 +352,7 @@ describe('on the VM', () => {
     await fails('digest not posted: Discord did not answer; check the channel before sending again',
       p => swap(p, `'127.0.0.1', ${discord.port}`, "'127.0.0.1', 1"));
     // Any other exception, even one that quotes the URL, becomes its class name.
-    await fails('digest failed (RuntimeError)', p => swap(p, '\n body = json.dumps(', '\n raise RuntimeError(webhook.geturl())\n body = json.dumps('));
+    await fails('digest failed (RuntimeError)', p => swap(p, '\n    body = json.dumps(', '\n    raise RuntimeError(webhook.geturl())\n    body = json.dumps('));
     const none = 'digest not posted: no Discord webhook is installed for this monitoring App';
     for (const url of [`https://evil.example/api/webhooks/1/${token}`, `http://discord.com/api/webhooks/1/${token}`,
       `https://user@discord.com/api/webhooks/1/${token}`, `https://discord.com/api/webhooks/1/${token} x`, `https://discord.com/api/webhooks/1/${token}?x=1`]) {

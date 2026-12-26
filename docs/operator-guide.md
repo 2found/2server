@@ -264,7 +264,21 @@ An App can have a Docker network of its own, shared only with the web server and
 the services it binds to: see [network isolation](source-config.md#network-isolation).
 
 After setup, bridge-network workloads cannot reach the VM metadata HTTP API
-unless their App declares `spec.labels.cloud-metadata: allow`. This grants access to the
+unless their App declares `spec.labels.cloud-metadata: allow`. These TCP ports are closed:
+
+| Address | Ports | What answers there |
+| --- | --- | --- |
+| 169.254.169.254 | 80, 443 | Metadata of GCP, AWS, Azure, DigitalOcean, Hetzner, OpenStack |
+| 168.63.129.16 | 80, 32526 | Azure WireServer |
+| 100.100.100.200 | 80, 443 | Alibaba Cloud metadata |
+| 169.254.170.2, 169.254.170.23 | 80 | AWS container credentials |
+| fd00:ec2::254, fd20:ce::254 | 80, 443 | AWS and GCP metadata over IPv6 |
+| fd00:ec2::23 | 80 | AWS container credentials over IPv6 |
+
+DNS on port 53 of these addresses stays open. The IPv6 rules are left out on a VM
+without `ip6tables` or an IPv6 filter table. The rules cover traffic that leaves
+the VM, not an agent on the VM that answers one of these addresses itself.
+The label grants access to the
 VM's shared cloud identity, not an identity isolated to that app. Use it only
 for trusted workloads with cloud API dependencies, with resource-scoped IAM.
 The firewall matches the host veth and source address, so recycled IPs do not
@@ -383,7 +397,7 @@ the same baseline. It refuses hosts without `/opt/2server/edge/owner`, and with
   off LLMNR and mDNS, which otherwise answer on every interface (5355/5353).
   It restarts `systemd-resolved` only when that file changes.
 - **Network programs:** the programs on the VM that keep Apps away from the cloud
-  metadata address and keep the networks of isolated Apps are updated to those of
+  metadata addresses and keep the networks of isolated Apps are updated to those of
   your CLI. A server that never had them is left as it is.
 
 It never restarts Docker, reboots, flushes a firewall, upgrades a package or

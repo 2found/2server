@@ -67,10 +67,9 @@ Three gaps still favor GCP or AWS:
   backup storage recognise a GCP VM only through `ssh.kind: gcp`. A
   `vm: {kind: gcp}` block beside `vm: {kind: aws}` would let a GCP VM reached by
   plain SSH keep them, with `ssh.kind: gcp` as the fallback.
-- **Metadata addresses beyond 169.254.169.254.** The firewall blocks that IPv4
-  address on 80/443, which covers GCP, AWS, Azure IMDS, DigitalOcean, Hetzner
-  and OpenStack. Azure WireServer (168.63.129.16), Alibaba (100.100.100.200)
-  and AWS IPv6 (fd00:ec2::254) need a per-provider address list and ip6tables.
+- **Credential agents on the VM itself.** The metadata firewall filters traffic
+  that leaves the VM. An AWS ECS or EKS agent installed on the VM, which answers
+  169.254.170.2 or 169.254.170.23 locally, is not covered.
 
 Acceptance needs a fresh-VM bootstrap, backup and restore drill on at least one
 non-GCP, non-AWS host.

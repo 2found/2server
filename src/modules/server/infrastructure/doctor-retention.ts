@@ -3,7 +3,6 @@
 // files of a release are never opened.
 import { edgeLeftover, edgeReleaseName, minAgeSeconds, retained } from '../../control/infrastructure/retention';
 
-// The weekly message sends this program too and has a size limit: keep it short.
 export const retentionChecks = `
 KEEP = json.loads('${JSON.stringify(retained)}')
 # Templates add functions that yield (path, subject, keep) for releases no \`current\` names.

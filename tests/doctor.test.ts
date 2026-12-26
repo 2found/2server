@@ -149,7 +149,7 @@ test('a VM 2server does not manage, and a probe over its time limit, exit 1', as
   const late = await json(['doctor', ...conn]);
   expect([late.code, late.body.error.code, late.body.error.retryable]).toEqual([1, 'E_FAILED', true]);
   expect(late.body.error.message).toBe('The check did not finish on the VM within 6 minutes');
-  expect(await Bun.file(join(dir, 'script')).text()).toContain("\ntimeout -k 10 360 python3 -I -B - <<'TWO_DOCTOR'\n");
+  expect(await Bun.file(join(dir, 'script')).text()).toContain('\ntimeout -k 10 360 python3 -I -B -\nimport json\n');
 }, slow);
 
 test('a connection that stays silent ends at the deadline, and the process with it', async () => {

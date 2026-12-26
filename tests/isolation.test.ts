@@ -144,9 +144,8 @@ test('monitoring asks an isolated App at its address on its own network', async 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
-test('the network-link finding is in doctor and not in the weekly message', () => {
+test('the network-link finding is in doctor and so in the weekly message', () => {
   expect(doctorSource([])).toContain(networkLinkCheck);
-  expect(doctorSource([], { weekly: true })).not.toContain('network-link');
 });
 
 // The VM program with its folders in a temporary directory and `run` answered by

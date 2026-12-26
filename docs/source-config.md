@@ -146,7 +146,7 @@ joined service or web server does not pass traffic from one network to the other
 - Another App that calls this one by container name stops working. Call its domain.
 - The App still reaches the internet, the domains of your server through the web
   server, and programs listening on the VM itself, such as SSH.
-- The cloud metadata address stays closed unless the App allows it, as before.
+- The cloud metadata addresses stay closed unless the App allows it, as before.
 
 Adding or removing `isolated` is a normal release: no request is dropped,
 `rollback` works across it, and `plan` shows `network: shared → isolated`. The

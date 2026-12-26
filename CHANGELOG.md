@@ -6,6 +6,15 @@
   another App cannot reach the new one. Name the services it uses in `bindings`,
   or remove the line. Existing files and Apps do not change.
   [Network isolation](docs/source-config.md#network-isolation)
+- **Apps are kept away from more cloud credential addresses:** Azure WireServer,
+  Alibaba Cloud, the AWS container endpoints and the IPv6 metadata addresses of
+  AWS and GCP. On a server you already have, run `2srv server harden --apply`.
+  An App with `cloud-metadata: allow` keeps access to all of them.
+  [Which addresses](docs/operator-guide.md#applications)
+- **The weekly message now reports an App that is cut off from a network**
+  (`network-link`). Deploy your monitoring App once to get it.
+- `doctor` and the weekly message preview no longer depend on a script size limit,
+  so they write no temporary file on the server however large the checks grow.
 
 ## 0.4.0
 

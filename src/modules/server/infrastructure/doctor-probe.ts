@@ -622,28 +622,27 @@ def probe(now=None):
             'findings': [{key: f[key] for key in REPORTED if key in f} for f in findings], 'unchecked': ctx.missed}
 `;
 
-// Python that defines probe(), context() and the checks; runs nothing. `weekly`
-// leaves out what does not fit into the script of the weekly message.
-export function doctorSource(checks: string[], {weekly = false} = {}): string {
+// Python that defines probe(), context() and the checks; runs nothing.
+export function doctorSource(checks: string[]): string {
   // JSON strings are Python strings: the audit and its --apply list stay single sourced.
   return [
     program(),
-    // Without its comment lines: the weekly message has a size limit. It writes no file, so no line is data.
-    `AUDIT = ${JSON.stringify(securityAuditScript().replace(/^\s*#.*\n/gm, ''))}`,
+    `AUDIT = ${JSON.stringify(securityAuditScript())}`,
     `HARDENED = re.compile(${JSON.stringify(hardenedChecks.source)})`,
     retentionChecks,
     originPullCheck,
-    ...(weekly ? [] : [networkLinkCheck]),
+    networkLinkCheck,
     ...checks,
   ].join('\n');
 }
 
-// For remote(), which runs it as root. Prints the report as one JSON line.
+// For remote(), which runs it as root. Prints the report as one JSON line. Python
+// reads its program from the rest of the script (no heredoc: past 64 KiB bash writes
+// one to /tmp), so nothing can follow it.
 export function doctorScript(checks: string[]): string {
-  return `python3 -I -B - <<'TWO_DOCTOR'
+  return `python3 -I -B -
 ${doctorSource(checks)}
 print(json.dumps(probe()))
-TWO_DOCTOR
 `;
 }
 
