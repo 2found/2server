@@ -606,5 +606,5 @@ it too. `server move` takes it to the new VM.
   memory and CPU.
 - **Alerts without a monitoring App.** With none, there are no alerts to read.
 
-2server 0.3.1 was tested on simulated servers and in containers. It has not yet
-run on a real VM, and the weekly message has not yet been sent to real Discord.
+Doctor was tested on simulated servers, in containers and on one real server
+(Debian 12). The weekly message has not yet been sent to real Discord.
