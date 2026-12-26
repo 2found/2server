@@ -9,7 +9,7 @@ import { CliError,reasonOf } from '../domain/errors';
 
 // A temporary directory with this file is the only copy of a state that was not saved.
 export const recoveryFile = 'recovery-snapshot.json';
-export const interruptLimits = {releaseMs: 15_000, childMs: 5_000, repeatMs: 2_000};
+export const interruptLimits = {releaseMs: 15_000, recordMs: 20_000, childMs: 5_000, repeatMs: 2_000};
 const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const;
 const unsure = 'Check what the server runs before running this again';
 
@@ -19,12 +19,16 @@ export interface Guard {
   done?: () => boolean;                // finished and saved: release even after a change
   next?: () => string;                 // what to run when something is left behind
   abandon?: () => string | undefined;  // second signal: a last synchronous save, and what to say
+  // Writes the history of work that did not finish, before its locks are given back.
+  record?: (code: 'E_INTERRUPTED' | 'E_PARTIAL') => Promise<void>;
 }
 interface Child {pid: number; exited: Promise<number>; kill(signal?: NodeJS.Signals): void}
 interface Tracked {proc: Child; program: string; group: boolean; shielded: boolean}
 
 let command = {mutating: false, classified: false, changing: false, signal: undefined as string | undefined, at: 0};
 const shield = new AsyncLocalStorage<boolean>();
+interface Limit {own: Set<Tracked>; over: boolean; outer?: Limit}
+const limit = new AsyncLocalStorage<Limit>();
 const temps = new Set<string>(), children = new Set<Tracked>(), guards = new Set<Guard>();
 const pending = new Set<{done: Promise<unknown>; within?: number}>();
 
@@ -50,6 +54,10 @@ export function untrackTemp(dir: string): void { temps.delete(dir); }
 export function trackChild<T extends Child>(proc: T, program = '', group = false): T {
   const entry = {proc, program, group, shielded: !!shield.getStore()};
   children.add(entry);
+  for (let scope = limit.getStore(); scope; scope = scope.outer) {
+    scope.own.add(entry);
+    if (scope.over) send(entry, 'SIGKILL');
+  }
   void proc.exited.finally(() => children.delete(entry));
   return proc;
 }
@@ -80,6 +88,18 @@ function bounded<T>(work: Promise<T>, ms: number): Promise<T> {
     timer = setTimeout(() => reject(new Error(`no answer within ${ms / 1000}s`)), ms);
   })]).finally(() => clearTimeout(timer));
 }
+// Work that may be given up: after `ms` its children are killed, also those it
+// starts later, so a hanging SSH holds neither the command nor the process.
+export async function within<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  const scope: Limit = {own: new Set(), over: false, outer: limit.getStore()};
+  const done = limit.run(scope, async () => work());
+  try { return await bounded(done, ms); }
+  catch (error) {
+    scope.over = true;
+    for (const child of scope.own) send(child, 'SIGKILL');
+    throw error;
+  }
+}
 // The children of shielded work are being waited for, not stopped.
 async function stopChildren(): Promise<void> {
   await Promise.all([...children].filter(child => !child.shielded).map(async child => {
@@ -103,7 +123,11 @@ async function end(signal: string): Promise<CliError> {
   await stopping;
   const began = changed();
   let kept = false, released = false, unreleased: string | undefined, next: string | undefined;
+  const lost = failures.some(f => f instanceof CliError && f.code === 'E_STATE_SAVE');
   for (const entry of guards) {
+    // A state that could not be saved takes no record either.
+    if (entry.record && !lost && !entry.done?.()) await shield.run(true, () =>
+      within(interruptLimits.recordMs, () => entry.record!(began ? 'E_PARTIAL' : 'E_INTERRUPTED'))).catch(() => {});
     if (!entry.release || (began && !entry.done?.())) {
       kept ||= !!entry.release;
       next ??= entry.next?.();

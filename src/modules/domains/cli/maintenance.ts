@@ -8,6 +8,7 @@ import { setSshTransport } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import { readConfig } from "../../config/infrastructure/file";
 import { appendHistory, failureCode, historyRecord } from "../../control/application/history";
+import { recordLocked } from "../../control/application/history-aside";
 import { acquire, fetchSnapshot, lockGuard, lockWaitMs, release } from "../../control/application/snapshot";
 import { connection } from "../../control/infrastructure/connection";
 import { findConnection } from "../../control/infrastructure/files";
@@ -132,7 +133,9 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
         : ["Maintenance page is already off there."]);
     }
 
-    const asked = crypto.randomUUID(), held = lockGuard(c, asked);
+    const asked = crypto.randomUUID();
+    const entry = (code?: string) => historyRecord({ action: command, resource: "server", ok: !code, ...(code ? { code } : {}) });
+    const held = lockGuard(c, asked, undefined, o["-f"] ? undefined : (code) => recordLocked(c, asked, entry(code)));
     const token = await ops.acquire(c, command, ["domains"], lockWaitMs(), asked).catch((error) => { held.drop(); throw error; });
     let before: MaintenanceState | undefined;
     let after: MaintenanceState;
@@ -143,7 +146,7 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
       await markChanging();
       // A server that is only a local manifest keeps no history.
       const record = async (failure?: unknown) => {
-        if (!o["-f"]) await ops.record(c, token, historyRecord({ action: command, resource: "server", ok: !failure, ...(failure ? { code: failureCode(failure) } : {}) }), true);
+        if (!o["-f"]) await ops.record(c, token, entry(failure ? failureCode(failure) : undefined), true);
       };
       try { after = action === "on" ? await ops.set(c, { ...wanted!, domains: names ?? "all" }) : await ops.clear(c, names); }
       catch (error) { await record(error); throw error; }

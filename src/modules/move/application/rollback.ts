@@ -1,13 +1,16 @@
 import { progress,ReportedError,setServer } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
+import { guard } from '../../../shared/infrastructure/interrupt';
 import { connectionLost } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { Snapshot } from '../../control/application/snapshot';
+import type { HistoryEntryFile } from '../../control/domain/history';
 import { withExtensionDomains } from '../../extensions/application/registry';
 import { isOpenJournal,type MoveJournal } from '../domain/journal';
 import { beforeOpen,formatDuration,plural,retryAfterSeconds,secondsBetween,startOrder,unitTimers,withIdentity } from '../domain/steps';
 import { bare,causeCode,door,domainsOf,locate,messageOf,movingSnapshot,newRun,openTime,unlock,warn,withSecrets,type Door,type MoveRun } from './context';
+import { entryOf,keepEntry,recordFailure,savedEntries,serveEntries } from './history';
 import { moveOperations as ops } from './operations';
 import { linkWorkers,reopenWorkers,startWorkers,workerPeers } from './workers';
 import { pointConnection } from './open';
@@ -197,6 +200,8 @@ async function execute(a: Assessment): Promise<CommandResult> {
   await pointConnection(a.oldSsh, a.newSsh);
   // A leftover only points at a closed move.
   if (a.answer.reachable && a.answer.door !== 'foreign') await ops.removeOrigin(bare(a.newSsh)).catch(() => {});
+  // While the move is open and locked, so a rerun after a kill writes it again.
+  await serveEntries(oldHost, oldHost, j, [...await savedEntries(oldHost, j), entryOf(command, undefined, j.id)], true);
   j.closedAt = ops.now();
   delete j.failed;
   await record();
@@ -228,14 +233,22 @@ export async function rollbackMove(ssh: Ssh, o: {apply: boolean; discardSince?: 
     if (!isOpenJournal(journal)) return noMove(command);
     const a = await assess(journal, at.ssh);
     await confirm(a, o.discardSince);
+    // The move's file always; the old VM's state too while it serves one.
+    const failed = async (entry: HistoryEntryFile) => {
+      await keepEntry(at.host, journal, entry);
+      await serveEntries(at.host, at.host, journal, [entry], !!journal.frozenAt);
+    };
+    const drop = guard({record: async code => { if (journal.rollingBackAt) await failed(entryOf(command, code)); }});
     try { return await execute(a); }
     catch (error) {
       const cause = causeCode(error);
       // Until the mark is written the move is as it was.
       if (cause === 'E_MOVE_OPENED' || !journal.rollingBackAt) throw error;
       const hint = '2srv server move rollback --apply';
+      // A lost connection could not take it.
+      await recordFailure(error, cause, failed, command);
       throw new ReportedError('E_MOVE_INCOMPLETE', messageOf(error), {exit: 5, retryable: true, step: 'rollback', hint, details: {cause}},
         {err: [`${cause}: ${messageOf(error)}`, ...(error instanceof CliError && error.options.hint ? [error.options.hint] : []), 'The rollback is not finished; the move cannot continue.', `Run: ${hint}`]});
-    }
+    } finally { drop(); }
   } finally { await lease.end().catch(() => {}); }
 }

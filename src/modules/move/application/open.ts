@@ -9,8 +9,8 @@ import { domainAuth,domainsOf,openTime,save,tombstone,unlock,withSecrets,type Mo
 import { moveOperations as ops } from './operations';
 import { linkWorkers,startWorkers,workerPeers } from './workers';
 import { withExtensionDomains } from '../../extensions/application/registry';
-import { historyRecord } from '../../control/application/history';
-import { trimHistory,withRecord } from '../../control/domain/history';
+import { trimHistory,withRecords } from '../../control/domain/history';
+import { entryOf,savedEntries } from './history';
 
 type Ssh = Config['ssh'];
 export async function savedConnection(): Promise<{file: string; ssh: Ssh} | undefined> {
@@ -71,7 +71,8 @@ async function publish(m: MoveRun, token: string): Promise<string> {
       throw new CliError('E_FAILED', 'The new VM was opened and no longer has control state; inspect it, or go back with server move rollback');
     await ops.writeOrigin(m.newHost, {version: 1, id: m.journal.id, from: stripIdentity(m.oldHost.ssh)});
     if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
-    const recorded = withRecord(m.snapshot.state, historyRecord({action: 'server move', resource: 'server', ok: true}));
+    // Runs that failed before now travel with the state.
+    const recorded = withRecords(m.snapshot.state, [...await savedEntries(m.oldHost, m.journal), entryOf('server move')]);
     trimHistory(recorded);
     try { await ops.storeSnapshot(m.newHost, {...m.snapshot, revision: m.journal.id, config: m.target, state: recorded}, token); }
     catch (error) {

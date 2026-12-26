@@ -5,12 +5,13 @@ import { applyOriginSwitch,planOriginSwitch,revertOriginSwitch,waitForMarker } f
 import { resolveOrigin } from '../../domains/infrastructure/origin';
 import { verifyPublic } from '../../domains/infrastructure/verify';
 import { ensureLinkHost,removeLink,setLinkPeers,waitForHandshake } from '../../cluster/infrastructure/link';
-import { acquire,fetchRevision,fetchSnapshot,release,storeSnapshot } from '../../control/application/snapshot';
+import { acquire,commitSnapshot,fetchRevision,fetchSnapshot,release,storeSnapshot } from '../../control/application/snapshot';
 import { saveConnection } from '../../control/infrastructure/files';
 import { extensionAuth } from '../../extensions/application/deploy';
 import { setup } from '../../server/application/setup';
 import * as fence from '../infrastructure/fence';
 import * as host from '../infrastructure/host';
+import { moveHistory } from '../infrastructure/history';
 import * as transfer from '../infrastructure/transfer';
 import { moveInventory } from './inventory';
 
@@ -18,7 +19,7 @@ import { moveInventory } from './inventory';
 export const moveOperations = {
   ...host, ...transfer, ...fence,
   moveInventory, planOriginSwitch, applyOriginSwitch, revertOriginSwitch, waitForMarker, setMaintenance, clearMaintenance, readMaintenance,
-  acquire, release, fetchSnapshot, fetchRevision, storeSnapshot, saveConnection,
+  acquire, release, fetchSnapshot, fetchRevision, storeSnapshot, commitSnapshot, moveHistory, saveConnection,
   setup, resolveOrigin, verifyPublic, extensionAuth,
   ensureLinkHost, setLinkPeers, waitForHandshake, removeLink,
   workerScript: remote, appRecords,

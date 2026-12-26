@@ -187,9 +187,9 @@ old ID. No age threshold silently authorizes a break.
 
 Breaking a scoped lock releases only that reservation, retaining other active
 reservations. Use the updated CLI to inspect/break scoped locks. Breaking a lock moves it into root-only `control/broken-locks/` with an audit of
-who broke it and when. It does not cancel a running deployment, provider request,
-or remove app/edge/local operator locks. It does not change the current control
-snapshot. Updated CLI writers serialize acquire/release/break and snapshot commits
+who broke it and when, and the [history](#history) gets a record. It does not cancel a running deployment, provider request,
+or remove app/edge/local operator locks. Of the control snapshot only the history
+changes. Updated CLI writers serialize acquire/release/break and snapshot commits
 with a short kernel-managed mutex; a revoked writer cannot commit or release its
 replacement's lock. The original operation must still be stopped before unlocking,
 because external work already in flight cannot be revoked this way.
@@ -249,17 +249,35 @@ it.
 
 Recorded: `deploy`, `apply`, `delete` and `rollback`, resource commands such as
 `scale`, `secret set` and `delete`, `server env`, `publish`, `bootstrap` and
-`restore`, `node add`, `replace` and `remove`, `server maintenance` and
-`server move`. A failure is recorded with its error code for a deploy or resource
-command that failed after it had the server lock (also when it had not changed
-anything yet), for a node change past its first step, and for maintenance on a
-connected server.
+`restore`, `node add`, `replace` and `remove`, `server maintenance`, `server
+harden --apply` on a connected server, `server access`, `server move` with its
+`rollback` and `finish`, and `server unlock --apply`.
 
-Not recorded: previews, a command refused before the change (also
-`E_PLAN_CHANGED`), a failed `secret`, `publish` or `restore`, one that was
-killed or interrupted, `E_STATE_SAVE`, `harden`, `provision`, `server unlock`,
-`server move rollback` and `finish`, and commands run with a local manifest.
-So a missing record does not prove that nothing happened.
+A failure is recorded with its error code, never its message: for a change that
+had the server lock (also when it had not changed anything yet), for a node
+change past its first step, for `publish` and `restore` when the VM already has
+control state, and for `harden`. A secret change names no key and no value. A
+command ended by Ctrl-C, SIGTERM or SIGHUP is recorded as `E_INTERRUPTED` when it
+had changed nothing and `E_PARTIAL` when its lock stays, before the lock is
+released.
+
+A killed command records nothing. When you break its lock, `server unlock`
+records who did, with the command in the action, such as `server unlock (deploy)`.
+
+A move keeps the records of its failed runs beside its journal on the old VM and
+in the state of the VM that serves then: the old one before `freeze` and after a
+rollback, the new one after `open`.
+
+Writing a record of a failure, an interrupt, `harden`, `unlock` or a move never
+changes what the command reports. It is given up after 15 seconds (20 after an
+interrupt), with a warning; a second Ctrl-C stops at once. On a slow connection,
+such as GCP IAP after an interrupt, the record can be lost that way.
+
+Not recorded: previews and audits, a refused command (`E_LOCKED`,
+`E_PLAN_CHANGED`, usage errors, an unreadable input file, a move that is
+blocked), a failure after the SSH connection was lost (except of a move),
+`E_STATE_SAVE`, `provision`, and commands run with a local manifest. So a missing
+record does not prove that nothing happened.
 
 **Who is self-declared, not proof.** The user and host are what that machine says
 about itself. `agent` is `TWO_SERVER_ACTOR` (lowercase letters, digits, `.`, `_`

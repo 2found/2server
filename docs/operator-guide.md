@@ -499,7 +499,7 @@ younger than one hour stay. There is nothing to configure.
 ## Who changed what
 
 `2srv history [--app NAME]` lists deploys, deletes, rollbacks, scaling, secret
-changes and failed releases, with the user, machine and agent that ran them.
+changes, moves and failed changes, with the user, machine and agent that ran them.
 [History](control-state.md#history) says what is not recorded and why a name is not
 proof.
 

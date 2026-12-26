@@ -1,11 +1,13 @@
 import { progress,ReportedError,setServer } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
+import { guard as onSignal } from '../../../shared/infrastructure/interrupt';
 import type { Config } from '../../config/application/config';
 import { isOpenJournal,moveSteps,type MoveJournal,type MoveStep } from '../domain/journal';
 import { addressOf,estimateDowntime,formatDuration,nextStep,sameSsh,stripIdentity,warmSteps } from '../domain/steps';
 import { sameMachine } from '../../server/domain/schema';
 import { causeCode,door,locate,messageOf,movingSnapshot,newRun,openTime,save,type Located,type MoveRun } from './context';
+import { recordRun } from './history';
 import { moveOperations as ops } from './operations';
 import { previewMove } from './preview';
 import { addresses,doneResult } from './report';
@@ -38,7 +40,8 @@ async function runFor(at: Located, journal: MoveJournal | undefined, o: MoveOpti
   if (journal && journal.server !== name) throw new CliError('E_FAILED', 'The move journal belongs to another server');
   const previous = at.state.journal;
   const next: MoveJournal = journal ? structuredClone(journal) : {
-    version: 1, id: crypto.randomUUID(), server: name, startedAt: ops.now(), to: o.target, done: {}, leaveBehind: [], measured: {bytes: 0},
+    // The token is chosen now, so a record written before the freeze can use it.
+    version: 1, id: crypto.randomUUID(), lockToken: crypto.randomUUID(), server: name, startedAt: ops.now(), to: o.target, done: {}, leaveBehind: [], measured: {bytes: 0},
     // The copies an earlier try left there get the files changed since compared.
     ...(previous?.lastPassStartedAt && sameSsh(previous.to.ssh, o.target.ssh) ? {lastPassStartedAt: previous.lastPassStartedAt} : {}),
   };
@@ -60,6 +63,7 @@ async function failure(m: MoveRun, step: MoveStep, ran: boolean, error: unknown,
   if (!m.persisted || (!j.frozenAt && passThrough.includes(cause))) return error;
   if (!ran) j.failed = {step, at: ops.now(), code: cause, message};
   await save(m).catch(() => {});
+  await recordRun(m, cause);
   let opened: boolean | null = !!j.openedAt;
   let openedAt = j.openedAt;
   if (!opened && j.done.dns) {
@@ -88,12 +92,15 @@ async function failure(m: MoveRun, step: MoveStep, ran: boolean, error: unknown,
 async function runSteps(m: MoveRun, o: MoveOptions): Promise<void> {
   const j = m.journal;
   if (j.frozenAt) progress(`resume   continuing at step ${nextStep(j)} (started ${j.startedAt})`);
+  let running: MoveStep | undefined;
+  const drop = onSignal({record: code => recordRun(m, code, running === 'freeze')});
   for (const step of moveSteps) {
     const warm = warmSteps.includes(step);
     if (o.copyOnly && !warm) break;
     // Until the freeze every run repeats the warm steps: the old VM kept writing.
     if (j.done[step] && (j.frozenAt || !warm)) continue;
     let ran = false;
+    running = step;
     try {
       if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
       const text = await stepRunners[step](m);
@@ -102,8 +109,12 @@ async function runSteps(m: MoveRun, o: MoveOptions): Promise<void> {
       delete j.failed;
       await save(m);
       if (text) progress(`${step.padEnd(9)}${text}`);
-    } catch (error) { throw await failure(m, step, ran, error, o); }
+    } catch (error) {
+      try { throw await failure(m, step, ran, error, o); }
+      finally { drop(); }
+    }
   }
+  drop();
 }
 
 function copiedResult(m: MoveRun, o: MoveOptions): CommandResult {

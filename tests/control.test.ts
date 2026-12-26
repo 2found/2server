@@ -1,3 +1,4 @@
+import { unrecorded } from './fixtures/unrecorded';
 import { afterEach,beforeEach,describe,expect,test } from 'bun:test';
 import { chmod,mkdir,mkdtemp,readFile,readdir,rename,rm,stat,symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -336,7 +337,6 @@ test('lock inspection is read-only and incomplete bootstrap locks can be archive
   expect(audit.by.operation).toBe('server unlock');
   expect(audit.brokenAt).toBeString();
 });
-
 test('unlock compares exact lock identity, keeps snapshot intact and rejects a second breaker', async () => {
   await publish();
   const before = await snapshot();
@@ -351,7 +351,7 @@ test('unlock compares exact lock identity, keeps snapshot intact and rejects a s
   expect(results.filter(r=>r.status==='fulfilled')).toHaveLength(1);
   expect(results.filter(r=>r.status==='rejected')).toHaveLength(1);
   expect(await readdir(join(vm,'control/broken-locks'))).toHaveLength(1);
-  expect(await snapshot()).toEqual(before);
+  expect(unrecorded(await snapshot(), 'server unlock')).toEqual(unrecorded(before));
   expect(await lockStatus()).toEqual({locked:false});
   await connectedCommand(['deploy','--apply',...conn],async()=>{});
 });
@@ -377,7 +377,7 @@ test('revoked writer cannot commit or release a replacement lock', async () => {
     recovery = (e as Error).message.match(/retained at (.+)\.$/)?.[1] ?? '';
   }
   try {
-    expect(await snapshot()).toEqual(before);
+    expect(unrecorded(await snapshot(), 'server unlock (deploy)')).toEqual(unrecorded(before));
     expect(await Bun.file(join(vm,'control/lock/token')).text()).toBe(replacement);
     expect(recovery).not.toBe('');
     expect(await Bun.file(join(recovery,'recovery-snapshot.json')).exists()).toBe(true);

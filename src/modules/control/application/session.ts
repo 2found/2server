@@ -18,6 +18,7 @@ import { findConnection,privateWrite } from "../infrastructure/files";
 import { captureState,envFile } from "../infrastructure/portable-state";
 import { controlOperations } from "./operations";
 import { failureCode,historyRecord,imageOf } from './history';
+import { leavesNoRecord,recordLocked } from './history-aside';
 import { historyTarget,withRecord } from '../domain/history';
 import { appResources,controlResources } from './scope';
 import { keptLockHint } from './lock-conflict';
@@ -132,7 +133,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   // Every token a lock was asked with: a signal may come before the answer.
   const asked = token ? [token] : [];
   let temp: string | undefined;
-  let preserve = false, done = false;
+  let preserve = false, done = false, recorded = false;
   let abandon: (() => string) | undefined;
   let restoreEnv: (() => void) | undefined;
   // One history record per change, saved with its result, failed or not. A command
@@ -150,6 +151,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     done: () => done,
     next: () => `${keptLockHint(at)}${preserve ? `. Private recovery retained at ${temp}` : ''}`,
     abandon: () => abandon?.(),
+    record: code => recordLocked(transport, token, entry(coded(code, code))),
   }) : () => {};
   if (token) try { await acquire(transport, label, resources, scoped ? lockWaitMs() : 0, token); }
   catch (error) { drop(); throw error; }
@@ -219,7 +221,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         await settle(async () => {
           await commitSnapshot(transport,snapshot,{...snapshot,revision:crypto.randomUUID(),env:app?snapshot.env:values,appSecrets,
             state:withRecord(snapshot.state,entry())},token,scoped);
-          done = true;
+          done = recorded = true;
         });
       }
       report({scope:app??'server',action,applied:!!o['--apply']});
@@ -305,14 +307,17 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         config: {...updated, ssh: snapshot.config.ssh},
         env: failure ? snapshot.env : {...snapshot.env,...env},
         appSecrets: failure ? importedAppSecrets : appSecrets,
-        state: withRecord(await captureState(state), entry(failure, updated)),
+        state: await captureState(state),
       };
+      // A usage error refused the command: what it left is saved, without a record.
+      if (!(failure instanceof CliError && failure.code === 'E_USAGE')) next.state = withRecord(next.state, entry(failure, updated));
       await markChanging();
       // A second signal during the save leaves the state here instead.
       abandon = () => {
         writeFileSync(join(temp!, recoveryFile), JSON.stringify(next), {mode: 0o600});
         return `The state may not be saved; private recovery retained at ${temp}`;
       };
+      recorded = true;
       await settle(async () => {
         try { await commitSnapshot(transport, snapshot, next, token, scoped, domainToken?[domainToken]:[]); }
         catch {
@@ -326,6 +331,11 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     }
     if (failure) throw failure;
     return true;
+  } catch (error) {
+    // What failed before a save still had the lock: its record alone is saved.
+    if (token && !recorded && !interrupted() && !leavesNoRecord(error))
+      await settle(async () => { await recordLocked(transport, token, entry(error)); done = true; });
+    throw error;
   } finally {
     // After a signal the handler alone ends this session.
     if (interrupted()) await halted();

@@ -1,16 +1,17 @@
 import { connectionOptions,options } from "../../../shared/cli/control-options";
 import { readState } from '../../access/application/read';
 import { CliError } from '../../../shared/domain/errors';
-import { markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
+import { guard,markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
 import { type Config } from '../../config/application/config';
 import { readConfig } from '../../config/infrastructure/file';
 import { hardenServer } from '../../server/application/harden';
 import { controlOperations } from "../application/operations";
 import { keptLockHint,lockFacts } from '../application/lock-conflict';
-import { historyRecord } from '../application/history';
+import { failureCode,historyRecord } from '../application/history';
+import { leavesNoRecord,recordLocked,recordUnlocked } from '../application/history-aside';
 import { fetchSnapshot,storeSnapshot,validateSnapshot,withReservation } from '../application/snapshot';
-import { trimHistory,withRecord } from '../domain/history';
+import { historyTarget,trimHistory,withRecord } from '../domain/history';
 import { selectSecrets } from "../domain/secrets";
 import { connection } from "../infrastructure/connection";
 import { findConnection,saveConnection } from "../infrastructure/files";
@@ -50,6 +51,29 @@ if test -e ${controlRoot}/current || test -L ${controlRoot}/current; then readli
   return {owner, ...(current ? {revision: current.replace(/^revisions\//, '')} : {})};
 }
 
+// `publish` and `restore` once they hold the lock. A VM without state takes none.
+function reserved(c: Config, action: string, hint: () => string,
+  fn: (token: string, held: {saved: () => void}) => Promise<void>): Promise<void> {
+  const record = (token: string, code: string) => recordLocked(c, token, historyRecord({action, resource: 'server', ok: false, code}));
+  return withReservation(c, action, hint, async (token, held) => {
+    try { await fn(token, held); }
+    catch (error) {
+      // Refusals of these two are thrown before anything changed.
+      if (!leavesNoRecord(error) && !(error instanceof Refusal))
+        await settle(async () => { await record(token, failureCode(error)); held.saved(); });
+      throw error;
+    }
+  }, record);
+}
+class Refusal extends Error {}
+// `server unlock` names the command whose lock it broke. The VM's text is checked.
+function unlockRecord(operation: unknown) {
+  const label = typeof operation === 'string' && /^[a-z][A-Za-z0-9 _./:-]{0,80}$/.test(operation)
+    ? operation === 'file-action' ? 'deploy -f' : operation : undefined;
+  const target = label ? historyTarget([], label) : undefined;
+  return historyRecord({action: target ? `server unlock (${target.action})` : 'server unlock', resource: target?.resource ?? 'server', ok: true});
+}
+
 // The state of a first publish or a restore, with the record of it.
 function published(state: Record<string, string>, action: string): Record<string, string> {
   const next = withRecord(state, historyRecord({action, resource: 'server', ok: true}));
@@ -74,14 +98,31 @@ export async function controlCommand(args: string[]): Promise<boolean> {
       }
       c = {ssh: await connection(opts)} as Config;
     }
-    const outcome = await hardenServer(c, !!o['--apply'], controlOperations.remote, owner);
-    report(outcome);
-    console.log(JSON.stringify(outcome, null, 2));
-    if (!o['--apply']) console.log(outcome.fixable.length
-      ? `Read-only audit. server harden --apply sets the baseline for: ${outcome.fixable.join(', ')}.`
-      : 'Read-only audit; the host baseline already holds.');
-    else if (outcome.fixable.length) throw new Error(`Baseline applied but still failing: ${outcome.fixable.join(', ')}; inspect the VM`);
-    if (outcome.reportOnly.length) console.log(`Not changed by harden (operator decision): ${outcome.reportOnly.join('; ')}.`);
+    const apply = !!o['--apply'];
+    const audit = async () => {
+      const outcome = await hardenServer(c, apply, controlOperations.remote, owner);
+      report(outcome);
+      console.log(JSON.stringify(outcome, null, 2));
+      if (!o['--apply']) console.log(outcome.fixable.length
+        ? `Read-only audit. server harden --apply sets the baseline for: ${outcome.fixable.join(', ')}.`
+        : 'Read-only audit; the host baseline already holds.');
+      else if (outcome.fixable.length) throw new Error(`Baseline applied but still failing: ${outcome.fixable.join(', ')}; inspect the VM`);
+      if (outcome.reportOnly.length) console.log(`Not changed by harden (operator decision): ${outcome.reportOnly.join('; ')}.`);
+    };
+    // A server that is only a local manifest keeps no history.
+    if (!apply || o['-f']) { await audit(); return true; }
+    const record = (code?: string) => historyRecord({action: 'server harden', resource: 'server', ok: !code, ...(code ? {code} : {})});
+    let done = false;
+    const drop = guard({done: () => done, record: code => recordUnlocked(c, record(code))});
+    const written = (code?: string) => settle(async () => { await recordUnlocked(c, record(code)); done = true; });
+    try {
+      try { await audit(); }
+      catch (error) {
+        if (!leavesNoRecord(error)) await written(failureCode(error));
+        throw error;
+      }
+      await written();
+    } finally { drop(); }
     return true;
   }
   if (args[0] === 'server' && ['lock', 'unlock'].includes(args[1])) {
@@ -117,6 +158,7 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     console.log(JSON.stringify(result, null, 2));
     if (args[1] === 'unlock' && !o['--apply']) console.log('Dry run. After confirming the prior operator/CI operation stopped, use server unlock --lock-id ID --apply.');
     if (result.unlocked) console.log('Lock archived and released. This does not cancel an in-flight deployment or provider request.');
+    if (result.unlocked && !o['-f']) await recordUnlocked(c, unlockRecord(result.operation));
     return true;
   }
   if (args[0] === 'connect') {
@@ -152,7 +194,7 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     if (live.owner && live.owner !== c.name) throw new Error(`The VM in ${opts['-f']} belongs to another server, or a server move locked it; nothing was changed`);
     if (live.revision && opts['--replace'] !== c.name) throw coded('E_CONFIRM', `The VM in ${opts['-f']} already has the state of ${c.name}; a restore replaces its secrets, certificates and configuration; nothing was changed`,
       {hint: `${left.map(line => `${line} `).join('')}To use this server as it is: 2srv connect. To replace its state: 2srv server restore -f ${opts['-f']} --backup ${opts['--backup']} --backup-identity ${opts['--backup-identity']} --replace ${c.name} --apply`});
-    await withReservation(c, 'server restore', () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
+    await reserved(c, 'server restore', () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
       const changed = () => coded('E_SERVER_CHANGED', `The state of ${c.name} changed during the restore; it was not replaced`, {retryable: true});
       if ((await vmState(c)).revision !== live.revision) throw changed();
       await markChanging();
@@ -181,9 +223,9 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     console.log(`${bootstrap ? 'Set up Docker and Caddy, harden SSH (key login only), kernel settings, fail2ban and security updates, publish' : 'Publish'} ${c.name} configuration, ${Object.keys(env).length} referenced secrets and ${Object.keys(state).length} state files to the VM${bootstrap ? ', then save .2server/connection.yaml' : ''}; pass --apply. Offline intent only; SSH/provider access is not checked.`);
     return true;
   }
-  await withReservation(c, `server ${args[1]}`, () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
+  await reserved(c, `server ${args[1]}`, () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
     // Never overwrite a server that is already managed, and refuse before changing Docker or Caddy.
-    if ((await vmState(c)).revision) throw new Error(`VM already has control state; use connect for this server, not ${args[1]}. ${bootstrap ? 'No setup performed' : 'Nothing was changed'}.`);
+    if ((await vmState(c)).revision) throw new Refusal(`VM already has control state; use connect for this server, not ${args[1]}. ${bootstrap ? 'No setup performed' : 'Nothing was changed'}.`);
     await markChanging();
     if (bootstrap) await controlOperations.setup(c);
     await settle(async () => {

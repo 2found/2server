@@ -1,8 +1,8 @@
 import { CliError } from '../../../shared/domain/errors';
 import type { Config } from '../../config/application/config';
-import { agentName,withRecord,type HistoryFields,type HistoryRecord } from '../domain/history';
+import { agentName,withRecord,withRecords,type HistoryEntryFile,type HistoryFields,type HistoryRecord } from '../domain/history';
 import { lockOperator } from '../infrastructure/lock';
-import { commitSnapshot,fetchSnapshot } from './snapshot';
+import { commitSnapshot,fetchSnapshot,type Snapshot } from './snapshot';
 
 export function historyRecord(fields: HistoryFields): HistoryRecord {
   const {operator: user, host} = lockOperator(fields.action);
@@ -20,12 +20,20 @@ export function imageOf(c: Config, resource: string): string | undefined {
   return typeof image === 'string' ? image : undefined;
 }
 
+type Store = {fetchSnapshot: typeof fetchSnapshot; commitSnapshot: typeof commitSnapshot};
+// Records alone, saved under a lock the caller holds. Throws when it cannot.
+export async function appendRecords(c: Config, token: string, records: HistoryEntryFile[] | HistoryRecord, scoped = false,
+  store: Store = {fetchSnapshot, commitSnapshot}, fetched?: Snapshot): Promise<void> {
+  const current = fetched ?? await store.fetchSnapshot(c);
+  const state = Array.isArray(records) ? withRecords(current.state, records) : withRecord(current.state, records);
+  await store.commitSnapshot(c, current, {...current, state}, token, scoped);
+}
+export const notRecorded = 'warning: this command is not in the server history';
+
 // A record alone, for a change that ends without a save of its own. What the
 // command reports stands, so a record that cannot be written is only a warning.
 export async function appendHistory(c: Config, token: string, record: HistoryRecord, scoped = false,
-  store = {fetchSnapshot, commitSnapshot}): Promise<void> {
-  try {
-    const current = await store.fetchSnapshot(c);
-    await store.commitSnapshot(c, current, {...current, state: withRecord(current.state, record)}, token, scoped);
-  } catch { console.warn('warning: this command is not in the server history'); }
+  store: Store = {fetchSnapshot, commitSnapshot}): Promise<void> {
+  try { await appendRecords(c, token, record, scoped, store); }
+  catch { console.warn(notRecorded); }
 }

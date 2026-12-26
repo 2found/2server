@@ -4,6 +4,7 @@ import { markChanging,settle,tracked } from '../../../shared/infrastructure/inte
 import { coded } from '../../../shared/domain/codes';
 import type { Config } from '../../config/application/config';
 import { appendHistory,failureCode,historyRecord } from '../../control/application/history';
+import { recordLocked } from '../../control/application/history-aside';
 import { keptLockHint } from '../../control/application/lock-conflict';
 import { controlOperations } from '../../control/application/operations';
 import { fetchSnapshot,withReservation } from '../../control/application/snapshot';
@@ -62,5 +63,5 @@ export async function changeAccess(c: Config, server: string, change: Change): P
       held.saved();
       return {hostKey: typeof answer.hostKey === 'string' ? answer.hostKey : undefined};
     });
-  });
+  }, (token, code) => recordLocked(c, token, {...record(), ok: false, code}));
 }

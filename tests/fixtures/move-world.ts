@@ -2,9 +2,11 @@ import { afterAll,afterEach,beforeAll,beforeEach,describe,expect,spyOn,test } fr
 import { mkdir,mkdtemp,rm } from 'node:fs/promises';
 import { readFileSync,writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { isDeepStrictEqual } from 'node:util';
 import { join } from 'node:path';
 import { configSchema,type Config } from '../../src/modules/config/application/config';
 import { tombstoneSchema,validateSnapshot,type Snapshot } from '../../src/modules/control/application/snapshot';
+import type { HistoryEntryFile } from '../../src/modules/control/domain/history';
 import type { MoveUnit } from '../../src/modules/extensions/domain/move';
 import { moveOperations } from '../../src/modules/move/application/operations';
 import { moveCommand } from '../../src/modules/move/cli/command';
@@ -49,7 +51,7 @@ export interface Host {
   lock?: string; lease: boolean; noSudo?: boolean;
   running: Set<string>; timers: Set<string>; policies: boolean; foreign: string[];
   files: Files; volumes: Set<string>; images: Set<string>;
-  key?: string; edgeStopped?: boolean; uncopied?: Uncopied[]; stays?: Uncopied[]; accepted?: string[];
+  key?: string; edgeStopped?: boolean; moveHistory?: {id: string; entries: HistoryEntryFile[]}; uncopied?: Uncopied[]; stays?: Uncopied[]; accepted?: string[];
   maintenance?: {marker?: string}; link?: string; source: boolean; promoted: boolean; readKeys?: string[];
 }
 export interface World {
@@ -284,6 +286,23 @@ export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[])
     Object.assign(h, {control: 'live', revision: s.revision, currentSince: tick()});
     return true;
   },
+  moveHistory: (c: Config, id: string, entry?: HistoryEntryFile) => {
+    const h = at(c);
+    const rows = h.moveHistory?.id === id ? h.moveHistory.entries : [];
+    if (!entry) return structuredClone(rows);
+    violate(JSON.stringify(entry).includes(SECRET), 'a history record holds a secret');
+    h.moveHistory = {id, entries: [...rows.filter(r => r[0] !== entry[0]), entry]};
+    return structuredClone(h.moveHistory.entries);
+  },
+  commitSnapshot: (c: Config, _base: Snapshot, next: Snapshot, token: string) => {
+    const h = at(c);
+    if (h.lock !== token || h.control !== 'live') throw new Error('commit refused');
+    validateSnapshot(JSON.stringify(next));
+    violate(JSON.stringify(next.state).includes(SECRET), 'a history record holds a secret');
+    const revision = crypto.randomUUID();
+    h.snapshots[revision] = structuredClone({...next, revision});
+    Object.assign(h, {revision, currentSince: tick()});
+  },
   setup: (c: Config) => { at(c).owner = c.name; },
   resolveOrigin: (c: Config) => { c.originIp ??= at(c).ip; },
   verifyPublic: (c: Config) => {
@@ -389,13 +408,20 @@ export function restore(saved: ReturnType<typeof keep>) {
 }
 // Everything that matters after a run, without ids and times. The page on an
 // abandoned VM is only a courtesy, so a rollback comparison leaves it out.
+// History adds revisions; what the server is stays.
+export function servesOriginal(): boolean {
+  if (world.old.control !== 'live') return false;
+  const {config: now, env} = world.old.snapshots[world.old.revision!]!;
+  const before = world.old.snapshots[originalRevision];
+  return !before || isDeepStrictEqual({config: now, env}, {config: before.config, env: before.env});
+}
 export function outcome(abandoned = false) {
   const side = (h: Host) => ({control: h.control, owner: h.owner, running: [...h.running].sort(), timers: [...h.timers].sort(), policies: h.policies,
     locked: !!h.lock, link: !!h.link, source: h.source, maintenance: !(abandoned && h === world.new) && !!h.maintenance, units: !!h.units});
   const j = world.old.journal ? journal() : undefined;
   return {old: side(world.old), new: side(world.new), dns: world.dns, connection: connectedTo(), promoted: world.new.promoted,
     journal: j && {done: moveSteps.filter(s => j.done[s]), frozen: !!j.frozenAt, open: !!j.openedAt, closed: !!j.closedAt, rollingBack: !!j.rollingBackAt, failed: !!j.failed},
-    oldIsOriginal: world.old.revision === originalRevision};
+    oldIsOriginal: servesOriginal()};
 }
 export const moved = () => {
   expect(world.new.control).toBe('live');
@@ -405,7 +431,8 @@ export const moved = () => {
   expect(connectedTo()).toBe('new.example');
 };
 export const restored = () => {
-  expect(world.old).toMatchObject({control: 'live', owner: 'prod', revision: originalRevision, policies: true, source: false});
+  expect(world.old).toMatchObject({control: 'live', owner: 'prod', policies: true, source: false});
+  expect(servesOriginal()).toBe(true);
   expect([...world.old.running].sort()).toEqual(allNames);
   expect(world.old.timers.size).toBe(2);
   expect(world.old.lock).toBeUndefined();

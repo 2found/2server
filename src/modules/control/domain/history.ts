@@ -55,15 +55,19 @@ export function trimHistory(state: Record<string, string>): void {
   }
 }
 
-export function withRecord(state: Record<string, string>, record: HistoryRecord): Record<string, string> {
+// A record that may be written twice names its `id`, so the second replaces the first.
+export function withRecord(state: Record<string, string>, record: HistoryRecord, id: string = crypto.randomUUID()): Record<string, string> {
   let text = JSON.stringify(record);
   // A state file has a size limit; a record that passed it would fail the save.
   if (size(text) > maxRecordBytes) {
     const {appliedConfig: _, document, ...rest} = record as Record<string, any>;
     text = JSON.stringify({...rest, ...(document ? {document: {kind: document.kind, metadata: document.metadata}} : {})});
   }
-  return {...state, [`${folder}${crypto.randomUUID()}.json`]: text};
+  return {...state, [`${folder}${id}.json`]: text};
 }
+export type HistoryEntryFile = [id: string, record: HistoryRecord];
+export const withRecords = (state: Record<string, string>, entries: HistoryEntryFile[]): Record<string, string> =>
+  entries.reduce((next, [id, record]) => withRecord(next, record, id), state);
 
 export interface HistoryEntry {
   time: string | null; action: string | null; resource: string | null;

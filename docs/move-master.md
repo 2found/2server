@@ -123,6 +123,9 @@ Until the maintenance page goes up you can still change the server; the next run
 copies it again. From then on other changes are refused until the move ends, and
 `server unlock` does not release the move's lock. Finish the move or roll it back.
 
+`2srv history` on the server that serves then lists the failed runs, the
+rollback and `finish` ([History](control-state.md#history)).
+
 ## Go back
 
 ```sh

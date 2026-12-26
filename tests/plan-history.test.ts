@@ -63,12 +63,17 @@ exit 0`);
   await stub('sleep', 'exit 0');
   // macOS has no flock and calls GNU mv gmv; neither matters to what is tested.
   await stub('flock', 'exit 0');
-  await Bun.write(join(dir, 'ssh.ts'), `import { appendFileSync, existsSync } from 'node:fs';
+  await Bun.write(join(dir, 'ssh.ts'), `import { appendFileSync, existsSync, unlinkSync } from 'node:fs';
 const vm = ${JSON.stringify(vm)}, dir = ${JSON.stringify(dir)};
 const command = process.argv.at(-1)!;
 const input = new Uint8Array(await Bun.stdin.arrayBuffer());
 const upload = command.includes('tar -xzf');
 const script = upload ? '' : new TextDecoder().decode(input);
+if (upload && existsSync(dir + '/fail-upload')) { unlinkSync(dir + '/fail-upload'); console.error('no space left on device'); process.exit(1); }
+if (script.includes('2server-harden.lock') && existsSync(dir + '/fail-harden')) { console.error('sshd rejected the baseline'); process.exit(1); }
+// A host cannot be hardened here: the baseline applies and its audit passes.
+if (script.includes('2server-harden.lock')) process.exit(0);
+if (script.includes('two_security_check')) { console.log('two_security_check{check="stub"} 1'); process.exit(0); }
 if (script.includes('2server-app-api.lock')) {
   appendFileSync(dir + '/rollouts', '.');
   if (existsSync(dir + '/fail-rollout')) { console.error('no space left on device'); process.exit(1); }
@@ -218,6 +223,36 @@ describe('history', () => {
     // A failed deploy and a command without a file record no configuration.
     for (const record of records().filter(r => !r.ok || !r.configPath)) expect(JSON.stringify(record)).not.toContain(envValue);
   });
+
+  test('a failed restore and harden record a code; a refused publish records nothing', async () => {
+    await stub('age', 'cat "$4"');
+    await Bun.write(join(dir, 'backup.json'), JSON.stringify(current()));
+    await Bun.write(join(dir, 'server.json'), JSON.stringify(current().config));
+    const restore = ['server', 'restore', '-f', 'server.json', '--backup', 'backup.json', '--backup-identity', 'key', '--apply', '--replace', 'contract'];
+    // As setup writes it: `publish` reads the revision from the line after.
+    await Bun.write(join(vm, 'edge/owner'), 'contract\n');
+    const before = records().length;
+    const last = () => { const {action, ok, code} = records().at(-1)!; return [action, ok, code]; };
+
+    const refused = await json(['server', 'publish', '-f', 'server.json', '--apply']);
+    console.log(refused.body.error, records().at(-1));
+    expect([refused.body.error.message.includes('already has control state'), records().length]).toEqual([true, before]);
+
+    await Bun.write(join(dir, 'fail-upload'), '');
+    const failed = await json(restore);
+    expect([failed.code !== 0, records().length, last(), locked()]).toEqual([true, before + 1, ['server restore', false, failed.body.error.code], false]);
+
+    await Bun.write(join(dir, 'fail-harden'), '');
+    const hardened = await json(['server', 'harden', '--apply', ...conn]);
+    expect([hardened.code !== 0, records().length, last(), locked()]).toEqual([true, before + 2, ['server harden', false, hardened.body.error.code], false]);
+    expect(JSON.stringify(records())).not.toContain('sshd');
+    await rm(join(dir, 'fail-harden'));
+    expect((await json(['server', 'harden', '--apply', ...conn])).code).toBe(0);
+    expect([records().length, last(), locked()]).toEqual([before + 3, ['server harden', true, undefined], false]);
+    // An audit changes nothing.
+    await ask(['server', 'harden', ...conn]);
+    expect(records().length).toBe(before + 3);
+  }, 40_000);
 
   test('bad arguments are refused', async () => {
     for (const args of [['--limit', '0'], ['--limit', '51'], ['--app', 'No Such'], ['--apply'], ['extra']])

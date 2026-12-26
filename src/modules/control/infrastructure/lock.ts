@@ -214,7 +214,8 @@ else:
         write_json(lock / ('break-' + str(uuid.uuid4()) + '.json'),
                    {**current, 'brokenAt': datetime.now(timezone.utc).isoformat(), 'by': request['operator']})
         lock.rename(target)
-        current = {'unlocked': True, 'lockId': current['lockId'], 'archive': str(target)}
+        current = {'unlocked': True, 'lockId': current['lockId'], 'archive': str(target),
+                   'operation': (current.get('owner') or {}).get('operation')}
     print(json.dumps(current))
 if action in ['release','break'] and gate.exists() and (gate / 'scoped').exists():
     if list(gate.iterdir()) == [gate / 'scoped']:

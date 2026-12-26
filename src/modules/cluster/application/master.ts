@@ -4,6 +4,7 @@ import { markChanging,tracked } from '../../../shared/infrastructure/interrupt';
 import { directHost } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import { failureCode,historyRecord } from '../../control/application/history';
+import { recordLocked } from '../../control/application/history-aside';
 import { withSnapshotValues } from '../../control/application/session';
 import { withRecord } from '../../control/domain/history';
 import { lockGuard,type Snapshot } from '../../control/application/snapshot';
@@ -35,13 +36,16 @@ const movingScript = script(`journal=/opt/2server/control/move.json
 export async function changeCluster<T>(ssh: Config['ssh'], operation: string, node: string, fn: (m: Master) => Promise<T>): Promise<T> {
   tracked();
   const first = await openMaster(ssh), token = crypto.randomUUID();
-  const held = lockGuard(first.host, token);
+  let history: Master['history'];
+  const held = lockGuard(first.host, token, undefined, async code => {
+    if (history && !history.saved) await recordLocked(first.host, token, historyRecord({action: history.action, resource: history.resource, ok: false, code}));
+  });
   await ops.acquire(first.host, operation, ['server'], 0, token).catch(error => { held.drop(); throw error; });
   try {
     const m: Master = {...await openMaster(ssh), token};
     if ((await ops.remote(m.host, movingScript)).trim()) throw new CliError('E_MOVE_INCOMPLETE', 'A server move is in progress; nodes cannot change now',
       {exit: 3, hint: 'See 2srv server move status'});
-    m.history = {action: operation, resource: `node/${node}`, saved: false};
+    m.history = history = {action: operation, resource: `node/${node}`, saved: false};
     try {
       await ops.resolveOrigin(m.host);
       await markChanging();

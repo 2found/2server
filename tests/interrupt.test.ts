@@ -7,6 +7,7 @@ import { chmod,mkdir,mkdtemp,rm,symlink } from 'node:fs/promises';
 import { hostname,tmpdir,userInfo } from 'node:os';
 import { dirname,join } from 'node:path';
 import { configSchema } from '../src/modules/config/application/config';
+import { trackChild,within } from '../src/shared/infrastructure/interrupt';
 
 const root = new URL('..', import.meta.url).pathname;
 const cli = join(root, 'src/cli.ts'), launcher = join(root, 'bin/2server.cjs');
@@ -121,6 +122,9 @@ function filesUnder(path: string): string[] {
 // Every file the CLI has under TMPDIR that holds the key or a secret.
 const exposed = () => filesUnder(tmp).filter(file => statSync(file).size < 1e6 && [key, secret].some(value => readFileSync(file, 'utf8').includes(value)));
 const nothingChanged = {code: 'E_INTERRUPTED', retryable: true};
+const records = () => Object.entries(current().state as Record<string, string>).filter(([path]) => path.startsWith('deployments/'))
+  .map(([, text]) => JSON.parse(text)).sort((a, b) => a.appliedAt.localeCompare(b.appliedAt));
+const last = () => { const {action, ok, code} = records().at(-1) ?? {}; return [action, ok, code]; };
 const deploy = ['deploy', '-f', 'api.yaml', '--apply', ...conn, '--json'];
 
 describe('a signal ends the command and says what it left', () => {
@@ -189,12 +193,16 @@ describe('a signal ends the command and says what it left', () => {
     await unblock('acquire');
     await reached('snapshot');
     change.p.kill('SIGTERM');
+    // The record of the interrupted command reads the state again, before the release.
+    await unblock('snapshot');
     await until(() => existsSync(join(gates, 'blocked-release')), 'the release');
     expect([change.p.exitCode, locked()]).toEqual([null, true]);
     await unblock('release');
     const ended = await change.done;
     expect([ended.code, ended.body.error]).toEqual([1, expect.objectContaining(nothingChanged)]);
     expect([locked(), leftovers()]).toEqual([false, []]);
+    // Written before the release, which was still waiting.
+    expect(last()).toEqual(['deploy', false, 'E_INTERRUPTED']);
   });
 
   for (const [name, args] of [
@@ -220,6 +228,7 @@ describe('a signal ends the command and says what it left', () => {
     await reached('snapshot');
     await Bun.write(join(gates, 'fail-release'), '');
     change.p.kill('SIGTERM');
+    await unblock('snapshot');
     const ended = await change.done;
     expect([ended.code, ended.body.error.code]).toEqual([5, 'E_PARTIAL']);
     expect(ended.body.error.message).toContain('before any change, but the release of the server lock failed');
@@ -237,6 +246,7 @@ describe('a signal ends the command and says what it left', () => {
     expect(ended.body.error.hint).toContain('2srv get app --ssh operator@vm.example');
     expect(ended.body.error.hint).toContain('2srv server unlock --lock-id ID --apply');
     expect([locked(), calls().includes('release'), leftovers()]).toEqual([true, false, []]);
+    expect(last()).toEqual(['deploy', false, 'E_PARTIAL']);
 
     await rm(join(gates, 'block-rollout'));
     const next = await run(deploy);
@@ -248,6 +258,7 @@ describe('a signal ends the command and says what it left', () => {
     // The command in the hint works.
     expect((await run(['server', 'unlock', '--lock-id', error.details.lockId, '--apply', ...conn])).code).toBe(0);
     expect(locked()).toBe(false);
+    expect(records().at(-1)).toMatchObject({action: 'server unlock (deploy)', resource: 'App/api', ok: true});
   });
 
   test('while saving: the save ends first, then the lock is released', async () => {
@@ -290,6 +301,7 @@ describe('a signal ends the command and says what it left', () => {
     await unblock('acquire');
     await reached('snapshot');
     process.kill(-change.p.pid, 'SIGINT'); // launcher and CLI, and the launcher passes it on
+    await unblock('snapshot');
     await reached('release');
     process.kill(-change.p.pid, 'SIGINT');
     await unblock('release');
@@ -317,6 +329,60 @@ describe('a signal ends the command and says what it left', () => {
     expect((await run(['get', 'app', ...conn])).code).toBe(0);
     expect(leftovers()).toEqual([left!]);
   }, 15_000);
+});
+
+describe('history of what did not finish', () => {
+  test('a record that cannot be written changes neither the error nor the exit code', async () => {
+    const before = records().length;
+    await block('rollout');
+    const change = start(deploy);
+    await reached('rollout');
+    await Bun.write(join(gates, 'fail-commit'), '');
+    change.p.kill('SIGTERM');
+    const ended = await change.done;
+    expect([ended.code, ended.body.error.code, locked(), records().length]).toEqual([5, 'E_PARTIAL', true, before]);
+  });
+
+  test('a hanging record: a second signal still ends the command at once', async () => {
+    await block('rollout');
+    const change = start(deploy);
+    await reached('rollout');
+    await block('upload');
+    change.p.kill('SIGTERM');
+    await reached('upload');
+    await Bun.sleep(2100);
+    expect(change.p.exitCode).toBeNull();
+    const asked = Date.now();
+    change.p.kill('SIGTERM');
+    const ended = await change.done;
+    expect([ended.code, Date.now() - asked < 2000, locked()]).toEqual([5, true, true]);
+  }, 15_000);
+
+  test('a failed secret change has a record with its code only; a refused one has none', async () => {
+    const before = records().length;
+    const usage = await run(['secret', 'set', '--apply', ...conn, '--json']);
+    expect([usage.body.error.code, records().length]).toEqual(['E_USAGE', before]);
+    const failed = await run(['secret', 'delete', '--app', 'api', '--key', 'ABSENT_KEY', '--apply', ...conn, '--json']);
+    expect([failed.body.error.code, records().length, locked()]).toEqual(['E_MISSING_SECRET', before + 1, false]);
+    expect(records().at(-1)).toEqual({action: 'secret delete', resource: 'App/api', ok: false, code: 'E_MISSING_SECRET',
+      appliedAt: expect.any(String), by: expect.any(Object)});
+    expect(JSON.stringify(records())).not.toContain(secret);
+
+    await Bun.write(join(gates, 'fail-commit'), '');
+    const unwritten = await run(['secret', 'delete', '--app', 'api', '--key', 'ABSENT_KEY', '--apply', ...conn, '--json']);
+    expect([unwritten.code, unwritten.body.error, records().length, locked()]).toEqual([failed.code, failed.body.error, before + 1, false]);
+    expect(unwritten.err).toContain('this command is not in the server history');
+  });
+});
+
+test('work given up at its bound loses the child it waits for, and those it starts after', async () => {
+  let code: number | undefined, later: number | undefined;
+  await expect(within(200, async () => {
+    code = await trackChild(Bun.spawn(['sleep', '30'])).exited;
+    later = await trackChild(Bun.spawn(['sleep', '30'])).exited;
+  })).rejects.toThrow('no answer within');
+  await until(() => later !== undefined, 'the second child');
+  expect([code !== 0, later !== 0]).toEqual([true, true]);
 });
 
 describe('reads keep secrets off the disk', () => {

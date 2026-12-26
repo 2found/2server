@@ -11,7 +11,7 @@ import { controlGuard,controlLockScript,controlMutex,controlRoot,lockOperator } 
 import { controlRetention } from '../infrastructure/retention';
 import { keptLockHint,lockConflict } from './lock-conflict';
 import { controlOperations } from "./operations";
-import { guard,settle } from '../../../shared/infrastructure/interrupt';
+import { guard,settle,type Guard } from '../../../shared/infrastructure/interrupt';
 import { registerApps,registerSecrets } from '../../../shared/infrastructure/redact';
 import { isTransportError } from '../../../shared/infrastructure/causes';
 import { coded,usageError } from '../../../shared/domain/codes';
@@ -107,7 +107,12 @@ export async function acquire(c: Config, operation: string, resources = ['server
     let result: {error?:unknown;lock?:unknown};
     try {
       // A signal waits for the answer, so it knows whether there is a lock to give back.
-      const output = await settle(() => controlOperations.remote(c, controlLockScript(c, 'acquire', {token, resources, operator: lockOperator(operation)})), 15_000);
+      const output = await settle(async () => {
+        const answered = await controlOperations.remote(c, controlLockScript(c, 'acquire', {token, resources, operator: lockOperator(operation)}));
+        // Noted here: a signal leaves this flow before it reads the answer.
+        if (!answered.trim()) heldLocks.set(token,{started:performance.now(),operation,resources:[...resources]});
+        return answered;
+      }, 15_000);
       result = output.trim() ? JSON.parse(output) : {};
       if (output.trim() && (!result || result.error !== 'Resource is locked')) throw new Error('Invalid lock response');
     } catch (error) {
@@ -117,7 +122,6 @@ export async function acquire(c: Config, operation: string, resources = ['server
     }
     const elapsed = performance.now()-started;
     if (!result.error) {
-      heldLocks.set(token,{started:performance.now(),operation,resources:[...resources]});
       controlOperations.lockEvent({event:'acquired',operation,resources,waitMs:Math.round(elapsed)});
       return token;
     }
@@ -133,6 +137,8 @@ export async function acquire(c: Config, operation: string, resources = ['server
     await Bun.sleep(Math.min(Math.min(2000, 250 * 2 ** Math.min(attempt++, 3)), waitMs-elapsed));
   }
 }
+// What `token` was granted by this process; none when it got no lock.
+export const lockResources = (token: string) => heldLocks.get(token)?.resources;
 export async function release(c: Config, token: string) {
   const held = heldLocks.get(token);
   try {
@@ -152,16 +158,17 @@ export async function giveBack(c: Config, token: string) {
 }
 // Tells the signal handler about one reservation. Call `saved` once the work it
 // covers is done, and `drop` when the lock has been released.
-export function lockGuard(c: Config, token: string, hint?: () => string) {
+export function lockGuard(c: Config, token: string, hint?: () => string, record?: Guard['record']) {
   let done = false;
-  const drop = guard({release: () => giveBack(c, token), done: () => done, next: hint ?? (() => keptLockHint())});
+  const drop = guard({release: () => giveBack(c, token), done: () => done, next: hint ?? (() => keptLockHint()), record});
   return {saved: () => { done = true; }, drop};
 }
 // Runs `fn` under the VM lock. A signal at any moment finds the guard in place:
 // it is set before the lock is asked for and dropped after it was given back.
 export async function withReservation<T>(c: Config, operation: string, hint: () => string,
-  fn: (token: string, held: {saved: () => void}) => Promise<T>): Promise<T> {
-  const token = crypto.randomUUID(), held = lockGuard(c, token, hint);
+  fn: (token: string, held: {saved: () => void}) => Promise<T>,
+  record?: (token: string, code: string) => Promise<void>): Promise<T> {
+  const token = crypto.randomUUID(), held = lockGuard(c, token, hint, record && (code => record(token, code)));
   try {
     await acquire(c, operation, ['server'], 0, token);
     try { return await fn(token, held); }

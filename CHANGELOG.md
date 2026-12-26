@@ -15,6 +15,13 @@
   (`network-link`). Deploy your monitoring App once to get it.
 - `doctor` and the weekly message preview no longer depend on a script size limit,
   so they write no temporary file on the server however large the checks grow.
+- `2srv history` now shows failures it missed: a failed `secret set`, `secret
+  delete`, `server env`, `publish` or `restore`, and a command ended by Ctrl-C or
+  a signal.
+- `server harden --apply`, `server move rollback` and `finish`, failed move runs
+  and `server unlock --apply` are in the history.
+- A history record holds an error code, never a message or a secret value.
+  [What is recorded](docs/control-state.md#history)
 
 ## 0.4.0
 

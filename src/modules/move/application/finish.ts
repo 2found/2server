@@ -1,13 +1,16 @@
 import { ReportedError,setServer } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
+import { guard } from '../../../shared/infrastructure/interrupt';
 import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
+import type { HistoryEntryFile } from '../../control/domain/history';
 import type { Uncopied } from '../domain/host';
 import { isOpenJournal,type MoveJournal } from '../domain/journal';
 import { formatBytes,plural,withIdentity } from '../domain/steps';
 import { moveTrees,unitTrees } from '../domain/trees';
-import { bare,locate } from './context';
+import { bare,causeCode,locate } from './context';
+import { entryOf,recordFailure,serveEntries } from './history';
 import { moveOperations as ops } from './operations';
 import { forgetWorkers } from './workers';
 import { addresses,noMove,sshFlagHere,staleLines } from './report';
@@ -86,20 +89,30 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
     const keep = kept(j), copied = moveTrees(units), discard = o.discard ?? [];
     const {left, stays} = await ops.uncopied(at.host, j.server, copied, keep);
     if (left.some(i => !discard.includes(i.item))) throw mustName(at.ssh, left, discard);
-    const provider = await providerCommand(at.host, j);
-    // The VM lists again before its first deletion, and refuses a name it does not know.
-    await ops.wipe(at.host, j.server, {trees: unitTrees(units), copied, keep, discard});
-    // A move onward from the new VM uses its link; leave that one up. With
-    // workers, the new VM's link is the cluster itself.
-    const {config} = await ops.fetchSnapshot(newHost);
-    if (config.cluster) await forgetWorkers(config, newHost.ssh);
-    else if (!isOpenJournal(state.journal)) await ops.removeLink(newHost);
-    await ops.removeLink(at.host);
-    j.closedAt = ops.now();
-    await ops.writeJournal(at.host, j);
-    // Last: until the move is closed, a connection to the new VM finds it through this.
-    // A leftover only costs a hint in `status` once the old VM is deleted.
-    await ops.removeOrigin(newHost).catch(() => {});
+    const written = (entry: HistoryEntryFile) => serveEntries(newHost, at.host, j, [entry], false);
+    const drop = guard({record: code => written(entryOf(command, code))});
+    let provider: string | undefined;
+    try {
+      provider = await providerCommand(at.host, j);
+      // The VM lists again before its first deletion, and refuses a name it does not know.
+      await ops.wipe(at.host, j.server, {trees: unitTrees(units), copied, keep, discard});
+      // A move onward from the new VM uses its link; leave that one up. With
+      // workers, the new VM's link is the cluster itself.
+      const {config} = await ops.fetchSnapshot(newHost);
+      if (config.cluster) await forgetWorkers(config, newHost.ssh);
+      else if (!isOpenJournal(state.journal)) await ops.removeLink(newHost);
+      await ops.removeLink(at.host);
+      // While the move is open, so a rerun after a kill writes it again.
+      await written(entryOf(command, undefined, j.id));
+      j.closedAt = ops.now();
+      await ops.writeJournal(at.host, j);
+      // Last: until the move is closed, a connection to the new VM finds it through this.
+      // A leftover only costs a hint in `status` once the old VM is deleted.
+      await ops.removeOrigin(newHost).catch(() => {});
+    } catch (error) {
+      await recordFailure(error, causeCode(error), written, command);
+      throw error;
+    } finally { drop(); }
     const from = addresses(j, at.ssh).from;
     return {command, server: j.server, data: {state: 'finished', leftBehind: stays, next: provider ? [provider] : []}, lines: [
       `Wiped ${from}. It still refuses 2server commands.`,
