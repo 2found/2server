@@ -18,10 +18,12 @@ elif [ -f ${extensionRoot("postgres", c)}/current/compose.json ] && [ -s ${quote
 else echo new; fi`)).trim();
   if (state === "present") return [];
   const data = quote(readerData(c)), owner = quote(`${c.name}:${instanceName(c, "reader")}`);
-  const holding = (await Promise.all(readerSatellites(c, nodes).map(async s => {
-    const held = await askSatellite(c, s, `if [ -e ${data}/18/docker/global/pg_control ] && [ "$(cat ${data}/.2server-owner 2>/dev/null)" = ${owner} ]; then echo copy; fi`).catch(() => "");
-    return held.trim() === "copy" ? [s.node] : [];
+  const found = (await Promise.all(readerSatellites(c, nodes).map(async s => {
+    const held = await askSatellite(c, s, `if [ -e ${data}/18/docker/global/pg_control ] && [ "$(cat ${data}/.2server-owner 2>/dev/null)" = ${owner} ]; then echo copy; docker inspect -f '{{.State.Running}}' ${s.project} 2>/dev/null || true; fi`).catch(() => "");
+    return held.startsWith("copy") ? [{ node: s.node, running: held.includes("true") }] : [];
   }))).flat();
+  // One that runs can be promoted at once.
+  const holding = [...found.filter(f => f.running), ...found.filter(f => !f.running)].map(f => f.node);
   if (!holding.length) return [];
   const where = holding.join(", "), promote = `2srv app ${app} promote-reader --node ${holding[0]}`;
   if (state === "lost") throw coded("E_CONFIRM", `the data of ${app} is gone from the master, and the reader on ${where} still has a copy; nothing was changed`,

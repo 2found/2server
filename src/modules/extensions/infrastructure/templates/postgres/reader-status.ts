@@ -6,7 +6,9 @@ import { psql,readerOperations,readersOf,readerSatellites,size,slotOf } from "./
 
 export interface SlotFacts { slot: string; walStatus: string; restart: number | null; inactiveSeconds: number | null;
   state: string | null; lagSeconds: number | null; replayed: number | null }
-export interface WriterFacts { running: boolean; system?: string; timeline?: number; lsn?: number; slots?: SlotFacts[] }
+export interface WriterFacts { running: boolean; system?: string; timeline?: number; lsn?: number; slots?: SlotFacts[];
+  // Where it left each earlier timeline.
+  forks?: { timeline: number; lsn: number }[] }
 export interface ReaderFacts { running: boolean; system?: string; recovery?: boolean; lsn?: number | null; received?: number | null;
   lastChange?: string | null; checkpoint?: string | null; timeline?: number; conflicts?: number }
 export type ReaderState = "streaming" | "catching-up" | "connecting" | "stopped" | "copying" | "lost" | "diverged" | "unreachable" | "no-writer";
@@ -15,6 +17,8 @@ export interface ReaderRow { node: string; state: ReaderState; lagSeconds: numbe
 const segment = 16 * 1024 ** 2;
 const slotSql = `SELECT s.slot_name, s.active, s.wal_status, s.restart_lsn, s.inactive_since, r.state, r.replay_lag, r.replay_lsn
   FROM pg_replication_slots s LEFT JOIN pg_stat_replication r ON r.pid = s.active_pid WHERE starts_with(s.slot_name, 'two_reader_')`;
+// Not from the control file, which learns of a promotion only at the next checkpoint.
+const timeline = "('x' || left(pg_walfile_name(pg_current_wal_lsn()), 8))::bit(32)::int";
 const bytes = (lsn: string) => `pg_wal_lsn_diff(${lsn}, '0/0')::float8`;
 
 export async function writerFacts(c: Config): Promise<WriterFacts> {
@@ -23,7 +27,9 @@ export async function writerFacts(c: Config): Promise<WriterFacts> {
 if [ "$(docker inspect -f '{{.State.Running}}' ${container} 2>/dev/null || true)" != true ]; then echo '{"running":false}'; exit 0; fi
 # A container that keeps restarting answers nothing either; Docker says so on stdout.
 if facts=$(${psql(container, "-At")} <<'SQL'
-SELECT json_build_object('running', true, 'system', (SELECT system_identifier::text FROM pg_control_system()), 'timeline', (SELECT timeline_id FROM pg_control_checkpoint()), 'lsn', ${bytes("pg_current_wal_lsn()")},
+SELECT json_build_object('running', true, 'system', (SELECT system_identifier::text FROM pg_control_system()), 'timeline', ${timeline}, 'lsn', ${bytes("pg_current_wal_lsn()")},
+  'forks', coalesce((SELECT json_agg(json_build_object('timeline', split_part(line, E'\\t', 1)::int, 'lsn', ${bytes("split_part(line, E'\\t', 2)::pg_lsn")}))
+    FROM regexp_split_to_table(pg_read_file('pg_wal/' || left(pg_walfile_name(pg_current_wal_lsn()), 8) || '.history', true), '\\n') AS line WHERE line ~ '^[0-9]+\\t'), '[]'::json),
   'slots', coalesce((SELECT json_agg(json_build_object('slot', slot_name, 'walStatus', wal_status, 'restart', ${bytes("restart_lsn")},
     'inactiveSeconds', extract(epoch FROM now() - inactive_since)::float8, 'state', state,
     'lagSeconds', extract(epoch FROM replay_lag)::float8, 'replayed', ${bytes("replay_lsn")})) FROM (${slotSql}) AS slots), '[]'::json));
@@ -38,8 +44,11 @@ export async function readerFacts(c: Config, node: string): Promise<ReaderFacts>
 
 export const anotherDatabase = (writer: WriterFacts, reader: ReaderFacts) => !!reader.system && !!writer.system && reader.system !== writer.system;
 // It has something that the writer never had or lost.
-export const hasMore = (writer: WriterFacts, reader: ReaderFacts) =>
-  anotherDatabase(writer, reader) || (reader.timeline ?? 0) > writer.timeline! || (reader.lsn ?? 0) > writer.lsn!;
+export function hasMore(writer: WriterFacts, reader: ReaderFacts): boolean {
+  const own = reader.timeline ?? 0, lsn = Math.max(reader.lsn ?? 0, reader.received ?? 0);
+  if (anotherDatabase(writer, reader) || own > writer.timeline! || (reader.lsn ?? 0) > writer.lsn!) return true;
+  return own > 0 && own < writer.timeline! && !!writer.forks?.length && lsn > (writer.forks.find(f => f.timeline === own)?.lsn ?? 0);
+}
 // `reader` is undefined when its node did not answer.
 export function readerRow(node: string, writer: WriterFacts, reader: ReaderFacts | undefined): ReaderRow {
   const slot = writer.slots?.find(s => s.slot === slotOf(node)), conflicts = reader?.conflicts ?? null;

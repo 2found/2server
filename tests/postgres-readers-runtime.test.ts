@@ -156,6 +156,20 @@ integration('Postgres readers on real hosts', () => {
     }
     await ok(['app', 'db', 'reseed', '--node', 'worker-1', '--apply']);
     await caughtUp(w1);
+    // One that freezes while the writer is busy never reads the end of its connection.
+    await sh(w1, `docker pause ${reader} >/dev/null`);
+    try {
+      for (let i = 0; i < 8; i++) await write("select max(pg_logical_emit_message(false, 'fill', repeat('x', 1000000))) from generate_series(1, 32)");
+      const began = performance.now();
+      await write('checkpoint');
+      process.stderr.write(`[readers] checkpoint with a frozen reader: ${((performance.now() - began) / 1000).toFixed(1)}s\n`);
+      expect(await write("select wal_status from pg_replication_slots where slot_name = 'two_reader_worker_1'")).toBe('lost');
+      await write('checkpoint');
+      // Files after the current one are recycled, not kept.
+      expect(Number(await write('select count(*) * 16 from pg_ls_waldir() where name < pg_walfile_name(pg_current_wal_lsn())'))).toBeLessThan(100);
+    } finally { await sh(w1, `docker unpause ${reader} >/dev/null`); }
+    await ok(['app', 'db', 'reseed', '--node', 'worker-1', '--apply']);
+    await caughtUp(w1);
   }), 600_000);
 
   test('a node with a reader is neither removed nor replaced', () => part('node refusals', async () => {
@@ -228,15 +242,23 @@ integration('Postgres readers on real hosts', () => {
     expect((await sh(w2, `docker ps -aq --filter name=${reader}`)).trim()).toBe('');
   }), 900_000);
 
-  test('AC7b a writer that starts empty never replaces the last copy, which can still be promoted', () => part('empty writer', async () => {
-    await caughtUp(w1);
-    const before = await count(serving, writer);
+  test('AC7b a writer that starts empty never replaces the last copies, and the newer one stays until reseed', () => part('empty writer', async () => {
+    await deploy(db('worker-1', 'worker-2'));
+    await Promise.all([caughtUp(w1), caughtUp(w2)]);
+    const before = await count(serving, writer), copyOf = (h: TestHost) => sh(h, 'stat -c %i /opt/2server/data/db-reader/18');
+    // worker-2 gets a row more, and then does not run.
+    await sh(w1, `docker stop ${reader} >/dev/null`);
+    await write("insert into visits(pad) values ('only worker-2 has this')");
+    await caughtUp(w2);
+    const newer = await copyOf(w2);
     // Only the data is gone: a deploy would start an empty writer, so it is refused.
     await sh(serving, `docker rm -f ${writer} >/dev/null; rm -rf /opt/2server/data/db`);
-    await writeFile(join(dir, 'app.yaml'), JSON.stringify(db('worker-1')));
+    await sh(w2, `docker stop ${reader} >/dev/null`);
+    await sh(w1, `docker start ${reader} >/dev/null`);
+    await writeFile(join(dir, 'app.yaml'), JSON.stringify(db('worker-2', 'worker-1')));
     for (const args of [['plan', '-f', 'app.yaml', '--json'], ['deploy', '-f', 'app.yaml', '--apply', '--json']]) {
       const refused = await run(args);
-      expect([refused.code, refused.json?.error?.code, refused.json?.error?.details]).toEqual([3, 'E_CONFIRM', { readers: ['worker-1'] }]);
+      expect([refused.code, refused.json?.error?.code, refused.json?.error?.details]).toEqual([3, 'E_CONFIRM', { readers: ['worker-1', 'worker-2'] }]);
     }
     expect((await sh(serving, 'ls -d /opt/2server/data/db 2>/dev/null || true')).trim()).toBe('');
     // As on a new VM: no release either, and another replication password.
@@ -247,10 +269,20 @@ integration('Postgres readers on real hosts', () => {
     expect([again.code, again.err]).toEqual([3, expect.stringContaining('promote-reader --node worker-1')]);
     expect(await count(w1, reader)).toBe(before);
     await sh(serving, `docker stop ${writer} >/dev/null`);
-    await ok(['app', 'db', 'promote-reader', '--node', 'worker-1', '--apply']);
+    const promoted = await run(['app', 'db', 'promote-reader', '--node', 'worker-1', '--apply', '--json']);
+    expect([promoted.code, promoted.json?.error?.code, promoted.json?.error?.message]).toEqual([5, 'E_PARTIAL', expect.stringContaining('the reader on worker-2 was left as it is')]);
     expect(await count(serving, writer)).toBe(before);
+    // It has a row that the writer lacks: visible, and no deploy copies over it.
+    await sh(w2, `docker start ${reader} >/dev/null`);
+    await until('worker-2 answers', async () => await psql(w2, reader, 'select 1').catch(() => '') === '1');
+    expect(await states()).toEqual({ 'worker-1': 'streaming', 'worker-2': 'diverged' });
+    expect((await ok(['app', 'db', 'reseed', '--node', 'worker-2'])).out).toContain('has changes that the writer does not have. They are deleted.');
+    const kept = await run(['deploy', '-f', 'app.yaml', '--apply', '--json']);
+    expect([kept.code, kept.json?.warnings?.join()]).toEqual([0, expect.stringContaining('does not follow the writer')]);
+    expect(await copyOf(w2)).toBe(newer);
+    await ok(['app', 'db', 'reseed', '--node', 'worker-2', '--apply']);
     await write("insert into visits(pad) values ('back')");
-    await caughtUp(w1);
-    expect(await states()).toEqual({ 'worker-1': 'streaming' });
+    await Promise.all([caughtUp(w1), caughtUp(w2)]);
+    expect(await states()).toEqual({ 'worker-1': 'streaming', 'worker-2': 'streaming' });
   }), 900_000);
 });

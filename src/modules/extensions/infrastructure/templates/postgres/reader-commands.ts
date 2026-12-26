@@ -28,7 +28,8 @@ export async function runReaderCommand(c: Config, command: string, node: string 
     { hint: `If its data is lost: 2srv app ${app} promote-reader --node ${node}` });
   if (now?.running && anotherDatabase(writer, now)) throw coded("E_CONFIRM", `the reader on ${node} holds another database than the writer has now; nothing was changed`,
     { hint: `If the writer lost its data and started empty, stop it on the master (docker stop ${extensionProject(c, "postgres")}) and run 2srv app ${app} promote-reader --node ${node}. If you do not need what the reader holds, delete ${readerData(c)}/18 on ${node} first` });
-  const loss = now?.running && hasMore(writer, now) ? `The reader on ${node} has changes that the writer does not have. They are deleted.` : "";
+  const loss = now?.running && hasMore(writer, now) ? `The reader on ${node} has changes that the writer does not have. They are deleted.`
+    : now?.running ? "" : `The reader on ${node} does not answer, so it could not be compared. If it has changes that the writer does not have, they are deleted.`;
   if (!apply) {
     report({ node, applied: false });
     console.log(`Copy ${size((await writerDisk(c)).bytes)} from the writer to ${node} again. The reader there answers no queries until it is done; the writer keeps running.\n${loss ? `${loss}\n` : ""}Nothing changed. Pass --apply to run it.`);

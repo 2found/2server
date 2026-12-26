@@ -6,7 +6,7 @@ import { registerSecrets } from "../../../../../shared/infrastructure/redact";
 import type { Config } from "../../../../config/application/config";
 import { findNode } from "../../../../cluster/application/access";
 import { composeUp,extraArgsFile } from "../../../application/move";
-import { askSatellite,runOnSatellite } from "../../../application/satellites";
+import { askSatellite,keepSatellites,runOnSatellite } from "../../../application/satellites";
 import { extensionProject,extensionRoot } from "../../../application/stateful";
 import { instanceName } from "../../../domain/instance";
 import { runBackup } from "./backups";
@@ -38,7 +38,7 @@ async function inspect(c: Config): Promise<Host> {
   return JSON.parse(await readerOperations.remote(c, `set -euo pipefail
 test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}
 ${disk ? `mountpoint -q ${quote(disk.mountPath)} || { echo ${quote(`Disk ${disk.name} is not mounted at ${disk.mountPath}`)} >&2; exit 1; }` : ""}
-[ -f ${extensionRoot("postgres", c)}/current/compose.json ] && [ -s ${quote(passwordFile(c))} ] || { echo 'The release of this App is gone from the master; restore the server first' >&2; exit 1; }
+[ -f ${extensionRoot("postgres", c)}/current/compose.json ] && [ -s ${quote(passwordFile(c))} ] || { echo 'The release of this App is gone from the master; deploy its file first, then stop the writer and run this again' >&2; exit 1; }
 failed=
 if [ -e ${data} ] && { [ ! -f ${data}/${marker} ] || { [ -e ${cluster}/global/pg_control ] && [ ! -e ${cluster}/standby.signal ]; }; }; then
   ! mountpoint -q ${data} || { echo 'The data directory is a mount point and cannot be renamed' >&2; exit 1; }
@@ -141,7 +141,7 @@ export async function promoteReader(c: Config, node: string, apply: boolean): Pr
   try { reader = await readerFacts(c, node); }
   catch (error) { throw coded("E_NODE_UNREACHABLE", `${node} does not answer; nothing was changed (${reasonOf(error)})`, { retryable: true }); }
   if (!reader.running || !reader.recovery) throw coded("E_FAILED", `the reader on ${node} does not run, so it cannot be copied; nothing was changed`,
-    { hint: "Choose another reader, or restore a backup: docs/postgres.md" });
+    { hint: `Start it with docker start ${readerProject(c)} on ${node}, choose another reader, or restore a backup: docs/postgres.md` });
   const rest = await others(c, node, reader);
   const host = await inspect(c);
   const last = reader.lastChange ? `Last change on ${node}: ${reader.lastChange}. Later writes, if any, are lost.`
@@ -169,6 +169,8 @@ export async function promoteReader(c: Config, node: string, apply: boolean): Pr
   registerSecrets([password]);
   for (const line of [last, ...unseen]) progress(line);
   await settle(c, node);
+  // Before anything changes: no later deploy may copy over these.
+  if (rest.unknown.length) await keepSatellites(c, app, rest.unknown);
   progress(`master: copying from ${node}`);
   const replayed = (await readerOperations.remote(c, rebuildScript(c, node, host, password))).trim().split("\n").at(-1);
   const lastChange = replayed && replayed !== "-" ? replayed : reader.lastChange ?? null;

@@ -39,9 +39,13 @@ async function recorded(c: Config, name: string): Promise<Nodes> {
 export async function satelliteNodes(c: Config, name: string, configured: string[]): Promise<string[]> {
   return c.cluster ? [...new Set([...configured, ...Object.keys(await recorded(c, name))])] : [];
 }
-async function record(c: Config, ext: Extension, nodes: Nodes): Promise<void> {
-  const file = recordFile(ext.name);
+async function record(c: Config, name: string, nodes: Nodes): Promise<void> {
+  const file = recordFile(name);
   await satelliteOperations.remote(c, Object.keys(nodes).length ? `set -e\nprintf '%s' ${quote(JSON.stringify(nodes))} > ${file}.next\nmv -f ${file}.next ${file}` : `rm -f ${file}`);
+}
+// Their data stays as it is: a deploy starts them with it and never copies over it.
+export async function keepSatellites(c: Config, name: string, nodes: string[]): Promise<void> {
+  await record(c, name, {...await recorded(c, name), ...Object.fromEntries(nodes.map(node => [node, true]))});
 }
 
 // Grouped so bash has read the whole script before a command can eat stdin.
@@ -67,6 +71,7 @@ async function assertAnswers(c: Config, app: string, s: Satellite): Promise<void
   }
 }
 
+// Its last line says how it went; one that starts with `warning: ` is for the operator.
 export async function installSatellite(c: Config, app: string, s: Satellite, fresh = false): Promise<string> {
   const id = crypto.randomUUID(), release = `${s.root}/releases/${id}`;
   if (fresh && s.prepare) await satelliteOperations.remote(c, s.prepare());
@@ -106,13 +111,15 @@ export async function openSatellites(c: Config, ext: Extension): Promise<Satelli
     async rollOut() {
       if (gone.length) for (const s of hook(c, gone)) await removeSatellite(c, ext.name, s);
       const now: Nodes = Object.fromEntries(nodes.map(node => [node, before[node] ?? false]));
-      if (gone.length || nodes.some(node => !(node in before))) await record(c, ext, now);
+      if (gone.length || nodes.some(node => !(node in before))) await record(c, ext.name, now);
       const failed: FailedSatellite[] = [];
       // Until its first copy is complete it starts from nothing, whatever an old one left there.
       for (const s of wanted) {
         try {
-          progress(`${s.node}: ${await installSatellite(c, ext.name, s, !now[s.node])}`);
-          if (!now[s.node]) { now[s.node] = true; await record(c, ext, now); }
+          const line = await installSatellite(c, ext.name, s, !now[s.node]);
+          if (line.startsWith('warning: ')) console.warn(`${s.node}: ${line.slice(9)}`);
+          else progress(`${s.node}: ${line}`);
+          if (!now[s.node]) { now[s.node] = true; await record(c, ext.name, now); }
         } catch (error) { failed.push({app: ext.name, node: s.node, reason: reasonOf(error)}); }
       }
       if (failed.length) throw new SatelliteFailure(failed);
@@ -125,5 +132,5 @@ export async function removeSatellites(c: Config, ext: Extension): Promise<void>
   const nodes = [...new Set([...hook(c).map(s => s.node), ...Object.keys(await recorded(c, ext.name))])];
   if (!nodes.length) return;
   for (const s of hook(c, nodes)) await removeSatellite(c, ext.name, s);
-  await record(c, ext, {});
+  await record(c, ext.name, {});
 }

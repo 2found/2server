@@ -270,7 +270,9 @@ writer by itself.
 ### When a reader falls behind
 
 Writes never wait for a reader. For a reader that is gone, the writer keeps at most `readerWalKeepMb` of
-WAL, plus what PostgreSQL keeps between two checkpoints (`max_wal_size`, 1 GB by default). A value above
+WAL, plus what PostgreSQL keeps between two checkpoints (`max_wal_size`, 1 GB by default). When a reader
+freezes or loses its network while the writer is busy, the WAL of up to another minute can come on top,
+until the writer gives its connection up. A value above
 half of the writer's free disk is refused. A reader that needs more than that is `lost`: it still answers
 with old data, but it needs a new copy. A limit that is too low for a busy writer also loses healthy
 readers, and can make a copy fail because WAL is removed while it starts.
@@ -284,7 +286,7 @@ readers, and can make a copy fail because WAL is removed while it starts.
 | `streaming` | follows the writer | nothing |
 | `catching-up` | reads WAL it missed | wait |
 | `copying` | a deploy or `reseed` is copying the data to it | wait |
-| `connecting`, `stopped` | runs without a connection, or does not run | look at the container on that worker, then deploy the file again |
+| `connecting`, `stopped` | runs without a connection, or does not run | look at the log of the container on that worker, then deploy the file again. If the reader cannot start with the copy it has, the deploy says so: `reseed` |
 | `unreachable` | the worker does not answer (for about a minute it can still show as `streaming`, with a note) | repair the worker, or take the reader out of the file |
 | `lost` | the WAL it needs is gone | `reseed` |
 | `diverged` | has data the writer does not have, for example after a server move was rolled back, or because the writer lost its data | make sure you do not need that data, then `reseed`; otherwise [rebuild the writer](#rebuild-the-writer-from-a-reader) |
@@ -322,7 +324,7 @@ master first with `docker stop`. With `--apply`, the command:
 1. copies the reader's data to the master and starts it as the writer, on a new timeline. With pgBackRest
    it also replays changes that were archived but never reached the reader;
 2. takes a full backup, if the App has `backup`;
-3. copies the data to every reader again.
+3. copies the data to every reader it could compare again.
 
 Apps use the same `appUrl` as before. If the copy fails, the old directory goes back to its place. If the
 backup or a reader fails afterwards, the writer stays up and the command names what to run next. Delete
@@ -330,7 +332,8 @@ the `.failed-` directory yourself once you no longer need it; it takes as much d
 
 The other readers are compared first. If one of them has newer data, the preview names it and `--apply`
 refuses the older one. A reader that does not answer cannot be compared; it is left as it is until you run
-`reseed` for it.
+`reseed` for it. If it has changes that the new writer lacks, it cannot follow: `readers` shows `diverged`
+or `stopped`, and a deploy does not overwrite it: it warns, or ends with `E_PARTIAL` if the reader does not start.
 
 If the data directory is gone, plan and deploy refuse to start an empty writer while a reader still has a
 copy (`E_CONFIRM`), and name the `promote-reader` command. On a master that was set up again, deploy the App

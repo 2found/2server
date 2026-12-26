@@ -330,6 +330,10 @@ test('the state of a reader', () => {
   // After a server move was rolled back it is on a timeline the writer never had.
   expect(row(writer(slot(gone)), { ...up, timeline: 2 }).state).toBe('diverged');
   expect(row({ running: false }, { ...up, lastChange: '2027-02-02T10:14:55Z' })).toMatchObject({ state: 'no-writer', slot: 'unknown', note: 'the writer does not run; last change here 2027-02-02T10:14:55Z' });
+  // Promoted from another copy: this one went on after the point where the writer left its timeline.
+  const after = writer(slot(gone), { timeline: 2, forks: [{ timeline: 1, lsn: 5 * seg }] });
+  expect(row(after, { ...up, timeline: 1, lsn: 6 * seg }).state).toBe('diverged');
+  expect(row(after, { ...up, timeline: 1, lsn: 5 * seg, received: 5 * seg }).state).not.toBe('diverged');
   // The writer started empty: it is far ahead of nothing, and still another database.
   expect(row(writer(slot(gone), { system: '2', lsn: 99 * seg }), { ...up, system: '1' })).toMatchObject({ state: 'diverged', note: expect.stringContaining('data the writer does not have') });
   expect(readerTable([row(writer(slot()), up), { ...row(writer(slot({ ...gone, walStatus: 'lost', restart: null })), up), node: 'worker-2' }])).toEqual([

@@ -203,7 +203,7 @@ SQL
     networks: [c.edge.network], logging: { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } },
     ports: [`${from}:${readerPort(c)}:5432`],
     entrypoint: ["bash", "/run/2server-input/entrypoint.sh"], tmpfs: ["/run/2server:mode=0700"],
-    command: ["postgres", "-c", `primary_conninfo=host=${writer} port=${readerPort(c)} user=${replicator} passfile=/run/2server/replication.pgpass application_name=${r.node} connect_timeout=10`,
+    command: ["postgres", "-c", `primary_conninfo=host=${writer} port=${readerPort(c)} user=${replicator} passfile=/run/2server/replication.pgpass application_name=${r.node} connect_timeout=10 ${giveUp(20)}`,
       "-c", `primary_slot_name=${slotOf(r.node)}`, ...settings.flatMap(setting => ["-c", setting])],
     volumes: [`${readerData(c)}:/var/lib/postgresql`, "./:/run/2server-input:ro"],
     healthcheck: { test: ["CMD-SHELL", "psql -X -U two_admin -d postgres -Atc 'SELECT pg_is_in_recovery()' | grep -qx t"],
@@ -218,13 +218,17 @@ SQL
   };
 }
 
+// A sender whose reader is gone hangs in its last write, and every checkpoint of
+// the writer waits for it: WAL grows without a limit until TCP gives the
+// connection up. PostgreSQL's own timeouts do not apply there.
+const giveUp = (seconds: number) => `options='-c tcp_user_timeout=${seconds * 1000}'`;
 // Copies a cluster over the replication protocol; the password comes on stdin.
 export const baseBackup = (o: { name: string; server: string; image: string; network: string; data: string; host: string; port: number; slot?: string; passfile: string }) => `docker rm -f ${o.name} >/dev/null 2>&1 || true
 docker run --rm --network none --user 0:0 --security-opt no-new-privileges:true --entrypoint sh -v ${quote(`${o.data}:/var/lib/postgresql`)} ${quote(o.image)} \\
   -ec 'mkdir -p /var/lib/postgresql/18/docker; chown postgres:postgres /var/lib/postgresql /var/lib/postgresql/18 /var/lib/postgresql/18/docker; chmod 700 /var/lib/postgresql /var/lib/postgresql/18/docker'
 docker run --rm -i --name ${o.name} --label ${quote(`io.2server.owner=${o.server}`)} --network ${quote(o.network)} --user postgres --memory 256m --security-opt no-new-privileges:true \\
   -v ${quote(`${o.data}:/var/lib/postgresql`)} --entrypoint bash ${quote(o.image)} -ec 'umask 077; cat > /tmp/pgpass; export PGPASSFILE=/tmp/pgpass
-pg_basebackup -d "host=${o.host} port=${o.port} user=${replicator} connect_timeout=10" -D /var/lib/postgresql/18/docker -X stream -c fast${o.slot ? ` -S ${o.slot}` : ""}
+pg_basebackup -d "host=${o.host} port=${o.port} user=${replicator} connect_timeout=10 options=-ctcp_user_timeout=60000" -D /var/lib/postgresql/18/docker -X stream -c fast${o.slot ? ` -S ${o.slot}` : ""}
 touch /var/lib/postgresql/18/docker/standby.signal' < ${o.passfile}`;
 
 export function readerSatellites(c: Config, nodes?: string[]): Satellite[] {
@@ -247,13 +251,13 @@ fi`;
 image=${quote(c.extensions.postgres!.image)}
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >/dev/null
 copied=''
+# Only a copy of this writer may be replaced, or can follow it. When the writer
+# lost its data and started empty, what is here can be the last copy there is.
+if [ -e ${q}/18/docker/global/pg_control ]; then
+  held=$(docker run --rm --network none -v ${quote(`${data}:/var/lib/postgresql:ro`)} --user 0:0 --entrypoint pg_controldata "$image" -D /var/lib/postgresql/18/docker 2>/dev/null | sed -n 's/^Database system identifier: *//p' || true)
+  [ "$held" = "$(cat writer-id)" ] || { echo ${quote(`${r.node} holds a copy of another database than the writer has now; it was not deleted. If the writer lost its data, this may be the last copy: see "Rebuild the writer from a reader" in docs/postgres.md. If you do not need it, delete ${data}/18 on ${r.node} and run this again`)} >&2; exit 1; }
+fi
 if [ -n "$fresh" ] || [ ! -f ${q}/.2server-copied ]; then
-  # Only a copy of this writer may be replaced. When the writer lost its data and
-  # started empty, what is here can be the last copy there is.
-  if [ -e ${q}/18/docker/global/pg_control ]; then
-    held=$(docker run --rm --network none -v ${quote(`${data}:/var/lib/postgresql:ro`)} --user 0:0 --entrypoint pg_controldata "$image" -D /var/lib/postgresql/18/docker 2>/dev/null | sed -n 's/^Database system identifier: *//p' || true)
-    [ "$held" = "$(cat writer-id)" ] || { echo ${quote(`${r.node} holds a copy of another database than the writer has now; it was not deleted. If the writer lost its data, this may be the last copy: see "Rebuild the writer from a reader" in docs/postgres.md. If you do not need it, delete ${data}/18 on ${r.node} and run this again`)} >&2; exit 1; }
-  fi
   need=$(cat writer-bytes)
   mkdir -p ${q}
   printf '%s\\n' ${owner} > ${q}/.2server-owner
@@ -267,7 +271,11 @@ if [ -n "$fresh" ] || [ ! -f ${q}/.2server-copied ]; then
   touch ${q}/.2server-copied
   copied="copied $(du -sb --exclude=pg_wal ${q} | awk '{if ($1 >= 1073741824) printf "%.1f GB", $1 / 1073741824; else printf "%d MB", $1 / 1048576}'), "
 fi
-trap 'docker logs --tail 15 ${project} >&2 || true' ERR
+failed() {
+  docker logs --tail 15 ${project} >&2 || true
+  [ -n "$copied" ] || echo ${quote(`The reader on ${r.node} did not start with the copy it has. To copy the writer again, over what is there: 2srv app ${instanceName(c, "postgres")} reseed --node ${r.node}`)} >&2
+}
+trap failed ERR
 docker compose -p ${project} -f compose.json up -d --remove-orphans --wait --wait-timeout 600 >/dev/null 2>compose.log || { tail -n 5 compose.log >&2; false; }
 trap - ERR
 for attempt in $(seq 1 60); do
@@ -277,7 +285,7 @@ for attempt in $(seq 1 60); do
 done
 if [ "$state" = streaming ]; then echo "\${copied}streaming"
 elif [ -n "$copied" ]; then docker logs --tail 15 ${project} >&2; exit 1
-else echo ${quote(`runs, but does not follow the writer; see 2srv app ${instanceName(c, "postgres")} readers`)}; fi`,
+else echo ${quote(`warning: ${instanceName(c, "reader")} runs, but does not follow the writer; see 2srv app ${instanceName(c, "postgres")} readers`)}; fi`,
     remove: `${owned}
 docker rm -f ${project} ${project}-copy >/dev/null 2>&1 || true
 if docker inspect ${project} >/dev/null 2>&1; then echo 'The container could not be removed' >&2; exit 1; fi
