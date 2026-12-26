@@ -7,6 +7,7 @@ import { findNode } from "../../../../cluster/application/access";
 import { masterAddress } from "../../../../cluster/domain/placement";
 import { exposedPort,extensionProject,extensionRoot } from "../../../application/stateful";
 import { instanceName } from "../../../domain/instance";
+import type { ExtensionSpecs } from "../../../domain/specs.generated";
 import type { Satellite } from "../../../domain/types";
 
 // Read-only copies of the writer on workers: asynchronous streaming replication
@@ -15,7 +16,7 @@ import type { Satellite } from "../../../domain/types";
 // lost and the reader needs a new copy (`reseed`).
 
 export const readerOperations = { remote };
-export interface Reader { node: string; memoryMb: number; cpus: number }
+export type Reader = NonNullable<NonNullable<ExtensionSpecs["postgres"]>["readers"]>[number];
 export const replicator = "two_replicator";
 // Applied here, not as a schema default: that would be written into the saved
 // spec of every Postgres, with readers or without.
@@ -111,7 +112,9 @@ SQL
 # A lost slot can never be used again. A new one keeps WAL from now on only, so
 # its reader still shows as lost until it is copied again.
 ${dropSlots(c, `(${gone} OR (starts_with(slot_name, '${slotPrefix}') AND wal_status = 'lost'))`)}
+# It reserves WAL from the last checkpoint on, which can be more than the limit.
 ${psql(container)} >/dev/null <<'SQL'
+SELECT 'CHECKPOINT' WHERE EXISTS (SELECT FROM unnest(${slots(readers)}) AS name WHERE NOT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = name)) \\gexec
 SELECT pg_create_physical_replication_slot(name, true) FROM unnest(${slots(readers)}) AS name
 WHERE NOT EXISTS (SELECT FROM pg_replication_slots WHERE slot_name = name);
 SQL`;
@@ -180,14 +183,16 @@ exec /usr/local/bin/docker-entrypoint.sh "$@"
 `;
 
 async function readerFiles(c: Config, r: Reader): Promise<Record<string, string>> {
-  const [password = "", bytes = "0", ...settings] = (await readerOperations.remote(c, `set -euo pipefail
+  const [password = "", bytes = "0", id = "", ...settings] = (await readerOperations.remote(c, `set -euo pipefail
 cat ${quote(passwordFile(c))}; echo
 { du -sb --exclude=pg_wal ${quote(writerCluster(c))} 2>/dev/null || true; } | cut -f1
 ${psql(extensionProject(c, "postgres"), "-At")} <<'SQL'
+SELECT system_identifier FROM pg_control_system();
 SELECT name || '=' || setting FROM pg_settings WHERE name IN (${mirrored.map(literal).join(",")}) ORDER BY name;
 SQL
 `)).trim().split("\n");
   if (!/^[a-f0-9]{64}$/.test(password)) throw new Error("The replication password is missing on the master; deploy the App again");
+  if (!/^\d+$/.test(id)) throw new Error("The writer did not answer; deploy the App again");
   registerSecrets([password]);
   const p = c.extensions.postgres!, project = readerProject(c), app = instanceName(c, "postgres");
   const from = findNode(c, r.node).address, writer = masterAddress(c.cluster!.cidr);
@@ -208,6 +213,7 @@ SQL
     "entrypoint.sh": entrypoint,
     "replication.pgpass": `*:*:*:${replicator}:${password}\n`,
     "writer-bytes": `${Number(bytes) || 0}\n`,
+    "writer-id": `${id}\n`,
     "compose.json": JSON.stringify({ services: { [project]: service }, networks: { [c.edge.network]: { external: true } } }).replaceAll("$", "$$$$"),
   };
 }
@@ -235,11 +241,19 @@ fi`;
   return wanted.map(r => ({
     node: r.node, project, root: extensionRoot("reader", c),
     files: () => readerFiles(c, r),
+    // A new slot for a new copy: one made earlier may have lost its WAL by now.
+    prepare: () => resetSlot(c, r.node),
     install: `${owned}
 image=${quote(c.extensions.postgres!.image)}
 docker image inspect "$image" >/dev/null 2>&1 || docker pull "$image" >/dev/null
 copied=''
 if [ -n "$fresh" ] || [ ! -f ${q}/.2server-copied ]; then
+  # Only a copy of this writer may be replaced. When the writer lost its data and
+  # started empty, what is here can be the last copy there is.
+  if [ -e ${q}/18/docker/global/pg_control ]; then
+    held=$(docker run --rm --network none -v ${quote(`${data}:/var/lib/postgresql:ro`)} --user 0:0 --entrypoint pg_controldata "$image" -D /var/lib/postgresql/18/docker 2>/dev/null | sed -n 's/^Database system identifier: *//p' || true)
+    [ "$held" = "$(cat writer-id)" ] || { echo ${quote(`${r.node} holds a copy of another database than the writer has now; it was not deleted. If the writer lost its data, this may be the last copy: see "Rebuild the writer from a reader" in docs/postgres.md. If you do not need it, delete ${data}/18 on ${r.node} and run this again`)} >&2; exit 1; }
+  fi
   need=$(cat writer-bytes)
   mkdir -p ${q}
   printf '%s\\n' ${owner} > ${q}/.2server-owner
@@ -268,15 +282,18 @@ else echo ${quote(`runs, but does not follow the writer; see 2srv app ${instance
 docker rm -f ${project} ${project}-copy >/dev/null 2>&1 || true
 if docker inspect ${project} >/dev/null 2>&1; then echo 'The container could not be removed' >&2; exit 1; fi
 rm -rf --one-file-system -- ${q}`,
+    // The control file learns of a new timeline only at the next restartpoint; the
+    // names of the WAL files it received say it at once.
     status: `if [ "$(docker inspect -f '{{.State.Running}}' ${project} 2>/dev/null || true)" != true ]; then echo '{"running":false}'
-else ${psql(project, "-At")} <<'SQL' || echo '{"running":false}'
-SELECT json_build_object('running', true, 'recovery', pg_is_in_recovery(), 'lsn', pg_wal_lsn_diff(pg_last_wal_replay_lsn(), '0/0')::float8,
+elif facts=$(${psql(project, "-At")} <<'SQL'
+SELECT json_build_object('running', true, 'system', (SELECT system_identifier::text FROM pg_control_system()), 'recovery', pg_is_in_recovery(), 'lsn', pg_wal_lsn_diff(pg_last_wal_replay_lsn(), '0/0')::float8,
   'received', pg_wal_lsn_diff(pg_last_wal_receive_lsn(), '0/0')::float8,
   'lastChange', to_char(pg_last_xact_replay_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
   'checkpoint', to_char((SELECT checkpoint_time FROM pg_control_checkpoint()) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-  'timeline', greatest((SELECT timeline_id FROM pg_control_checkpoint()), (SELECT min_recovery_end_timeline FROM pg_control_recovery())),
+  'timeline', greatest((SELECT timeline_id FROM pg_control_checkpoint()), (SELECT min_recovery_end_timeline FROM pg_control_recovery()),
+    (SELECT max(('x' || left(name, 8))::bit(32)::int) FROM pg_ls_waldir() WHERE name ~ '^[0-9A-F]{24}$')),
   'conflicts', (SELECT coalesce(sum(confl_tablespace + confl_lock + confl_snapshot + confl_bufferpin + confl_deadlock + confl_active_logicalslot), 0) FROM pg_stat_database_conflicts));
 SQL
-fi`,
+); then printf '%s\\n' "$facts"; else echo '{"running":false}'; fi`,
   }));
 }

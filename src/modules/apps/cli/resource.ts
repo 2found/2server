@@ -18,7 +18,7 @@ import { replicaNames } from "../domain/replicas";
 import { appSchema } from "../domain/schema";
 import { adoptCompose,composePods } from "../infrastructure/compose";
 import { usageError } from '../../../shared/domain/codes';
-import { isJson,report } from '../../../shared/cli/output';
+import { isJson,progress,report } from '../../../shared/cli/output';
 const publicApp = (a: Config["apps"][number]) => ({
   name: a.name,
   kind: a.kind,
@@ -62,6 +62,8 @@ export async function appResource(r: Request, c: Config, state: string, original
       if(verb==='delete')assertExtensionUnused(c,ext.name);
       const plan=options.purge?purgePlan(c,ext):undefined;
       if(plan&&!r.apply)emit({purge:plan});
+      const copies=verb==='delete'?(ext.stateful?.satellites?.(c)??[]).map(s=>s.node):[];
+      if(copies.length)progress(`The copies of ${ext.name} on ${copies.join(', ')} are deleted with their data.${plan?'':' The data on the master stays.'}`);
       if(dry())return;
       if(verb!=='delete'){await deployExtension(c,ext.name,state);return;}
       const purged=plan?await purgeExtension(c,ext):undefined;

@@ -6,8 +6,8 @@ import { psql,readerOperations,readersOf,readerSatellites,size,slotOf } from "./
 
 export interface SlotFacts { slot: string; walStatus: string; restart: number | null; inactiveSeconds: number | null;
   state: string | null; lagSeconds: number | null; replayed: number | null }
-export interface WriterFacts { running: boolean; timeline?: number; lsn?: number; slots?: SlotFacts[] }
-export interface ReaderFacts { running: boolean; recovery?: boolean; lsn?: number | null; received?: number | null;
+export interface WriterFacts { running: boolean; system?: string; timeline?: number; lsn?: number; slots?: SlotFacts[] }
+export interface ReaderFacts { running: boolean; system?: string; recovery?: boolean; lsn?: number | null; received?: number | null;
   lastChange?: string | null; checkpoint?: string | null; timeline?: number; conflicts?: number }
 export type ReaderState = "streaming" | "catching-up" | "connecting" | "stopped" | "copying" | "lost" | "diverged" | "unreachable" | "no-writer";
 export interface ReaderRow { node: string; state: ReaderState; lagSeconds: number | null; lagBytes: number | null; slot: string; walKeptBytes: number; conflicts: number | null; note?: string }
@@ -21,13 +21,14 @@ export async function writerFacts(c: Config): Promise<WriterFacts> {
   const container = extensionProject(c, "postgres");
   return JSON.parse(await readerOperations.remote(c, `set -euo pipefail
 if [ "$(docker inspect -f '{{.State.Running}}' ${container} 2>/dev/null || true)" != true ]; then echo '{"running":false}'; exit 0; fi
-# A container that keeps restarting answers nothing either.
-${psql(container, "-At")} <<'SQL' || echo '{"running":false}'
-SELECT json_build_object('running', true, 'timeline', (SELECT timeline_id FROM pg_control_checkpoint()), 'lsn', ${bytes("pg_current_wal_lsn()")},
+# A container that keeps restarting answers nothing either; Docker says so on stdout.
+if facts=$(${psql(container, "-At")} <<'SQL'
+SELECT json_build_object('running', true, 'system', (SELECT system_identifier::text FROM pg_control_system()), 'timeline', (SELECT timeline_id FROM pg_control_checkpoint()), 'lsn', ${bytes("pg_current_wal_lsn()")},
   'slots', coalesce((SELECT json_agg(json_build_object('slot', slot_name, 'walStatus', wal_status, 'restart', ${bytes("restart_lsn")},
     'inactiveSeconds', extract(epoch FROM now() - inactive_since)::float8, 'state', state,
     'lagSeconds', extract(epoch FROM replay_lag)::float8, 'replayed', ${bytes("replay_lsn")})) FROM (${slotSql}) AS slots), '[]'::json));
 SQL
+); then printf '%s\\n' "$facts"; else echo '{"running":false}'; fi
 `)) as WriterFacts;
 }
 export async function readerFacts(c: Config, node: string): Promise<ReaderFacts> {
@@ -35,12 +36,16 @@ export async function readerFacts(c: Config, node: string): Promise<ReaderFacts>
   return JSON.parse(await askSatellite(c, satellite!, satellite!.status)) as ReaderFacts;
 }
 
+export const anotherDatabase = (writer: WriterFacts, reader: ReaderFacts) => !!reader.system && !!writer.system && reader.system !== writer.system;
+// It has something that the writer never had or lost.
+export const hasMore = (writer: WriterFacts, reader: ReaderFacts) =>
+  anotherDatabase(writer, reader) || (reader.timeline ?? 0) > writer.timeline! || (reader.lsn ?? 0) > writer.lsn!;
 // `reader` is undefined when its node did not answer.
 export function readerRow(node: string, writer: WriterFacts, reader: ReaderFacts | undefined): ReaderRow {
   const slot = writer.slots?.find(s => s.slot === slotOf(node)), conflicts = reader?.conflicts ?? null;
   const row = (state: ReaderState, more: Partial<ReaderRow> = {}): ReaderRow =>
     ({ node, state, lagSeconds: null, lagBytes: null, slot: slot?.walStatus ?? "missing", walKeptBytes: 0, conflicts, ...more });
-  if (!writer.running) return row(reader ? reader.running ? "no-writer" : "stopped" : "unreachable", { slot: "unknown", note: "the writer does not run" });
+  if (!writer.running) return row(reader ? reader.running ? "no-writer" : "stopped" : "unreachable", { slot: "unknown", note: `the writer does not run${reader?.lastChange ? `; last change here ${reader.lastChange}` : ""}` });
   const lsn = writer.lsn!, position = slot?.replayed ?? reader?.lsn ?? null;
   const behind = { lagBytes: position === null ? null : Math.max(0, lsn - position),
     walKeptBytes: slot?.restart == null ? 0 : Math.max(0, (Math.floor(lsn / segment) - Math.floor(slot.restart / segment) + 1) * segment) };
@@ -51,16 +56,18 @@ export function readerRow(node: string, writer: WriterFacts, reader: ReaderFacts
     ...(reader ? {} : { note: `${node} does not answer; the writer may not have noticed yet` }) });
   // Without its slot, or with a newer one, the WAL it still needs is gone.
   const lost = !slot || slot.walStatus === "lost" || (reader?.lsn != null && slot.restart !== null && reader.lsn < slot.restart - segment);
-  if (reader?.running && ((reader.timeline ?? 0) > writer.timeline! || (reader.lsn ?? 0) > lsn))
-    return row("diverged", { note: "needs a new copy; it has changes the writer never had" });
+  if (reader?.running && hasMore(writer, reader))
+    return row("diverged", { note: "it has data the writer does not have; make sure you do not need it before you reseed" });
   if (lost) return row("lost", { note: "needs a new copy; the writer is not affected" });
   const since = { ...behind, lagSeconds: slot.inactiveSeconds === null ? null : Math.round(slot.inactiveSeconds) };
   if (!reader) return row("unreachable", { ...since, note: `${node} does not answer; the writer is not affected` });
   return row(reader.running ? "connecting" : "stopped", since);
 }
 export async function readerRows(c: Config): Promise<ReaderRow[]> {
-  const [writer, ...readers] = await Promise.all([writerFacts(c), ...readersOf(c).map(r => readerFacts(c, r.node).catch(() => undefined))]);
-  return readersOf(c).map((r, i) => readerRow(r.node, writer!, readers[i]));
+  // The writer last: a reader asked after it could look ahead of it.
+  const readers = await Promise.all(readersOf(c).map(r => readerFacts(c, r.node).catch(() => undefined)));
+  const writer = await writerFacts(c);
+  return readersOf(c).map((r, i) => readerRow(r.node, writer, readers[i]));
 }
 
 export function readerTable(rows: ReaderRow[]): string[] {

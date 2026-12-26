@@ -9,6 +9,7 @@ import type { ExtensionHooks } from "../../../domain/types";
 import { backupDestination,backupFiles,backupInstallScript } from "./backups";
 import { postgresAlertRules,postgresDiagnostics,postgresHealthFiles,postgresHealthInstall } from "./health";
 import { postgresEntrypoint,postgresInit } from "./init";
+import { assertWriterData } from "./lost-writer";
 import { postgresMove } from "./move";
 import { pgbackrestConfig,postgresDockerfile,postgresImage } from "./pgbackrest";
 import { assertWalFits,planReaders,readerSatellites,readersOf,validateReaders,writerSetup } from "./readers";
@@ -122,8 +123,9 @@ chmod 0400 ${conf}`;
     },
     satellites: readerSatellites,
     satelliteOutput: { name: "readUrl", hint: node => `Add a reader on ${node === "master" ? "a worker" : node} to spec.readers and deploy it, or bind to appUrl, the writer` },
-    plan: planReaders,
+    plan: async (c, before) => [...await assertWriterData(c), ...await planReaders(c, before)],
     async beforeUpload(c) {
+      for (const line of await assertWriterData(c)) console.warn(line);
       if (readersOf(c).length) await assertWalFits(c);
       if (c.extensions.postgres?.backup && !c.extensions.postgres.backup.destination)
         await provisionBackupStorage(c, true);

@@ -75,17 +75,26 @@ function satelliteAddress(c: Config, bindings: Bindings, key: string, node: stri
   throw new CliError('E_NOT_EXPOSED', `${app} on ${node} binds to ${ref.extension}.${ref.output}, but ${ref.extension} has nothing there to connect to. ${ext.stateful!.satelliteOutput!.hint(node)}`, {exit: 2});
 }
 // Replicas on the master keep the address they were deployed with. Refuses to drop
-// the satellite they read from, and says which Apps move when another comes first.
-export function movedSatellites(before: Config, after: Config, name: string): string[] {
-  const first = (c: Config) => extensionFor(c, name)?.stateful?.satellites?.(c)[0]?.node;
-  const old = first(before), now = first(after);
-  if (!old || !now || old === now) return [];
+// a satellite they read from, and says which Apps move when another comes first.
+export async function movedSatellites(before: Config, after: Config, name: string): Promise<string[]> {
+  const nodes = (c: Config) => (extensionFor(c, name)?.stateful?.satellites?.(c) ?? []).map(s => s.node);
+  const old = nodes(before), now = nodes(after), gone = old.filter(node => !now.includes(node));
   const users = after.apps.filter(a => placementOf(a).master && Object.values(a.bindings).some(ref => keyOf(ref.extension, after) === name && toSatellite(after, ref))).map(a => a.name);
-  if (!users.length) return [];
-  if (extensionFor(after, name)!.stateful!.satellites!(after).some(s => s.node === old))
-    return [`${users.join(', ')} on the master still connect to ${old}; deploy ${users.length === 1 ? 'it' : 'them'} again to use ${now}.`];
-  throw new CliError('E_NODE_IN_USE', `${users.join(', ')} on the master connect to the copy of ${name} on ${old}, which this file drops; nothing was changed`,
-    {exit: 3, details: {apps: users}, hint: `Put ${now} first and keep ${old}, deploy ${name}, deploy ${users.join(' and ')} again, then drop ${old}`});
+  if (!old.length || !now.length || !users.length) return [];
+  // The file does not say which one a running container uses: an App may not have
+  // been deployed since the order changed. Only its environment does.
+  const port = exposedPort(before, name);
+  const reads = gone.length && port !== undefined ? (await bindingOperations.remote(before, `set -euo pipefail
+${users.flatMap(app => gone.map(node => `for id in $(docker ps -q --filter ${quote(`label=io.2server.owner=${before.name}`)} --filter ${quote(`label=io.2server.app=${app}`)}); do
+  if docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$id" | grep -F ${quote(`@${findNode(before, node).address}:${port}`)} >/dev/null; then echo ${quote(`${app} ${node}`)}; fi
+done`)).join('\n')}`)).trim().split('\n').filter(Boolean).map(line => line.split(' ') as [string, string]) : [];
+  if (reads.length) {
+    const apps = [...new Set(reads.map(([app]) => app))], from = [...new Set(reads.map(([, node]) => node))].join(', ');
+    throw new CliError('E_NODE_IN_USE', `${apps.join(', ')} on the master connect to the copy of ${name} on ${from}, which this file drops; nothing was changed`,
+      {exit: 3, details: {apps}, hint: `Put ${now[0]} first and keep ${from}, deploy ${name}, deploy ${apps.join(' and ')} again, then drop ${from}`});
+  }
+  return old[0] === now[0] || !now.includes(old[0]!) ? []
+    : [`${users.join(', ')} on the master still connect to ${old[0]}; deploy ${users.length === 1 ? 'it' : 'them'} again to use ${now[0]}.`];
 }
 // The port a binding connects to from a worker, on the master's cluster address.
 function clusterAddress(c: Config, bindings: Bindings, key: string, node: string, app = key): {host: string; port: number} {

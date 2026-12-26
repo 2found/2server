@@ -3,6 +3,7 @@ import type { Config } from "../../../../config/application/config";
 import { extensionProject,extensionRoot } from "../../../application/stateful";
 import { instanceName } from '../../../domain/instance';
 import type { StatefulMove } from "../../../domain/types";
+import { writerCluster } from "./readers";
 import { backupDestination } from "./backup-policy";
 import { s3Service } from "./s3";
 
@@ -26,7 +27,7 @@ export const postgresMove = {
   timers: c => ["metrics", "backup", "restore-check"].map(t => `${extensionProject(c, "postgres")}-${t}.timer`),
   // A checkpoint while it still serves leaves little to flush at shutdown.
   settle: c => psql(c, "-qc CHECKPOINT"),
-  beforeStart: c => `cluster=${quote(`${c.extensions.postgres!.dataPath}/18/docker`)}
+  beforeStart: c => `cluster=${quote(writerCluster(c))}
 test -f "$cluster/PG_VERSION"
 touch "$cluster/standby.signal"
 chown --reference="$cluster/PG_VERSION" "$cluster/standby.signal"

@@ -165,7 +165,7 @@ package registry. Schedule reloads with client reconnection in mind.
 2srv delete recovery investigate -f server.local.json --apply
 ```
 
-`get postgres` returns pgBackRest backup inventory/status. `--id` optionally
+`get postgres` and `app postgres backups` return the pgBackRest inventory and status. `--id` optionally
 selects a pgBackRest label. `--target-time` accepts an ISO UTC timestamp with `Z`.
 Without a target time, restore stops at consistency at the end of the selected
 backup; it does not mean replay every subsequently archived transaction.
@@ -192,6 +192,7 @@ backup/deployment operations and can add IO load on this single VM.
 SHA-256 completion files. Their managed prefix is `postgres/`. Recover with:
 
 ```bash
+2srv app postgres backups -f server.local.json   # finished dumps, newest first: id and size
 2srv app postgres restore -f server.local.json --id DUMP_BACKUP_ID \
   --database restored_app --apply
 ```
@@ -244,9 +245,10 @@ If a worker in the file does not answer, the deploy stops before it changes anyt
 Bind a second variable to the output `readUrl`:
 
 ```yaml
-bindings:
-  DATABASE_URL: {app: postgres, output: appUrl}
-  READ_URL: {app: postgres, output: readUrl}
+spec:
+  bindings:
+    DATABASE_URL: {app: postgres, output: appUrl}
+    READ_URL: {app: postgres, output: readUrl}
 ```
 
 An App replica on a worker connects to the reader on the same worker. A replica on the master connects to
@@ -285,7 +287,7 @@ readers, and can make a copy fail because WAL is removed while it starts.
 | `connecting`, `stopped` | runs without a connection, or does not run | look at the container on that worker, then deploy the file again |
 | `unreachable` | the worker does not answer (for about a minute it can still show as `streaming`, with a note) | repair the worker, or take the reader out of the file |
 | `lost` | the WAL it needs is gone | `reseed` |
-| `diverged` | has changes the writer never had, for example after a server move was rolled back | `reseed` |
+| `diverged` | has data the writer does not have, for example after a server move was rolled back, or because the writer lost its data | make sure you do not need that data, then `reseed`; otherwise [rebuild the writer](#rebuild-the-writer-from-a-reader) |
 | `no-writer` | the writer does not run | repair the writer, or [rebuild it](#rebuild-the-writer-from-a-reader) |
 
 With monitoring installed, two alerts cover this: `PostgreSQLReaderLagging` (more than 60 seconds behind
@@ -309,6 +311,7 @@ its own. If you have pgBackRest, compare with a [restore](#inspect-restore-and-v
 $ 2srv app postgres promote-reader --node worker-1
 Rebuild the writer on master from worker-1.
 Last change on worker-1: 2027-02-02T10:14:55Z. Later writes, if any, are lost.
+The data is then copied to worker-2 again, over what is there.
 The failed data directory is kept as /opt/2server/data/postgres.failed-20270202.
 Nothing changed. Pass --apply to run it.
 ```
@@ -324,6 +327,17 @@ master first with `docker stop`. With `--apply`, the command:
 Apps use the same `appUrl` as before. If the copy fails, the old directory goes back to its place. If the
 backup or a reader fails afterwards, the writer stays up and the command names what to run next. Delete
 the `.failed-` directory yourself once you no longer need it; it takes as much disk as before.
+
+The other readers are compared first. If one of them has newer data, the preview names it and `--apply`
+refuses the older one. A reader that does not answer cannot be compared; it is left as it is until you run
+`reseed` for it.
+
+If the data directory is gone, plan and deploy refuse to start an empty writer while a reader still has a
+copy (`E_CONFIRM`), and name the `promote-reader` command. On a master that was set up again, deploy the App
+file first: promotion needs its release. That writer starts empty, and a reader with the old data is not
+overwritten, by a deploy (`E_PARTIAL`) or by `reseed` (`E_CONFIRM`). Then stop the empty writer on the master
+with `docker stop` and run `promote-reader`. If you do not need the old copy, delete the directory named in
+the message on the worker instead.
 
 ## Statement statistics
 

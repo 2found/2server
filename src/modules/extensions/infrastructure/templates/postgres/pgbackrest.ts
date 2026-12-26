@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { usageError } from "../../../../../shared/domain/codes";
 import { quote } from "../../../../../shared/infrastructure/process";
 import type { Config } from "../../../../config/application/config";
 import { extensionProject,extensionRoot } from '../../../application/stateful';
@@ -90,11 +91,11 @@ export type PhysicalRecovery = { name: string; targetTime?: string; id?: string;
 export function physicalRestoreScript(c: Config, options: PhysicalRecovery) {
   if (c.extensions.postgres?.backup?.engine !== "pgbackrest")
     throw new Error("Physical recovery requires backup.engine=pgbackrest");
-  if (!/^[a-z][a-z0-9-]{0,31}$/.test(options.name)) throw new Error("Recovery requires a safe --recovery name (max 32 characters)");
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(options.name)) throw usageError("Recovery requires a safe --recovery name (max 32 characters)");
   if (options.id && !/^\d{8}-\d{6}F(?:_\d{8}-\d{6}[DI])?$/.test(options.id))
-    throw new Error("Invalid pgBackRest backup label");
+    throw usageError("Invalid pgBackRest backup label", `Labels: 2srv app ${instanceName(c,"postgres")} backups`);
   if (options.targetTime && (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?Z$/.test(options.targetTime) || !Number.isFinite(Date.parse(options.targetTime)) || new Date(options.targetTime).toISOString().slice(0, 19) !== options.targetTime.slice(0, 19)))
-    throw new Error("PITR --target-time must be an ISO UTC timestamp");
+    throw usageError("PITR --target-time must be an ISO UTC timestamp");
   const ctr = `${extensionProject(c,"recovery")}-${options.name}`;
   const pg = `${extensionProject(c,"postgres")}`;
   const image = postgresImage(c);
@@ -160,7 +161,7 @@ trap - EXIT
 }
 
 export function removeRecoveryScript(c: Config, name: string) {
-  if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) throw new Error("Invalid recovery name");
+  if (!/^[a-z][a-z0-9-]{0,31}$/.test(name)) throw usageError("Invalid recovery name");
   const ctr = `${extensionProject(c,"recovery")}-${name}`;
   return `set -euo pipefail
 exec 7>/var/lock/2server-extension-${instanceName(c,"postgres")}.lock

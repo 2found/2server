@@ -249,7 +249,6 @@ ${hooks.postInstall?.(c) ?? ""}
   await satellites?.rollOut(); // Last: when one fails, everything on the master is done.
 }
 export async function removeStateful(c: Config, ext: Extension) {
-  await removeSatellites(c, ext);
   await remote(
     c,
     `set -euo pipefail
@@ -265,4 +264,6 @@ touch ${extensionRoot(ext.name)}/retired
 # Retain data, secrets, backups and release bundles for recovery.
 `,
   );
+  // Last: a removal that the master refuses must not have deleted their data.
+  await removeSatellites(c, ext);
 }

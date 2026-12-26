@@ -3,13 +3,15 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { bindingOperations, assertBindingsReady, movedSatellites, resolveBindings } from '../src/modules/extensions/application/bindings';
+import { deployAll } from '../src/modules/extensions/application/deploy';
 import { configSchema, type Config } from '../src/modules/config/application/config';
 import { extensionFor } from '../src/modules/extensions/application/registry';
-import { openSatellites, removeSatellites, satelliteOperations } from '../src/modules/extensions/application/satellites';
-import { statefulFiles } from '../src/modules/extensions/application/stateful';
+import { openSatellites, removeSatellites, SatelliteFailure, satelliteOperations } from '../src/modules/extensions/application/satellites';
+import { removeStateful, statefulFiles } from '../src/modules/extensions/application/stateful';
 import { run as postgresCommand } from '../src/modules/extensions/infrastructure/templates/postgres/cli';
 import { readerRow, readerTable, type SlotFacts, type WriterFacts } from '../src/modules/extensions/infrastructure/templates/postgres/reader-status';
 import { planReaders, readerOperations } from '../src/modules/extensions/infrastructure/templates/postgres/readers';
+import { assertWriterData } from '../src/modules/extensions/infrastructure/templates/postgres/lost-writer';
 import { postgresHooks } from '../src/modules/extensions/infrastructure/templates/postgres/hooks';
 import { nodeStatuses } from '../src/modules/cluster/application/nodes';
 import { clusterOperations } from '../src/modules/cluster/application/operations';
@@ -123,20 +125,20 @@ test('a worker that does not answer stops the deploy before anything changes', a
 test('a deploy installs its readers and removes those it no longer has', async () => {
   const c = parse(postgres({ readers })), log: string[] = [];
   captured();
-  const facts = `${'a'.repeat(64)}\n1048576\nmax_connections=250\nmax_wal_senders=10\n`;
+  const facts = `${'a'.repeat(64)}\n1048576\n7001\nmax_connections=250\nmax_wal_senders=10\n`;
   readerOperations.remote = async () => facts;
   let uploaded: Record<string, string> = {};
   satelliteOperations.upload = async (host, files, release) => { uploaded = files; log.push(`upload ${hostOf(host)} ${release.replace(/[^/]+$/, 'ID')}`); };
   satelliteOperations.remote = async (host, script) => {
-    if (script.startsWith('cat ')) return '["worker-1","worker-2","worker-gone"]';
-    if (script.includes("satellites.json'.next")) { log.push(`record ${/\[.*?\]/.exec(script)![0]}`); return ''; }
+    if (script.startsWith('cat ')) return '{"worker-1":true,"worker-2":true,"worker-gone":true}';
+    if (script.includes("satellites.json'.next")) { log.push(`record ${/\{".*?\}/.exec(script)![0]}`); return ''; }
     if (script.includes('pg_basebackup')) { log.push(`install ${hostOf(host)}${script.includes('fresh=1') ? ' fresh' : ''}`); return 'copied 1 MB, streaming\n'; }
     if (script.includes('rm -rf --one-file-system')) log.push(`remove ${hostOf(host)}`);
     expect(script).toContain('/opt/2server/node.json');
     return '';
   };
   await (await openSatellites(c, extensionFor(c, 'db')!))!.rollOut();
-  expect(log).toEqual(['remove 198.51.100.3', 'record ["worker-1"]', 'upload 198.51.100.2 /opt/2server/extensions/db-reader/releases/ID', 'install 198.51.100.2']);
+  expect(log).toEqual(['remove 198.51.100.3', 'record {"worker-1":true}', 'upload 198.51.100.2 /opt/2server/extensions/db-reader/releases/ID', 'install 198.51.100.2']);
   const service = JSON.parse(uploaded['compose.json']!).services['two-prod-db-reader'];
   expect(service.ports).toEqual(['10.213.0.2:5432:5432']);
   expect(service.command).toContain('max_connections=250');
@@ -145,35 +147,92 @@ test('a deploy installs its readers and removes those it no longer has', async (
   expect(uploaded['replication.pgpass']).toContain('a'.repeat(64));
   expect(uploaded['compose.json']).not.toContain('a'.repeat(64));
   // Nothing of the master's own secrets goes to a worker.
-  expect(Object.keys(uploaded).sort()).toEqual(['compose.json', 'entrypoint.sh', 'replication.pgpass', 'writer-bytes']);
+  expect(Object.keys(uploaded).sort()).toEqual(['compose.json', 'entrypoint.sh', 'replication.pgpass', 'writer-bytes', 'writer-id']);
 });
 
 test('a reader the App did not have is copied, whatever an earlier one left on that worker', async () => {
   const c = parse(postgres({ readers })), installs: string[] = [];
   captured();
-  readerOperations.remote = async () => `${'a'.repeat(64)}\n1\n`;
+  readerOperations.remote = async () => `${'a'.repeat(64)}\n1\n7001\n`;
   satelliteOperations.upload = async () => {};
-  satelliteOperations.remote = async (_host, script) => { if (script.startsWith('cat ')) return '[]'; if (script.includes('pg_basebackup')) installs.push(script); return 'copied'; };
+  satelliteOperations.remote = async (_host, script) => { if (script.startsWith('cat ')) return '{}'; if (script.includes('pg_basebackup')) installs.push(script); return 'copied'; };
   await (await openSatellites(c, extensionFor(c, 'db')!))!.rollOut();
   expect(installs).toHaveLength(1);
   expect(installs[0]).toContain('fresh=1');
 });
 
-test('Apps on the master keep the first reader until they are deployed again', () => {
+test('a first copy that failed starts from nothing again, on a slot of its own time', async () => {
+  const c = parse(postgres({ readers: [...readers, { node: 'worker-2' }] })), log: string[] = [];
+  captured();
+  let saved = '{}', broken = true;
+  readerOperations.remote = async () => `${'a'.repeat(64)}\n1\n7001\n`;
+  satelliteOperations.upload = async () => {};
+  satelliteOperations.remote = async (host, script) => {
+    if (script.startsWith('cat ')) return saved;
+    if (script.includes("satellites.json'.next")) { saved = /\{".*?\}/.exec(script)![0]; return ''; }
+    if (script.includes('pg_create_physical_replication_slot')) log.push(`slot for ${/slot_name = 'two_reader_(\w+)'/.exec(script)![1]}`);
+    if (script.includes('pg_basebackup')) {
+      log.push(`${hostOf(host)}${script.includes('fresh=1') ? ' fresh' : ''}`);
+      if (broken && hostOf(host).endsWith('.2')) throw new Error('not enough free disk');
+    }
+    return 'copied';
+  };
+  const deploy = async () => (await openSatellites(c, extensionFor(c, 'db')!))!.rollOut();
+  expect((await failure(deploy())).code).toBe('E_PARTIAL');
+  expect(JSON.parse(saved)).toEqual({ 'worker-1': false, 'worker-2': true });
+  broken = false;
+  await deploy();
+  expect(JSON.parse(saved)).toEqual({ 'worker-1': true, 'worker-2': true });
+  expect(log).toEqual(['slot for worker_1', '198.51.100.2 fresh', 'slot for worker_2', '198.51.100.3 fresh', 'slot for worker_1', '198.51.100.2 fresh', '198.51.100.3']);
+});
+
+test('an App whose readers failed does not keep the others from their deploy', async () => {
+  const other = { template: 'redis', spec: { passwordEnv: 'REDIS_PASSWORD' }, secrets: { REDIS_PASSWORD: { provider: 'vm', key: 'REDIS_PASSWORD' } } };
+  setVmSecrets({ db: secrets, cache: { REDIS_PASSWORD: 'redis-'.repeat(6) } });
+  const c = parse(postgres({ readers }), { extensionApps: { db: postgres({ readers }), cache: other } }), db = extensionFor(c, 'db')!, cache = extensionFor(c, 'cache')!;
+  const deployed: string[] = [], stub = (ext: object, deploy: () => Promise<void>) => ({ ...ext, stateful: undefined, deploy }) as never;
+  const error = await failure(deployAll(c, [
+    stub(db, async () => { throw new SatelliteFailure([{ app: 'db', node: 'worker-1', reason: 'not enough free disk' }]); }),
+    stub(cache, async () => { deployed.push('cache'); })]));
+  expect([error.code, error.options.exit, error.message]).toEqual(['E_PARTIAL', 5, 'db runs on the master, but not everywhere: worker-1: not enough free disk']);
+  expect(deployed).toEqual(['cache']);
+});
+
+test('Apps on the master keep the reader they were deployed with', async () => {
   const two = [...readers, { node: 'worker-2' }], apps = [app()];
   const both = parse(postgres({ readers: two }), { apps }), swapped = parse(postgres({ readers: [two[1], two[0]] }), { apps }), last = parse(postgres({ readers: [two[1]] }), { apps });
-  expect(movedSatellites(both, both, 'db')).toEqual([]);
-  expect(movedSatellites(both, swapped, 'db')).toEqual(['api on the master still connect to worker-1; deploy it again to use worker-2.']);
-  expect(movedSatellites(swapped, last, 'db')).toEqual([]);
-  expect(movedSatellites(parse(postgres({ readers: two })), parse(postgres({ readers: [two[1]] })), 'db')).toEqual([]);
-  expect(() => movedSatellites(both, last, 'db')).toThrow('api on the master connect to the copy of db on worker-1, which this file drops; nothing was changed');
+  let reads = '', asked = '';
+  bindingOperations.remote = async (_host, script) => { asked = script; return reads; };
+  expect(await movedSatellites(both, both, 'db')).toEqual([]);
+  expect(await movedSatellites(both, swapped, 'db')).toEqual(['api on the master still connect to worker-1; deploy it again to use worker-2.']);
+  expect(await movedSatellites(parse(postgres({ readers: two })), parse(postgres({ readers: [two[1]] })), 'db')).toEqual([]);
+  expect(asked).toBe('');
+  // The running container says which reader it uses, also when the file already names another one first.
+  expect(await movedSatellites(swapped, last, 'db')).toEqual([]);
+  expect(asked).toContain("'@10.213.0.2:5432'");
+  reads = 'api worker-1\n';
+  for (const before of [both, swapped]) {
+    const error = await failure(movedSatellites(before, last, 'db'));
+    expect([error.code, error.message]).toEqual(['E_NODE_IN_USE', 'api on the master connect to the copy of db on worker-1, which this file drops; nothing was changed']);
+  }
+});
+
+test('deleting the App deletes the readers only after the master agreed', async () => {
+  const c = parse(postgres({ readers })), log: string[] = [];
+  captured();
+  satelliteOperations.remote = async (_host, script) => { log.push(script.startsWith('cat ') ? 'read' : 'satellite'); return '{}'; };
+  // No SSH here: the master cannot be asked, so it did not agree.
+  const spawn = Bun.spawn;
+  Bun.spawn = (() => { throw new Error('the lock is held'); }) as never;
+  try { expect((await failure(removeStateful(c, extensionFor(c, 'db')!))).message).toContain('the lock is held'); } finally { Bun.spawn = spawn; }
+  expect(log).toEqual([]);
 });
 
 test('a reseed that fails before the copy starts the old reader again', async () => {
   const c = ctx(parse(postgres({ readers }))), done: string[] = [];
   captured();
-  satelliteOperations.remote = async (_host, script) => { done.push(/docker (stop|start|rm)/.exec(script)?.[0] ?? '?'); return ''; };
-  readerOperations.remote = async (_host, script) => { if (script.includes('json_build_object')) return '{"running":true}'; throw new Error('the lock is held'); };
+  satelliteOperations.remote = async (_host, script) => { if (script.includes('pg_create_physical_replication_slot')) throw new Error('the lock is held'); const step = /docker (stop|start|rm)/.exec(script)?.[0]; if (step) done.push(step); return '{"running":false}'; };
+  readerOperations.remote = async (_host, script) => { return '{"running":true}'; };
   expect((await failure(postgresCommand(c, 'reseed', ['--node', 'worker-1', '--apply']))).code).toBe('E_PARTIAL');
   expect(done).toEqual(['docker stop', 'docker start']);
 });
@@ -190,7 +249,7 @@ test('reading the state never waits for a copy that holds the lock', async () =>
 
 test('a dead worker does not keep the App from dropping its reader', async () => {
   const c = parse(postgres()), lines = captured();
-  satelliteOperations.remote = async (_host, script) => { if (script.includes('satellites.json')) return '["worker-1"]'; throw new Error('ssh exited 255'); };
+  satelliteOperations.remote = async (_host, script) => { if (script.includes('satellites.json')) return '{"worker-1":true}'; throw new Error('ssh exited 255'); };
   await (await openSatellites(c, extensionFor(c, 'db')!))!.rollOut();
   await removeSatellites(c, extensionFor(c, 'db')!);
   expect(lines.join('\n')).toContain('worker-1: two-prod-db-reader could not be removed');
@@ -198,9 +257,9 @@ test('a dead worker does not keep the App from dropping its reader', async () =>
 
 test('a reader that fails leaves the App deployed and says so', async () => {
   const c = parse(postgres({ readers }));
-  readerOperations.remote = async () => `${'a'.repeat(64)}\n1\n`;
+  readerOperations.remote = async () => `${'a'.repeat(64)}\n1\n7001\n`;
   satelliteOperations.upload = async () => {};
-  satelliteOperations.remote = async (_host, script) => { if (script.includes('satellites.json')) return '[]'; if (script.includes('pg_basebackup')) throw new Error('not enough free disk'); return ''; };
+  satelliteOperations.remote = async (_host, script) => { if (script.includes('satellites.json')) return '{}'; if (script.includes('pg_basebackup')) throw new Error('not enough free disk'); return ''; };
   const error = await failure((await openSatellites(c, extensionFor(c, 'db')!))!.rollOut());
   expect([error.code, error.options.exit, error.message]).toEqual(['E_PARTIAL', 5, expect.stringContaining('worker-1: not enough free disk')]);
 });
@@ -221,7 +280,7 @@ test('the server records what runs on the master when a reader fails, and nothin
     fileOperations.deployExtension = async () => { throw new Error('readiness failed'); };
     expect((await deploy()).message).toContain('readiness failed');
     expect(await saved()).toBeUndefined();
-    fileOperations.deployExtension = async () => { throw new CliError('E_PARTIAL', 'db runs on the master, but not everywhere', { exit: 5 }); };
+    fileOperations.deployExtension = async () => { throw new SatelliteFailure([{ app: 'db', node: 'worker-1', reason: 'no disk' }]); };
     expect((await deploy()).code).toBe('E_PARTIAL');
     expect(await saved()).toMatchObject([{ node: 'worker-1' }]);
   } finally { Object.assign(fileOperations, operations); await rm(dir, { recursive: true, force: true }); }
@@ -270,7 +329,9 @@ test('the state of a reader', () => {
   expect(row(writer(undefined), up).state).toBe('lost');
   // After a server move was rolled back it is on a timeline the writer never had.
   expect(row(writer(slot(gone)), { ...up, timeline: 2 }).state).toBe('diverged');
-  expect(row({ running: false }, up)).toMatchObject({ state: 'no-writer', slot: 'unknown' });
+  expect(row({ running: false }, { ...up, lastChange: '2027-02-02T10:14:55Z' })).toMatchObject({ state: 'no-writer', slot: 'unknown', note: 'the writer does not run; last change here 2027-02-02T10:14:55Z' });
+  // The writer started empty: it is far ahead of nothing, and still another database.
+  expect(row(writer(slot(gone), { system: '2', lsn: 99 * seg }), { ...up, system: '1' })).toMatchObject({ state: 'diverged', note: expect.stringContaining('data the writer does not have') });
   expect(readerTable([row(writer(slot()), up), { ...row(writer(slot({ ...gone, walStatus: 'lost', restart: null })), up), node: 'worker-2' }])).toEqual([
     'NODE      STATE      LAG        WAL KEPT',
     'worker-1  streaming  0.2s, 0 B  16 MB',
@@ -281,7 +342,7 @@ test('the state of a reader', () => {
 test('promotion is refused while the writer runs, and shows what it would do when it is gone', async () => {
   const c = ctx(parse(postgres({ readers }))), lines = captured(), scripts: string[] = [];
   readerOperations.remote = async (_host, script) => { scripts.push(script); return script.includes('.failed-') ? '{"failed":"/opt/2server/data/db.failed-20270202","freeBytes":99999999}' : 'true\n'; };
-  satelliteOperations.remote = async (_host, script) => { scripts.push(script); return script.includes('json_build_object') ? JSON.stringify({ ...up, lastChange: '2027-02-02T10:14:55Z' }) : '1000\n'; };
+  satelliteOperations.remote = async (_host, script) => { scripts.push(script); return script.includes('replication.pgpass') ? `*:*:*:two_replicator:${'b'.repeat(64)}\n` : script.includes('json_build_object') ? JSON.stringify({ ...up, lastChange: '2027-02-02T10:14:55Z' }) : '1000\n'; };
   const error = await failure(postgresCommand(c, 'promote-reader', ['--node', 'worker-1', '--apply']));
   expect([error.code, error.options.exit, error.message]).toEqual(['E_CONFIRM', 3, 'the writer is running; promotion is for a writer that is gone']);
   expect(scripts).toHaveLength(1);
@@ -307,7 +368,7 @@ test('reseed needs a configured reader and a running writer', async () => {
   const c = ctx(parse(postgres({ readers })));
   expect((await failure(postgresCommand(c, 'reseed', ['--apply']))).code).toBe('E_USAGE');
   expect((await failure(postgresCommand(c, 'reseed', ['--node', 'worker-2', '--apply']))).code).toBe('E_UNKNOWN_NODE');
-  readerOperations.remote = async () => '{"running":false}';
+  satelliteOperations.remote = readerOperations.remote = async () => '{"running":false}';
   expect((await failure(postgresCommand(c, 'reseed', ['--node', 'worker-1', '--apply']))).message).toContain('nothing to copy from');
   await expect(postgresCommand(c, 'readers', ['--apply'])).rejects.toThrow('option');
 });
@@ -330,4 +391,60 @@ test('a node with a reader is neither removed nor replaced, and its status lists
   expect(changed).toEqual([]);
   const statuses = await nodeStatuses(c);
   expect(statuses.map(n => n.templates)).toEqual([[{ name: 'db', container: 'two-prod-db', state: 'running' }], [{ name: 'db', container: 'two-prod-db-reader', state: 'running' }], undefined]);
+});
+
+test('a deploy does not start an empty writer while a reader still has the data', async () => {
+  const c = ctx(parse(postgres({ readers }))), asked: string[] = [];
+  let state = 'lost', held = 'copy';
+  satelliteOperations.remote = async (host, script) => { if (script.includes('satellites.json')) return '{"worker-2":true}'; asked.push(hostOf(host)); return held; };
+  readerOperations.remote = async () => state;
+  const error = await failure(assertWriterData(c));
+  expect([error.code, error.options.exit, error.message]).toEqual(['E_CONFIRM', 3, 'the data of db is gone from the master, and the reader on worker-1, worker-2 still has a copy; nothing was changed']);
+  expect(error.options.hint).toContain('2srv app db promote-reader --node worker-1');
+  expect(asked).toEqual(['198.51.100.2', '198.51.100.3']);
+  // Both the plan and the deploy ask.
+  expect((await failure(postgresHooks.stateful.plan(c, {}))).code).toBe('E_CONFIRM');
+  expect((await failure(postgresHooks.stateful.beforeUpload(c))).code).toBe('E_CONFIRM');
+  // A master that was set up again has nothing to promote with yet.
+  state = 'new';
+  expect((await assertWriterData(c)).join()).toContain('docker stop two-prod-db on the master, then 2srv app db promote-reader --node worker-1');
+  held = '';
+  expect(await assertWriterData(c)).toEqual([]);
+  held = 'copy'; state = 'present'; asked.length = 0;
+  expect(await assertWriterData(c)).toEqual([]);
+  expect(asked).toEqual([]);
+});
+
+test('promotion names a reader that has more, refuses the older one, and leaves what it could not compare', async () => {
+  const c = ctx(parse(postgres({ readers: [...readers, { node: 'worker-2' }] }))), lines = captured(), scripts: string[] = [];
+  const facts: Record<string, object> = { '198.51.100.2': { ...up, lastChange: '2027-02-02T10:14:55Z' }, '198.51.100.3': { ...up, received: 11 * seg, lastChange: '2027-02-02T10:14:57Z' } };
+  readerOperations.remote = async (_host, script) => { scripts.push(script); return script.startsWith('docker inspect') ? 'false\n' : '{"failed":null,"freeBytes":99999999}'; };
+  satelliteOperations.remote = async (host, script) => { if (script.includes('json_build_object')) return JSON.stringify(facts[hostOf(host)]); return script.includes('replication.pgpass') ? `*:*:*:two_replicator:${'b'.repeat(64)}\n` : '1000\n'; };
+  await postgresCommand(c, 'promote-reader', ['--node', 'worker-1']);
+  expect(lines.join('\n')).toContain('The reader on worker-2 has newer data: its last change is 2027-02-02T10:14:57Z.');
+  expect(lines.join('\n')).toContain('Use the newer one: 2srv app db promote-reader --node worker-2');
+  const error = await failure(postgresCommand(c, 'promote-reader', ['--node', 'worker-1', '--apply']));
+  expect([error.code, error.message]).toEqual(['E_CONFIRM', expect.stringContaining('Promoting worker-1 would delete it; nothing was changed')]);
+  expect(scripts.join()).not.toContain('pg_basebackup');
+  lines.length = 0;
+  await postgresCommand(c, 'promote-reader', ['--node', 'worker-2']);
+  expect(lines.join('\n')).toContain('The data is then copied to worker-1 again, over what is there.');
+  // A stopped one may have more too: nothing overwrites it unasked.
+  facts['198.51.100.2'] = { running: false }; lines.length = 0;
+  await postgresCommand(c, 'promote-reader', ['--node', 'worker-2']);
+  expect(lines.join('\n')).toContain('The reader on worker-1 does not answer, so it could not be compared.');
+  const partial = await failure(postgresCommand(c, 'promote-reader', ['--node', 'worker-2', '--apply']));
+  expect([partial.code, partial.message, partial.options.hint]).toEqual(['E_PARTIAL', expect.stringContaining('worker-1 was left as it is'), expect.stringContaining('reseed --node worker-1 --apply')]);
+});
+
+test('reseed refuses a reader of another database and says when changes are deleted', async () => {
+  const c = ctx(parse(postgres({ readers }))), lines = captured();
+  let system = '1';
+  readerOperations.remote = async (_host, script) => script.includes('json_build_object') ? JSON.stringify(writer(slot(gone), { system: '2' })) : '9000 0 1000\n';
+  satelliteOperations.remote = async () => JSON.stringify({ ...up, system, lsn: 12 * seg });
+  const error = await failure(postgresCommand(c, 'reseed', ['--node', 'worker-1']));
+  expect([error.code, error.options.hint]).toEqual(['E_CONFIRM', expect.stringContaining('promote-reader --node worker-1')]);
+  system = '2';
+  await postgresCommand(c, 'reseed', ['--node', 'worker-1']);
+  expect(lines.join('\n')).toContain('has changes that the writer does not have. They are deleted.');
 });

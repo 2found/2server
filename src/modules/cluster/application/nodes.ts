@@ -23,7 +23,7 @@ export const linkDownAfterSeconds = 180;
 export const linkDown = (handshakeSecondsAgo: number | undefined) => handshakeSecondsAgo === undefined || handshakeSecondsAgo > linkDownAfterSeconds;
 
 interface Container { owner: string; app: string; generation: string; name: string; state: string }
-// Templates and services run on the master only and have no replicas to count,
+// Templates and services have no replicas to count, and their own container is on the master,
 // so each of their containers is listed with its state instead.
 function templateContainers(c: Config, found: Container[]): NonNullable<NodeStatus['templates']> {
   return enabledExtensions(c).flatMap(e => {
@@ -37,9 +37,10 @@ function templateContainers(c: Config, found: Container[]): NonNullable<NodeStat
   });
 }
 // What a template App runs beside its master container: one per node.
-function satelliteContainers(c: Config, node: string, found: Container[]): NonNullable<NodeStatus['templates']> {
+// Without an answer from the node their state is unknown, not what they are.
+function satelliteContainers(c: Config, node: string, found?: Container[]): NonNullable<NodeStatus['templates']> {
   return enabledExtensions(c).flatMap(e => (e.stateful?.satellites?.(c) ?? []).filter(s => s.node === node)
-    .map(s => ({name: e.name, container: s.project, state: found.find(x => x.name === s.project)?.state ?? 'missing'})));
+    .map(s => ({name: e.name, container: s.project, state: found ? found.find(x => x.name === s.project)?.state ?? 'missing' : 'unknown'})));
 }
 async function apps(c: Config, node: string, config: Config, guard: string, records: AppRecord[]): Promise<{apps: NodeStatus['apps']; reachable: boolean; problem?: string; templates?: NodeStatus['templates']}> {
   let problem: string | undefined, reachable = true, found: Container[] | undefined;
@@ -54,7 +55,7 @@ async function apps(c: Config, node: string, config: Config, guard: string, reco
   }
   // Templates and services carry no generation: they are not Apps with replicas.
   const names = new Set([...c.apps.map(a => a.name), ...records.map(r => r.app), ...(found ?? []).filter(x => x.owner === c.name && x.app && x.generation).map(x => x.app)]);
-  const templates = !found ? [] : node === 'master' ? templateContainers(c, found) : satelliteContainers(c, node, found);
+  const templates = node !== 'master' ? satelliteContainers(c, node, found) : found ? templateContainers(c, found) : [];
   return {reachable, ...(problem ? {problem} : {}), ...(templates.length ? {templates} : {}), apps: [...names].flatMap(name => {
     const app = c.apps.find(a => a.name === name), record = records.find(r => r.app === name);
     // An adopted container has no label until its first rollout, only its name.

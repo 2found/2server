@@ -1,3 +1,4 @@
+import { usageError } from "../../../../../shared/domain/codes";
 import { quote,remote } from "../../../../../shared/infrastructure/process";
 import type { Config } from "../../../../config/application/config";
 import { extensionProject,extensionRoot } from '../../../application/stateful';
@@ -89,20 +90,34 @@ install -m 644 ${extensionRoot("postgres",c)}/current/restore-check.timer /etc/s
 systemctl daemon-reload
 systemctl enable --now ${extensionProject(c,"postgres")}-restore-check.timer` : `systemctl disable --now ${extensionProject(c,"postgres")}-restore-check.timer 2>/dev/null || true`}`;
 }
+// The checksum is uploaded last, so a dump without one is not a finished backup.
+export function dumpInventoryScript(c: Config) {
+  return `set -euo pipefail
+umask 077
+test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+${transfer(c)}
+storage lsf --files-only --format sp --separator ' ' ${quote(storageRemote(c) + "/")}
+`;
+}
+export function dumpInventory(listing: string): { id: string; bytes: number }[] {
+  const files = new Map(listing.split("\n").map(line => { const [bytes, name = ""] = line.trim().split(" "); return [name, Number(bytes)] as const; }));
+  // An id starts with its UTC time: newest first.
+  return [...files].filter(([name]) => name.endsWith(".dump") && files.has(name.replace(/dump$/, "sha256")))
+    .map(([name, bytes]) => ({ id: name.slice(0, -".dump".length), bytes })).filter(b => backupId.test(b.id)).sort((a, b) => a.id < b.id ? 1 : -1);
+}
+const backupId = /^[0-9]{8}T[0-9]{6}Z-[a-f0-9-]{36}$/;
 export function restoreScript(c: Config, id: string, database: string) {
   const p = c.extensions.postgres;
   if (!p) throw new Error("PostgreSQL is not configured");
-  if (!/^[0-9]{8}T[0-9]{6}Z-[a-f0-9-]{36}$/.test(id))
-    throw new Error(
-      "Use a backup ID printed by backup postgres (without .dump)",
-    );
+  if (!backupId.test(id))
+    throw usageError("--id needs the id of a dump backup", `Ids: 2srv app ${instanceName(c,"postgres")} backups`);
   if (
     !/^[a-z][a-z0-9_]{0,62}$/.test(database) ||
     [p.database, "postgres", "template0", "template1"].includes(database)
   )
-    throw new Error(
-      "Restore requires --database with a new, non-system database name",
-    );
+    throw usageError("Restore requires --database with a new, non-system database name");
   // Logical archives made before enabling PITR remain recoverable.
   const dest = storageRemote({ ...c, extensions: { ...c.extensions, postgres: {
     ...p, backup: p.backup ? { ...p.backup, engine: "dump" } : undefined,

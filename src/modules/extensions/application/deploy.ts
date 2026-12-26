@@ -10,6 +10,7 @@ enabledExtensions,
 extensionFor,
 withExtensionDomains,
 } from "./registry";
+import { SatelliteFailure,type FailedSatellite } from "./satellites";
 import { deployStateful,statefulFiles } from "./stateful";
 
 // Extension deploy orchestration. deployAll installs every enabled extension;
@@ -38,11 +39,16 @@ export async function deployAll(c: Config, selected = orderedExtensions(c)) {
   // Resolve every stateful secret before any SSH session starts.
   for (const ext of vm)
     if (ext.stateful) await statefulFiles(c, ext);
+  const failed: FailedSatellite[] = [];
   for (const ext of vm) {
     await assertBindingsReady(c, extensionBindings(c, ext));
-    if (ext.stateful) await deployStateful(c, ext);
-    else await ext.deploy!(c);
+    try { await (ext.stateful ? deployStateful(c, ext) : ext.deploy!(c)); }
+    catch (error) {
+      if (!(error instanceof SatelliteFailure)) throw error;
+      failed.push(...error.failed);
+    }
   }
+  if (failed.length) throw new SatelliteFailure(failed);
 }
 export async function deployExtensions(
   config: Config,
@@ -66,8 +72,11 @@ export async function deployExtensions(
   const plans = await ops.inspectDomains(cf, scoped);
   const auth = await ops.auth(c, state);
   await ops.preflightEdge(c);
-  await ops.deploy(c); // Includes internal readiness probes.
+  let partial: SatelliteFailure | undefined;
+  try { await ops.deploy(c); } // Includes internal readiness probes.
+  catch (error) { if (!(error instanceof SatelliteFailure)) throw error; partial = error; }
   await ops.reconcileDomains(scoped, state, cf, plans, auth, true);
+  if (partial) throw partial;
 }
 // Deploy one extension through `create|update|reload extension`. The manifest
 // remains complete for resolving bindings; the execution list selects exactly

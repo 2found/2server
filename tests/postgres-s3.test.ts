@@ -260,3 +260,38 @@ test('deploy checks the storage before the upload; a failed command asks it why'
   await postgresCommand(config({ destination: 's3://my-backups/prod', region: 'eu-west-1' }), 'backup', ['--apply']);
   expect(ran).toEqual(['backup']);
 });
+
+test('backups lists the finished dumps, newest first', async () => {
+  const c = config({ engine: 'dump', destination: 'gs://my-backups/prod' });
+  const old = '20261001T000000Z-12345678-1234-1234-1234-123456789abc', recent = old.replace('20261001', '20261002'), unfinished = old.replace('20261001', '20261003');
+  let listing = [`2097152 ${old}.dump`, `100 ${old}.sha256`, `5 ${unfinished}.dump`, '9 notes.dump', '9 notes.sha256', `100 ${recent}.sha256`, `3145728 ${recent}.dump`, ''].join('\n');
+  let script = '';
+  postgresCliOperations.remote = async (_c, body) => { script = body; return listing; };
+  const lines: string[] = [], log = console.log;
+  console.log = (...parts) => { lines.push(parts.join(' ')); };
+  try {
+    await postgresCommand(c, 'backups', []);
+    expect(lines).toEqual([`${recent}  3 MB`, `${old}  2 MB`]);
+    expect(script).toMatch(/storage lsf .*:my-backups\/prod\//);
+    listing = ''; lines.length = 0;
+    await postgresCommand(c, 'backups', []);
+    expect(lines.join()).toContain('backup --apply');
+  } finally { console.log = log; }
+});
+
+test('a wrong option is a usage error: exit 2, and nothing runs', async () => {
+  let ran = 0;
+  postgresCliOperations.remote = async () => { ran++; return ''; };
+  const dump = config({ engine: 'dump', destination: 'gs://my-backups/prod' }), physical = config({ engine: 'pgbackrest', destination: 'gs://my-backups/prod' });
+  for (const [c, command, args] of [
+    [dump, 'backups', ['--id', 'x']], [dump, 'backups', ['--apply']], [dump, 'backup', ['--apply', '--apply']], [dump, 'restore', ['--id']],
+    [dump, 'restore', ['--id', 'nope', '--database', 'again', '--apply']], [dump, 'restore', ['--recovery', 'x', '--apply']],
+    [physical, 'restore', ['--apply']], [physical, 'restore', ['--recovery', 'x', '--recovery', 'y']],
+    [physical, 'restore', ['--recovery', 'x', '--database', 'y']], [physical, 'restore', ['--recovery', 'x', '--id', 'nope']],
+    [physical, 'restore', ['--recovery', 'x', '--target-time', 'yesterday']], [physical, 'remove-recovery', ['--apply']],
+  ] as const) {
+    const error = await postgresCommand(c, command, [...args]).then(() => undefined, e => e);
+    expect([command, args, error?.code, error?.options?.exit]).toEqual([command, args, 'E_USAGE', 2]);
+  }
+  expect(ran).toBe(0);
+});

@@ -3,8 +3,8 @@ kind: ExtensionDefinition
 metadata: {name: postgres}
 commands:
   backup: {description: Create a backup, usage: '[--apply]'}
-  backups: {description: Inspect pgBackRest backup inventory, readOnly: true}
-  restore: {description: Restore to an isolated target, usage: '--recovery NAME [--target-time ISO_UTC] [--id LABEL] [--apply]'}
+  backups: {description: 'List backups: dump ids, or the pgBackRest inventory', readOnly: true}
+  restore: {description: 'Restore beside the live data: pgBackRest to a recovery container, a dump to a new database', usage: '--recovery NAME [--target-time ISO_UTC] [--id LABEL] [--apply] | --id BACKUP_ID --database NEW_NAME [--apply]'}
   check-backup: {description: Run an isolated restore drill, usage: '[--apply]'}
   recoveries: {description: List this app's recovery instances, readOnly: true}
   remove-recovery: {description: Delete an isolated recovery, usage: '--recovery NAME [--apply]'}

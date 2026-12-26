@@ -1,6 +1,6 @@
 // An App with replicas on workers: the CLI drives each step on every node while
 // the caller holds the App reservation. Caddy on the master switches once.
-import { CliError } from '../../../shared/domain/errors';
+import { CliError, reasonOf as reason } from '../../../shared/domain/errors';
 import type { Bindings } from '../../../shared/domain/schema';
 import { progress } from '../../../shared/cli/output';
 import { unhealthyHint } from '../../../shared/infrastructure/causes';
@@ -48,7 +48,6 @@ const sorted = (nodes: Record<string, number[]>) => Object.entries(nodes).sort((
 const last = (output: string) => output.trim().split('\n').at(-1) ?? '';
 const run = (target: Target, script: string) => placedOperations.remote(target.config, script);
 const step = (target: Target, a: App, body: string) => run(target, nodeScript(a, target.guard, body));
-const reason = (error: unknown) => error instanceof Error ? error.message : 'the step failed';
 
 // Before any change: each worker answers over SSH as the node the config names.
 async function assertReachable(c: Config, nodes: ClusterNode[]): Promise<void> {

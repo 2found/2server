@@ -52,6 +52,7 @@ export interface Satellite {
   project: string;                                         // compose project and container name
   root: string;                                            // instance directory on the worker
   files(): Promise<Record<string, string>>;                // may read secrets; asked only when applying
+  prepare?(): string;                                      // for the master, right before `install` replaces the data
   install: string;                                         // `$fresh` is 1 to replace its data; prints one line for the operator
   remove: string;                                          // also deletes the data it kept there
   status: string;                                          // read-only; prints one JSON object

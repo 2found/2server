@@ -149,6 +149,13 @@ integration('Postgres readers on real hosts', () => {
     const reseeded = await ok(['app', 'db', 'reseed', '--node', 'worker-1', '--apply']);
     expect(reseeded.out).toMatch(/worker-1: copied \d+ MB, streaming, lag [\d.]+s/);
     await caughtUp(w1);
+    // More WAL than the limit since the last checkpoint: the new slot must not start with it.
+    for (let i = 0; i < 5; i++) {
+      const end = await write("select max(pg_logical_emit_message(false, 'fill', repeat('x', 1000000))) from generate_series(1, 32)");
+      for (const h of [w1, w2]) await until('both follow', async () => await psql(h, reader, `select pg_last_wal_replay_lsn() >= '${end}'`) === 't');
+    }
+    await ok(['app', 'db', 'reseed', '--node', 'worker-1', '--apply']);
+    await caughtUp(w1);
   }), 600_000);
 
   test('a node with a reader is neither removed nor replaced', () => part('node refusals', async () => {
@@ -195,11 +202,17 @@ integration('Postgres readers on real hosts', () => {
     const promote = ['app', 'db', 'promote-reader', '--node', 'worker-1'];
     const refused = await run([...promote, '--apply', '--json']);
     expect([refused.code, refused.json?.error?.code]).toEqual([3, 'E_CONFIRM']);
+    await sh(w2, `docker stop ${reader} >/dev/null`);
+    await write("insert into visits(pad) values ('only worker-1 has this')");
     const before = await count(serving, writer);
     await caughtUp(w1);
     await sh(serving, `docker stop ${writer} >/dev/null; rm -rf /opt/2server/data/db/18/docker/global /opt/2server/data/db/18/docker/pg_wal`);
+    await sh(w2, `docker start ${reader} >/dev/null`);
+    await until('worker-2 answers', async () => await psql(w2, reader, 'select 1').catch(() => '') === '1');
+    const older = await run(['app', 'db', 'promote-reader', '--node', 'worker-2', '--apply', '--json']);
+    expect([older.code, older.json?.error?.code, older.json?.error?.details]).toEqual([3, 'E_CONFIRM', { newerReaders: ['worker-1'] }]);
     const plan = await ok(promote);
-    expect(plan.out).toMatch(/Last change on worker-1: \d{4}-\d\d-\d\dT[\d:]+Z\. Later writes, if any, are lost\.\nThe failed data directory is kept as \/opt\/2server\/data\/db\.failed-\d{8}\.\nNothing changed/);
+    expect(plan.out).toMatch(/Last change on worker-1: \d{4}-\d\d-\d\dT[\d:]+Z\. Later writes, if any, are lost\.\nThe data is then copied to worker-2 again, over what is there\.\nThe failed data directory is kept as \/opt\/2server\/data\/db\.failed-\d{8}\.\nNothing changed/);
     expect((await sh(serving, 'ls -d /opt/2server/data/db.failed-* 2>/dev/null || true')).trim()).toBe('');
     await ok([...promote, '--apply']);
     expect(await count(serving, writer)).toBe(before);
@@ -213,5 +226,31 @@ integration('Postgres readers on real hosts', () => {
     expect(await slots()).toBe('two_reader_worker_1');
     expect(await count(serving, writer)).toBe(before + 1);
     expect((await sh(w2, `docker ps -aq --filter name=${reader}`)).trim()).toBe('');
+  }), 900_000);
+
+  test('AC7b a writer that starts empty never replaces the last copy, which can still be promoted', () => part('empty writer', async () => {
+    await caughtUp(w1);
+    const before = await count(serving, writer);
+    // Only the data is gone: a deploy would start an empty writer, so it is refused.
+    await sh(serving, `docker rm -f ${writer} >/dev/null; rm -rf /opt/2server/data/db`);
+    await writeFile(join(dir, 'app.yaml'), JSON.stringify(db('worker-1')));
+    for (const args of [['plan', '-f', 'app.yaml', '--json'], ['deploy', '-f', 'app.yaml', '--apply', '--json']]) {
+      const refused = await run(args);
+      expect([refused.code, refused.json?.error?.code, refused.json?.error?.details]).toEqual([3, 'E_CONFIRM', { readers: ['worker-1'] }]);
+    }
+    expect((await sh(serving, 'ls -d /opt/2server/data/db 2>/dev/null || true')).trim()).toBe('');
+    // As on a new VM: no release either, and another replication password.
+    await sh(serving, 'rm -rf /opt/2server/extensions/db');
+    const empty = await run(['deploy', '-f', 'app.yaml', '--apply', '--json']);
+    expect([empty.code, empty.json?.error?.code, empty.json?.error?.message]).toEqual([5, 'E_PARTIAL', expect.stringContaining('this may be the last copy')]);
+    const again = await run(['app', 'db', 'reseed', '--node', 'worker-1', '--apply']);
+    expect([again.code, again.err]).toEqual([3, expect.stringContaining('promote-reader --node worker-1')]);
+    expect(await count(w1, reader)).toBe(before);
+    await sh(serving, `docker stop ${writer} >/dev/null`);
+    await ok(['app', 'db', 'promote-reader', '--node', 'worker-1', '--apply']);
+    expect(await count(serving, writer)).toBe(before);
+    await write("insert into visits(pad) values ('back')");
+    await caughtUp(w1);
+    expect(await states()).toEqual({ 'worker-1': 'streaming' });
   }), 900_000);
 });

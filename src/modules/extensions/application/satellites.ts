@@ -1,4 +1,5 @@
-import { coded } from '../../../shared/domain/codes';
+import { coded,exitCodes } from '../../../shared/domain/codes';
+import { CliError,reasonOf } from '../../../shared/domain/errors';
 import { progress } from '../../../shared/cli/output';
 import { quote,remote } from '../../../shared/infrastructure/process';
 import { findNode,nodeConfig,nodeGuard } from '../../cluster/application/access';
@@ -12,19 +13,35 @@ import { extensionRoot } from './stateful';
 // the master never waits for them: a worker that is gone delays only its own.
 
 export const satelliteOperations = { remote, upload };
-const message = (error: unknown) => error instanceof Error ? error.message : 'the step failed';
 
-// The nodes that have a satellite, kept beside the releases: a deploy that stops
-// half way must still know what an earlier one left. Only when there are any.
-const recordFile = (ext: Extension) => quote(`${extensionRoot(ext.name)}/satellites.json`);
-async function recorded(c: Config, ext: Extension): Promise<string[]> {
-  const nodes = JSON.parse(await satelliteOperations.remote(c, `cat ${recordFile(ext)} 2>/dev/null || echo '[]'`) || '[]') as string[];
-  // A node that left the cluster was cleaned by its removal.
-  return nodes.filter(name => c.cluster?.nodes.some(n => n.name === name));
+export interface FailedSatellite { app: string; node: string; reason: string }
+// Everything on the master is done and only satellites failed, so what is
+// deployed has to be saved, and other Apps still get their turn.
+export class SatelliteFailure extends CliError {
+  constructor(readonly failed: FailedSatellite[]) {
+    const apps = [...new Set(failed.map(f => f.app))];
+    super('E_PARTIAL', apps.map(app => `${app} runs on the master, but not everywhere: ${failed.filter(f => f.app === app).map(f => `${f.node}: ${f.reason}`).join('; ')}`).join('. '),
+      {exit: exitCodes.E_PARTIAL, details: {failed: failed.map(f => f.node)}, hint: 'The master is not affected. Fix the cause and deploy the same file again.'});
+  }
 }
-async function record(c: Config, ext: Extension, nodes: string[]): Promise<void> {
-  const file = recordFile(ext);
-  await satelliteOperations.remote(c, nodes.length ? `set -e\nprintf '%s' ${quote(JSON.stringify(nodes))} > ${file}.next\nmv -f ${file}.next ${file}` : `rm -f ${file}`);
+
+// The nodes that have a satellite, and whether its data was ever complete, kept
+// beside the releases: a deploy that stops half way must still know what an
+// earlier one left. Only when there are any.
+type Nodes = Record<string, boolean>;
+const recordFile = (name: string) => quote(`${extensionRoot(name)}/satellites.json`);
+async function recorded(c: Config, name: string): Promise<Nodes> {
+  const nodes = JSON.parse(await satelliteOperations.remote(c, `cat ${recordFile(name)} 2>/dev/null || echo '{}'`) || '{}') as Nodes;
+  // A node that left the cluster was cleaned by its removal.
+  return Object.fromEntries(Object.entries(nodes).filter(([name]) => c.cluster?.nodes.some(n => n.name === name)));
+}
+// Every node that can hold data of this App: by its file, or by an earlier deploy.
+export async function satelliteNodes(c: Config, name: string, configured: string[]): Promise<string[]> {
+  return c.cluster ? [...new Set([...configured, ...Object.keys(await recorded(c, name))])] : [];
+}
+async function record(c: Config, ext: Extension, nodes: Nodes): Promise<void> {
+  const file = recordFile(ext.name);
+  await satelliteOperations.remote(c, Object.keys(nodes).length ? `set -e\nprintf '%s' ${quote(JSON.stringify(nodes))} > ${file}.next\nmv -f ${file}.next ${file}` : `rm -f ${file}`);
 }
 
 // Grouped so bash has read the whole script before a command can eat stdin.
@@ -45,13 +62,14 @@ async function assertAnswers(c: Config, app: string, s: Satellite): Promise<void
   try {
     await satelliteOperations.remote(nodeConfig(c, s.node), `set -euo pipefail\n${nodeGuard(c, findNode(c, s.node))}\ndocker version >/dev/null\n`);
   } catch (error) {
-    throw coded('E_NODE_UNREACHABLE', `${s.node} does not answer as this node; ${app} was not changed (${message(error)})`,
+    throw coded('E_NODE_UNREACHABLE', `${s.node} does not answer as this node; ${app} was not changed (${reasonOf(error)})`,
       {retryable: true, hint: `Wait for ${s.node}, or take it out of the file of ${app} and deploy that`});
   }
 }
 
 export async function installSatellite(c: Config, app: string, s: Satellite, fresh = false): Promise<string> {
   const id = crypto.randomUUID(), release = `${s.root}/releases/${id}`;
+  if (fresh && s.prepare) await satelliteOperations.remote(c, s.prepare());
   const files = await s.files();
   await satelliteOperations.upload(nodeConfig(c, s.node), files, release);
   const out = await runOnSatellite(c, app, s, `umask 077
@@ -72,7 +90,7 @@ async function removeSatellite(c: Config, app: string, s: Satellite): Promise<vo
     await runOnSatellite(c, app, s, `${s.remove}\nrm -rf -- ${quote(s.root)}`);
     progress(`${s.node}: removed ${s.project}`);
   } catch (error) {
-    console.warn(`${s.node}: ${s.project} could not be removed (${message(error)}); that VM may keep the container and its data. If it is gone: 2srv node remove ${s.node} --lost --apply`);
+    console.warn(`${s.node}: ${s.project} could not be removed (${reasonOf(error)}); that VM may keep the container and its data. If it is gone: 2srv node remove ${s.node} --lost --apply`);
   }
 }
 
@@ -82,28 +100,30 @@ export async function openSatellites(c: Config, ext: Extension): Promise<Satelli
   if (!hook) return undefined;
   const wanted = hook(c);
   await Promise.all(wanted.map(s => assertAnswers(c, ext.name, s)));
-  const before = c.cluster ? await recorded(c, ext) : [];
-  const nodes = wanted.map(s => s.node), gone = before.filter(node => !nodes.includes(node));
+  const before = c.cluster ? await recorded(c, ext.name) : {};
+  const nodes = wanted.map(s => s.node), gone = Object.keys(before).filter(node => !nodes.includes(node));
   return {
     async rollOut() {
       if (gone.length) for (const s of hook(c, gone)) await removeSatellite(c, ext.name, s);
-      if (before.join() !== nodes.join()) await record(c, ext, nodes);
-      const failed: {node: string; reason: string}[] = [];
-      // One this App did not have starts from nothing, whatever an old one left there.
+      const now: Nodes = Object.fromEntries(nodes.map(node => [node, before[node] ?? false]));
+      if (gone.length || nodes.some(node => !(node in before))) await record(c, ext, now);
+      const failed: FailedSatellite[] = [];
+      // Until its first copy is complete it starts from nothing, whatever an old one left there.
       for (const s of wanted) {
-        try { progress(`${s.node}: ${await installSatellite(c, ext.name, s, !before.includes(s.node))}`); }
-        catch (error) { failed.push({node: s.node, reason: message(error)}); }
+        try {
+          progress(`${s.node}: ${await installSatellite(c, ext.name, s, !now[s.node])}`);
+          if (!now[s.node]) { now[s.node] = true; await record(c, ext, now); }
+        } catch (error) { failed.push({app: ext.name, node: s.node, reason: reasonOf(error)}); }
       }
-      if (failed.length) throw coded('E_PARTIAL', `${ext.name} runs on the master, but not everywhere: ${failed.map(f => `${f.node}: ${f.reason}`).join('; ')}`,
-        {details: {failed: failed.map(f => f.node)}, hint: 'The master is not affected. Fix the cause and deploy the same file again.'});
+      if (failed.length) throw new SatelliteFailure(failed);
     },
   };
 }
 export async function removeSatellites(c: Config, ext: Extension): Promise<void> {
   const hook = ext.stateful?.satellites;
   if (!hook || !c.cluster) return;
-  const nodes = [...new Set([...hook(c).map(s => s.node), ...await recorded(c, ext)])];
+  const nodes = [...new Set([...hook(c).map(s => s.node), ...Object.keys(await recorded(c, ext.name))])];
   if (!nodes.length) return;
   for (const s of hook(c, nodes)) await removeSatellite(c, ext.name, s);
-  await record(c, ext, []);
+  await record(c, ext, {});
 }
