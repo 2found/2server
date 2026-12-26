@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.5.1
+
+- **`2srv server cleanup`** lists every old revision and release that nothing on the
+  server uses, with its size. `--apply` removes them all in one run; before, each
+  change removed at most 50. What runs, what a rollback needs and the newest copies
+  stay. [Clean up at once](docs/control-state.md#clean-up-at-once)
+- **A new hostname gets two minutes to answer** after its DNS record is created,
+  not 15 seconds. The first deploy of a hostname could fail for that reason alone,
+  and with `originPull` it was then rolled back.
+- `originPull` was tried against the real Cloudflare and works.
+- `server move` names a command that works when the server uses your own Caddy and
+  something is missing: `2srv setup --apply`. It named `server bootstrap`, which
+  refuses a server in use.
+
 ## 0.5.0
 
 New Apps start isolated, read-only keys reach servers behind GCP IAP and follow a

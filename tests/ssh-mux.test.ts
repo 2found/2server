@@ -1,13 +1,16 @@
-import { afterEach,expect,test } from 'bun:test';
+import { afterEach,beforeEach,expect,test } from 'bun:test';
 import { chmod,mkdir,mkdtemp,rm,symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configSchema } from '../src/modules/config/application/config';
-import { muxDirectory,parseDryRun,sshArgs } from '../src/shared/infrastructure/process';
+import { muxDirectory,parseDryRun,setSshTransport,sshArgs } from '../src/shared/infrastructure/process';
 
 const gcp=configSchema.parse({version:1,name:'test',ssh:{kind:'gcp',instance:'app',project:'proj',zone:'asia-southeast1-a'},edge:{mode:'managed'}});
 const marker='__2server_remote_command__';
 const printed=`/usr/bin/ssh -T -i /home/op/.ssh/google_compute_engine -o CheckHostIP=no -o HostKeyAlias=compute.1 -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=/home/op/.ssh/google_compute_known_hosts -o "ProxyCommand /usr/bin/python3 /sdk/lib/gcloud.py compute start-iap-tunnel app %p --listen-on-stdin --project=proj --zone=asia-southeast1-a --verbosity=warning" -o ProxyUseFdpass=no op@compute.1 -o BatchMode=yes -o StrictHostKeyChecking=yes -- ${marker}`;
+
+// The transport of a session is shared by the process, also with other test files.
+beforeEach(()=>setSshTransport());
 
 test('gcloud dry-run output becomes the ssh argv it would have run',()=>{
   const argv=parseDryRun(`Updates are available\n${printed}\n`)!;

@@ -14,6 +14,9 @@ export function extensionAlertRules() {
   // One metric rule set per registered template, regardless of instance count.
   return extensionRegistry.map(ext => ext.alertRules ?? '').join('\n');
 }
+export function extensionCleanupRules(c: Config) {
+  return enabledExtensions(c).flatMap(ext => ext.cleanup?.(c) ?? []);
+}
 export function extensionDoctorChecks(): string[] {
   // Per registered template, like the alert rules: a check finds its own instances.
   return extensionRegistry.flatMap(ext => ext.doctorCheck ?? []);

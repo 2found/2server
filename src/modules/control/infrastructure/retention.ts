@@ -22,9 +22,10 @@ export interface Retention {
   dir: string; keep: number; pinned: Pin[]; pattern: string; minAgeSeconds: number;
   leftovers?: string;
   containers?: boolean;  // false: no container can mount one, so Docker is not asked
+  lock: string;          // the file whoever publishes into `dir` holds locked
 }
 
-const program = String.raw`import json, os, re, shutil, stat, subprocess, sys, time
+const program = String.raw`import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 
 class Unsure(Exception):
     pass
@@ -94,16 +95,26 @@ def mount_points():
     except FileNotFoundError:
         return []
 
+def size_of(path):
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            total += os.lstat(os.path.join(folder, name)).st_blocks * 512
+    return total
+
 def clean():
+    """What was removed, or with 'dry' would be: (entries, bytes, those still in use)."""
     base = ARG['dir']
     try:
         top = os.lstat(base)
     except FileNotFoundError:
-        return
+        return 0, 0, 0
     if not stat.S_ISDIR(top.st_mode) or top.st_uid != os.geteuid():
         raise Unsure('it is not a plain directory of its own')
     if moving():
-        return
+        if ARG.get('report'):
+            raise Unsure('a server move is open')
+        return 0, 0, 0
     found = []
     for name in os.listdir(base):
         leftover = bool(ARG.get('leftovers') and re.fullmatch(ARG['leftovers'], name))
@@ -141,34 +152,41 @@ def clean():
             kept.add(os.path.basename(data.decode('utf-8', 'replace').strip().rstrip('/')))
     old = sorted(e for e in old if e[1] not in kept)
     if not old:
-        return
+        return 0, 0, 0
     used = set()
     for path in (container_paths() if ARG['containers'] else []) + mount_points():
         used.add(os.path.normpath(path))
         used.add(os.path.realpath(path))
-    removed, failed = 0, []
+    removed, freed, busy, failed = 0, 0, 0, []
     for _, name, _, inode in old:
         if removed == ARG['batch']:
             break
         mine = (os.path.join(base, name), os.path.join(real, name))
         if any(path == own or path.startswith(own + '/') for path in used for own in mine):
+            busy += 1
             continue
         try:
             s = os.lstat(mine[0])
             if s.st_ino == inode and stat.S_ISDIR(s.st_mode):
-                shutil.rmtree(mine[0])
+                size = size_of(mine[0]) if ARG.get('report') else 0
+                if not ARG.get('dry'):
+                    shutil.rmtree(mine[0])
                 removed += 1
+                freed += size
         except OSError as error:
             failed.append('%s (%s)' % (name, error.strerror))
     if failed:
         warn('%d could not be removed, such as %s' % (len(failed), failed[0]))
+    return removed, freed, busy
 
-try:
-    clean()
-except Unsure as error:
-    warn('skipped, %s' % error)
-except Exception as error:
-    warn('failed (%s)' % type(error).__name__)`;
+def attempt():
+    try:
+        return clean()
+    except Unsure as error:
+        warn('skipped, %s' % error)
+    except Exception as error:
+        warn('failed (%s)' % type(error).__name__)
+`;
 
 // A bash step that always succeeds. Run it after the commit point, inside the
 // lock that guards \`dir\`: the pins are read on the VM, at that moment.
@@ -178,38 +196,87 @@ export function retentionScript(o: Retention): string {
 import json
 ARG = json.loads(${JSON.stringify(JSON.stringify(input))})
 ${program}
+attempt()
 PY_RETENTION`;
 }
 
+// `server cleanup`: the same rules with no limit on how many go, one JSON line
+// per directory that has something to say. It waits for the lock of each directory,
+// because a script of a killed command may still be publishing there.
+export function cleanupScript(rules: Retention[], apply: boolean, waitSeconds = 30): string {
+  const input = rules.map(rule => ({ containers: true, ...rule, batch: -1, report: true, dry: !apply, journal: `${controlRoot}/move.json` }));
+  return `python3 -I - <<'PY_CLEANUP'
+import json
+RULES = json.loads(${JSON.stringify(JSON.stringify(input))})
+${program}
+def warn(text):
+    problems.append(text)
+
+def locked():
+    fd = os.open(ARG['lock'], os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    until = time.monotonic() + ${waitSeconds}
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return fd
+        except BlockingIOError:
+            if time.monotonic() > until:
+                os.close(fd)
+                return None
+            time.sleep(0.5)
+
+for ARG in RULES:
+    problems = []
+    if not os.path.isdir(ARG['dir']):
+        continue
+    fd = None if ARG['dry'] else locked()
+    if fd is None and not ARG['dry']:
+        warn('skipped, another command is using it')
+        result = None
+    else:
+        result = attempt()
+    if fd is not None:
+        os.close(fd)
+    entries, size, busy = result or (0, 0, 0)
+    if entries or busy or problems:
+        print(json.dumps({'dir': ARG['dir'], 'entries': entries, 'bytes': size, 'inUse': busy, 'problems': problems}), flush=True)
+PY_CLEANUP`;
+}
+
 // Runs on every save, under the control mutex.
-export const controlRetention = () => retentionScript({
-  containers: false,
+export const controlRule: Retention = {
+  containers: false, lock: `${controlRoot}/mutex`,
   dir: `${controlRoot}/revisions`, keep: retained.control, pattern: releaseName, minAgeSeconds,
   pinned: [{ link: `${controlRoot}/current`, required: true }],
-});
+};
 // Compose Apps write no .release file: their containers name the releases.
-export const appRetention = (name: string) => retentionScript({
+export const appRule = (name: string): Retention => ({
   dir: `/opt/2server/apps/${name}/releases`, keep: retained.app, pattern: releaseName, minAgeSeconds,
   pinned: ['blue', 'green'].map(color => ({ file: `/opt/2server/apps/${name}/${color}.release` })),
+  lock: `/var/lock/2server-app-${name}.lock`,
 });
-export const edgeRetention = () => {
-  const root = '/opt/2server/edge';
-  return retentionScript({
-    dir: `${root}/releases`, keep: retained.edge, pattern: edgeReleaseName, leftovers: edgeLeftover, minAgeSeconds,
-    pinned: [{ link: `${root}/current`, required: true }, { file: `${root}/previous` },
-      ...['next', 'restore', 'rollback'].map(suffix => ({ link: `${root}/current.${suffix}` }))],
-  });
+const edge = '/opt/2server/edge';
+export const edgeRule: Retention = {
+  dir: `${edge}/releases`, keep: retained.edge, pattern: edgeReleaseName, leftovers: edgeLeftover, minAgeSeconds,
+  pinned: [{ link: `${edge}/current`, required: true }, { file: `${edge}/previous` },
+    ...['next', 'restore', 'rollback'].map(suffix => ({ link: `${edge}/current.${suffix}` }))],
+  lock: '/var/lock/2server-edge.lock',
 };
-export const extensionRetention = (root: string) => retentionScript({
+const extensionLock = (name: string) => `/var/lock/2server-extension-${name}.lock`;
+export const extensionRule = (name: string, root = `/opt/2server/extensions/${name}`): Retention => ({
   dir: `${root}/releases`, keep: retained.extension, pattern: releaseName, minAgeSeconds,
-  pinned: [{ link: `${root}/current`, required: true }, { link: `${root}/current.next` }],
+  pinned: [{ link: `${root}/current`, required: true }, { link: `${root}/current.next` }], lock: extensionLock(name),
 });
 // Monitoring runs from a copy beside its releases, so nothing points at one.
-export const copiedReleaseRetention = (root: string) => retentionScript({
-  dir: `${root}/releases`, keep: retained.extension, pattern: releaseName, minAgeSeconds, pinned: [],
+export const copiedReleaseRule = (name: string, root: string): Retention => ({
+  dir: `${root}/releases`, keep: retained.extension, pattern: releaseName, minAgeSeconds, pinned: [], lock: extensionLock(name),
 });
 // The files before a monitoring deploy, with their secrets: a failed deploy leaves
 // them to be inspected, and only the newest one stays.
-export const rollbackCopyRetention = (root: string) => retentionScript({
-  dir: root, keep: 1, pattern: 'rollback\\.[A-Za-z0-9]{6}', minAgeSeconds, pinned: [],
+export const rollbackCopyRule = (name: string, root: string): Retention => ({
+  dir: root, keep: 1, pattern: 'rollback\\.[A-Za-z0-9]{6}', minAgeSeconds, pinned: [], lock: extensionLock(name),
 });
+export const controlRetention = () => retentionScript(controlRule);
+export const appRetention = (name: string) => retentionScript(appRule(name));
+export const edgeRetention = () => retentionScript(edgeRule);
+export const extensionRetention = (name: string, root?: string) => retentionScript(extensionRule(name, root));

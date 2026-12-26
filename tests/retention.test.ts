@@ -12,8 +12,8 @@ import { readConfig } from '../src/modules/config/infrastructure/file';
 import { controlOperations } from '../src/modules/control/application/operations';
 import { type Snapshot, storeSnapshot } from '../src/modules/control/application/snapshot';
 import {
-  appRetention, controlRetention, edgeRetention, extensionRetention, type Retention, releaseName,
-  removalsPerRun, retained, retentionScript, rollbackCopyRetention,
+  appRetention, appRule, cleanupScript, controlRetention, controlRule, edgeRetention, extensionRetention, type Retention, releaseName,
+  removalsPerRun, retained, retentionScript, rollbackCopyRule,
 } from '../src/modules/control/infrastructure/retention';
 import { run } from '../src/shared/infrastructure/process';
 
@@ -59,8 +59,8 @@ esac
       env: { ...process.env, PATH: path }, stdin: new Blob([`set -Eeuo pipefail\n${script.replaceAll('/opt/2server', root)}`]),
       stdout: 'pipe', stderr: 'pipe',
     });
-    const [stderr, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-    return { stderr, code };
+    const [out, stderr, code] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+    return { stderr, code, out };
   }
   return { root, bin, state, at, make, releases, names, container, run };
 }
@@ -68,7 +68,7 @@ type Tree = Awaited<ReturnType<typeof tree>>;
 
 const rule = (keep: number, more: Partial<Retention> = {}) => retentionScript({
   dir: '/opt/2server/apps/web/releases', keep, pattern: releaseName, minAgeSeconds: 3600,
-  pinned: ['blue', 'green'].map(color => ({ file: `/opt/2server/apps/web/${color}.release` })), ...more,
+  pinned: ['blue', 'green'].map(color => ({ file: `/opt/2server/apps/web/${color}.release` })), lock: '/opt/2server/web.lock', ...more,
 });
 async function five(t: Tree) { await t.releases('apps/web/releases', [1, 2, 3, 4, 5]); }
 
@@ -215,7 +215,7 @@ test('edge keeps current, previous, a switch in progress and 5 more; killed work
 test('an extension keeps what current names; without current nothing goes', async () => {
   const t = await tree();
   await t.releases('extensions/db/releases', [1, 2, 3, 4, 5, 6, 7, 8]);
-  const script = later(extensionRetention('/opt/2server/extensions/db'));
+  const script = later(extensionRetention('db'));
   await t.run(script);
   expect((await t.names('extensions/db/releases')).length).toBe(8);
   // The engine links the absolute path of a release.
@@ -227,8 +227,68 @@ test('an extension keeps what current names; without current nothing goes', asyn
 test('of the copies failed monitoring deploys left, only the newest stays; other files do not count', async () => {
   const t = await tree();
   for (const name of ['rollback.aaaaaa', 'rollback.bbbbbb', 'rollback.cccccc', 'rollback.notes1x', 'data']) await t.make(`monitoring/${name}`);
-  expect(await t.run(later(rollbackCopyRetention('/opt/2server/monitoring')))).toEqual({ code: 0, stderr: '' });
+  expect(await t.run(later(retentionScript(rollbackCopyRule('monitoring', '/opt/2server/monitoring'))))).toEqual({ code: 0, stderr: '', out: '' });
   expect(await t.names('monitoring')).toEqual(['data', 'rollback.cccccc', 'rollback.notes1x']);
+});
+
+// `server cleanup`: the same rules for several directories, without the limit.
+test('a full cleanup lists first, then removes everything unused at once and says what it did', async () => {
+  const t = await tree();
+  const many = Array.from({ length: removalsPerRun + 30 }, (_, i) => i + 1);
+  await mkdir(t.at('control'));
+  await t.releases('control/revisions', many);
+  await symlink(`revisions/${id(2)}`, t.at('control/current'));
+  await t.releases('apps/web/releases', [1, 2, 3, 4, 5, 6, 7, 8]);
+  await writeFile(t.at('apps/web/blue.release'), `${id(1)}\n`);
+  await t.container({ mounts: [{ Type: 'bind', Source: t.at(`apps/web/releases/${id(2)}/file`) }] });
+  await t.releases('apps/new/releases', [1, 2]);
+  const script = (apply: boolean) => later(cleanupScript([controlRule, ...['web', 'new', 'gone'].map(appRule)], apply, 0)).replaceAll('/var/lock/', `${t.root}/`);
+  const rows = async (apply: boolean) => {
+    const { out, stderr, code } = await t.run(script(apply));
+    expect({ code, stderr }).toEqual({ code: 0, stderr: '' });
+    return out.split('\n').filter(Boolean).map(line => JSON.parse(line));
+  };
+  const expected = [
+    { dir: t.at('control/revisions'), entries: many.length - retained.control - 1, bytes: expect.any(Number), inUse: 0, problems: [] },
+    { dir: t.at('apps/web/releases'), entries: 1, bytes: expect.any(Number), inUse: 1, problems: [] },
+  ];
+  const before = await t.names('control/revisions');
+  const listed = await rows(false);
+  expect(listed).toEqual(expected);
+  expect(listed[0].bytes).toBeGreaterThan(0);
+  expect(await t.names('control/revisions')).toEqual(before);
+  // Listing takes no lock and leaves no file.
+  expect(await readdir(t.root)).not.toContain('2server-app-web.lock');
+  expect(await rows(true)).toEqual(expected);
+  expect(await t.names('control/revisions')).toEqual([2, ...many.slice(-retained.control)].map(id));
+  expect(await t.names('apps/web/releases')).toEqual([1, 2, 4, 5, 6, 7, 8].map(id));
+  expect(await rows(true)).toEqual([{ dir: t.at('apps/web/releases'), entries: 0, bytes: 0, inUse: 1, problems: [] }]);
+});
+
+test('a full cleanup leaves a directory that is being used or cannot be judged, does the others and names it', async () => {
+  const t = await tree();
+  for (const app of ['web', 'api']) await t.releases(`apps/${app}/releases`, [1, 2, 3, 4, 5, 6, 7]);
+  await mkdir(t.at('control'));
+  await t.releases('control/revisions', [1, 2]);
+  const script = later(cleanupScript([controlRule, appRule('web'), appRule('api')], true, 0)).replaceAll('/var/lock/', `${t.root}/`);
+  const holder = Bun.spawn(['python3', '-c', `import fcntl, sys
+f = open(${JSON.stringify(t.at('2server-app-web.lock'))}, 'w')
+fcntl.flock(f, fcntl.LOCK_EX)
+print('held', flush=True)
+sys.stdin.read()`], { stdin: 'pipe', stdout: 'pipe' });
+  try {
+    await holder.stdout.getReader().read();
+    const { out } = await t.run(script);
+    expect(out.split('\n').filter(Boolean).map(line => JSON.parse(line)).map(r => [r.dir, r.entries, r.problems])).toEqual([
+      [t.at('control/revisions'), 0, [`skipped, ${t.at('control/current')} is missing`]],
+      [t.at('apps/web/releases'), 0, ['skipped, another command is using it']],
+      [t.at('apps/api/releases'), 2, []]]);
+  } finally { holder.kill(); await holder.exited; }
+  expect((await t.names('apps/web/releases')).length).toBe(7);
+  await writeFile(t.at('control/move.json'), '{"id":"x"}');
+  const { out } = await t.run(script);
+  expect(out).toContain('skipped, a server move is open');
+  expect((await t.names('apps/web/releases')).length).toBe(7);
 });
 
 test('a cleanup warning of a successful step reaches the operator, and no other output does', async () => {

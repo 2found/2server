@@ -40,7 +40,7 @@ export function existingEdge(c: Config, containers: VmContainer[], facts: EdgeFa
   const project = edge && labelled(edge, 'project');
   if (!edge || !project || !labelled(edge, 'project.working_dir') || !labelled(edge, 'project.config_files')) {
     block('edge-compose', 'edge', `the web server container ${c.edge.container} ${edge ? 'was not started by Docker Compose' : 'does not exist'}, so it cannot be started on the new VM`,
-      'Run Caddy as a Docker Compose service, run server bootstrap --apply, then rerun');
+      'Run Caddy as a Docker Compose service, run 2srv setup --apply, then rerun');
     return {parts, blockers, notes, claimed: [] as string[]};
   }
   // `compose run` leaves one-off containers in the project; they are not services.
@@ -80,7 +80,7 @@ export function existingEdge(c: Config, containers: VmContainer[], facts: EdgeFa
   for (const group of groups) {
     for (const file of group.files) {
       if (file !== overrideFile) needs(file, 'the Compose file');
-      else if (facts.override === undefined) block('edge-path', 'edge', `${overrideFile} is missing`, 'Run server bootstrap --apply, then rerun');
+      else if (facts.override === undefined) block('edge-path', 'edge', `${overrideFile} is missing`, 'Run 2srv setup --apply, which writes it again, then rerun');
     }
     for (const file of group.envFiles) needs(file, 'the env file');
   }

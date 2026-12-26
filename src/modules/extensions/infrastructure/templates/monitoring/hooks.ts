@@ -20,7 +20,7 @@ import { runtimeAlertRules,runtimeHealthFiles,runtimeHealthInstall } from "./run
 import { securityAlertRules,securityPostureFiles,securityPostureInstall,securityPostureRemove } from "./security-posture";
 import { monitoringNameFor } from './settings';
 import { alertmanagerConfig,hasAlertReceivers } from "./webhooks";
-import { copiedReleaseRetention,rollbackCopyRetention } from "../../../../control/infrastructure/retention";
+import { copiedReleaseRule,retentionScript,rollbackCopyRule } from "../../../../control/infrastructure/retention";
 
 import {
 monitoringAuth,
@@ -128,15 +128,20 @@ if [ -f "$backup/compose.json" ]; then
 fi
 trap - ERR
 rm -rf -- "$backup"
-${copiedReleaseRetention(instanceRoot(c,"/opt/2server/monitoring"))}
-${rollbackCopyRetention(instanceRoot(c,"/opt/2server/monitoring"))}
+${cleanup(c).map(retentionScript).join("\n")}
 ${runtimeHealthInstall(c)}
 ${securityPostureInstall(c)}
 ${digestInstall(c)}
 `;
 }
 
+const cleanup = (c: Config) => {
+  const name = instanceName(c,"monitoring"), root = instanceRoot(c,"/opt/2server/monitoring");
+  return [copiedReleaseRule(name,root),rollbackCopyRule(name,root)];
+};
+
 export const monitoringHooks = {
+  cleanup,
   controlState: monitoringControlState,
   move: monitoringMove,
   doctorCheck: monitoringDoctorCheck,

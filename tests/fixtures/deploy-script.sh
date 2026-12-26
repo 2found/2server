@@ -270,8 +270,8 @@ rm -f "$backup"
 flock -u 9
 python3 -I - <<'PY_RETENTION' || echo 'warning: old files were not cleaned up' >&2
 import json
-ARG = json.loads("{\"containers\":true,\"dir\":\"/opt/2server/apps/api/releases\",\"keep\":5,\"pattern\":\"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\",\"minAgeSeconds\":3600,\"pinned\":[{\"file\":\"/opt/2server/apps/api/blue.release\"},{\"file\":\"/opt/2server/apps/api/green.release\"}],\"batch\":50,\"journal\":\"/opt/2server/control/move.json\"}")
-import json, os, re, shutil, stat, subprocess, sys, time
+ARG = json.loads("{\"containers\":true,\"dir\":\"/opt/2server/apps/api/releases\",\"keep\":5,\"pattern\":\"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\",\"minAgeSeconds\":3600,\"pinned\":[{\"file\":\"/opt/2server/apps/api/blue.release\"},{\"file\":\"/opt/2server/apps/api/green.release\"}],\"lock\":\"/var/lock/2server-app-api.lock\",\"batch\":50,\"journal\":\"/opt/2server/control/move.json\"}")
+import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 
 class Unsure(Exception):
     pass
@@ -341,16 +341,26 @@ def mount_points():
     except FileNotFoundError:
         return []
 
+def size_of(path):
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            total += os.lstat(os.path.join(folder, name)).st_blocks * 512
+    return total
+
 def clean():
+    """What was removed, or with 'dry' would be: (entries, bytes, those still in use)."""
     base = ARG['dir']
     try:
         top = os.lstat(base)
     except FileNotFoundError:
-        return
+        return 0, 0, 0
     if not stat.S_ISDIR(top.st_mode) or top.st_uid != os.geteuid():
         raise Unsure('it is not a plain directory of its own')
     if moving():
-        return
+        if ARG.get('report'):
+            raise Unsure('a server move is open')
+        return 0, 0, 0
     found = []
     for name in os.listdir(base):
         leftover = bool(ARG.get('leftovers') and re.fullmatch(ARG['leftovers'], name))
@@ -388,34 +398,42 @@ def clean():
             kept.add(os.path.basename(data.decode('utf-8', 'replace').strip().rstrip('/')))
     old = sorted(e for e in old if e[1] not in kept)
     if not old:
-        return
+        return 0, 0, 0
     used = set()
     for path in (container_paths() if ARG['containers'] else []) + mount_points():
         used.add(os.path.normpath(path))
         used.add(os.path.realpath(path))
-    removed, failed = 0, []
+    removed, freed, busy, failed = 0, 0, 0, []
     for _, name, _, inode in old:
         if removed == ARG['batch']:
             break
         mine = (os.path.join(base, name), os.path.join(real, name))
         if any(path == own or path.startswith(own + '/') for path in used for own in mine):
+            busy += 1
             continue
         try:
             s = os.lstat(mine[0])
             if s.st_ino == inode and stat.S_ISDIR(s.st_mode):
-                shutil.rmtree(mine[0])
+                size = size_of(mine[0]) if ARG.get('report') else 0
+                if not ARG.get('dry'):
+                    shutil.rmtree(mine[0])
                 removed += 1
+                freed += size
         except OSError as error:
             failed.append('%s (%s)' % (name, error.strerror))
     if failed:
         warn('%d could not be removed, such as %s' % (len(failed), failed[0]))
+    return removed, freed, busy
 
-try:
-    clean()
-except Unsure as error:
-    warn('skipped, %s' % error)
-except Exception as error:
-    warn('failed (%s)' % type(error).__name__)
+def attempt():
+    try:
+        return clean()
+    except Unsure as error:
+        warn('skipped, %s' % error)
+    except Exception as error:
+        warn('failed (%s)' % type(error).__name__)
+
+attempt()
 PY_RETENTION
 if [ -n "$old" ]; then
 (
@@ -551,8 +569,8 @@ rm -f "$backup"
 
 python3 -I - <<'PY_RETENTION' || echo 'warning: old files were not cleaned up' >&2
 import json
-ARG = json.loads("{\"containers\":true,\"dir\":\"/opt/2server/apps/jobs/releases\",\"keep\":5,\"pattern\":\"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\",\"minAgeSeconds\":3600,\"pinned\":[{\"file\":\"/opt/2server/apps/jobs/blue.release\"},{\"file\":\"/opt/2server/apps/jobs/green.release\"}],\"batch\":50,\"journal\":\"/opt/2server/control/move.json\"}")
-import json, os, re, shutil, stat, subprocess, sys, time
+ARG = json.loads("{\"containers\":true,\"dir\":\"/opt/2server/apps/jobs/releases\",\"keep\":5,\"pattern\":\"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\",\"minAgeSeconds\":3600,\"pinned\":[{\"file\":\"/opt/2server/apps/jobs/blue.release\"},{\"file\":\"/opt/2server/apps/jobs/green.release\"}],\"lock\":\"/var/lock/2server-app-jobs.lock\",\"batch\":50,\"journal\":\"/opt/2server/control/move.json\"}")
+import fcntl, json, os, re, shutil, stat, subprocess, sys, time
 
 class Unsure(Exception):
     pass
@@ -622,16 +640,26 @@ def mount_points():
     except FileNotFoundError:
         return []
 
+def size_of(path):
+    total = 0
+    for folder, _, names in os.walk(path):
+        for name in names:
+            total += os.lstat(os.path.join(folder, name)).st_blocks * 512
+    return total
+
 def clean():
+    """What was removed, or with 'dry' would be: (entries, bytes, those still in use)."""
     base = ARG['dir']
     try:
         top = os.lstat(base)
     except FileNotFoundError:
-        return
+        return 0, 0, 0
     if not stat.S_ISDIR(top.st_mode) or top.st_uid != os.geteuid():
         raise Unsure('it is not a plain directory of its own')
     if moving():
-        return
+        if ARG.get('report'):
+            raise Unsure('a server move is open')
+        return 0, 0, 0
     found = []
     for name in os.listdir(base):
         leftover = bool(ARG.get('leftovers') and re.fullmatch(ARG['leftovers'], name))
@@ -669,34 +697,42 @@ def clean():
             kept.add(os.path.basename(data.decode('utf-8', 'replace').strip().rstrip('/')))
     old = sorted(e for e in old if e[1] not in kept)
     if not old:
-        return
+        return 0, 0, 0
     used = set()
     for path in (container_paths() if ARG['containers'] else []) + mount_points():
         used.add(os.path.normpath(path))
         used.add(os.path.realpath(path))
-    removed, failed = 0, []
+    removed, freed, busy, failed = 0, 0, 0, []
     for _, name, _, inode in old:
         if removed == ARG['batch']:
             break
         mine = (os.path.join(base, name), os.path.join(real, name))
         if any(path == own or path.startswith(own + '/') for path in used for own in mine):
+            busy += 1
             continue
         try:
             s = os.lstat(mine[0])
             if s.st_ino == inode and stat.S_ISDIR(s.st_mode):
-                shutil.rmtree(mine[0])
+                size = size_of(mine[0]) if ARG.get('report') else 0
+                if not ARG.get('dry'):
+                    shutil.rmtree(mine[0])
                 removed += 1
+                freed += size
         except OSError as error:
             failed.append('%s (%s)' % (name, error.strerror))
     if failed:
         warn('%d could not be removed, such as %s' % (len(failed), failed[0]))
+    return removed, freed, busy
 
-try:
-    clean()
-except Unsure as error:
-    warn('skipped, %s' % error)
-except Exception as error:
-    warn('failed (%s)' % type(error).__name__)
+def attempt():
+    try:
+        return clean()
+    except Unsure as error:
+        warn('skipped, %s' % error)
+    except Exception as error:
+        warn('failed (%s)' % type(error).__name__)
+
+attempt()
 PY_RETENTION
 
 echo 'App deployed: jobs (1 replicas)'

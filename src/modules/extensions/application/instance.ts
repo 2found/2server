@@ -21,6 +21,7 @@ export function bindInstance(c:Config,name:string,ext:Extension,app:TemplateApp)
     summary:ext.summary?(config,state)=>ext.summary!(context(config),state):undefined,
     diagnostics:ext.diagnostics?config=>ext.diagnostics!(context(config)):undefined,
     backupStoragePermissions:ext.backupStoragePermissions?config=>ext.backupStoragePermissions!(context(config)):undefined,
+    cleanup:ext.cleanup?config=>ext.cleanup!(context(config)):undefined,
     deploy:ext.deploy?config=>ext.deploy!(context(config)):undefined,
     remove:ext.remove?config=>ext.remove!(context(config)):undefined,
     purge:ext.purge?config=>ext.purge!(context(config)):undefined};

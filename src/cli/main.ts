@@ -28,6 +28,7 @@ import { resourceCommand,resourceHelp } from "./resources";
 import { connectedCommand,mutatesControl } from "../modules/control/application/session";
 import { moveCommand } from "../modules/move/cli/command";
 import { nodeCommand } from "../modules/cluster/cli/command";
+import { cleanupCommand } from "../modules/control/cli/cleanup";
 import { controlCommand,controlHelp } from "../modules/control/cli/command";
 import { historyCommand } from "../modules/control/cli/history";
 import { coded,usageError } from '../shared/domain/codes';
@@ -53,7 +54,7 @@ Use 2srv (2server is a compatibility alias).
   apply -f platform/zone.yaml [--apply]  # zone policy only; no app rollout
   ${appHelp}
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
-  server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
+  server <bootstrap|publish|harden|cleanup|env|config|backup|restore|lock|unlock> ...
   server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
   server access add NAME --public-key FILE [--apply]  # a read-only key for an agent or CI; also show|list|remove|refresh
   server maintenance on|off|status [--domains a,b] [--apply]  # 503 page while Apps keep running
@@ -83,6 +84,7 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
     return;
   }
   if (command === "server" && file === "access") { emit(await accessCommand(args.slice(2))); return; }
+  if (command === "server" && file === "cleanup") { emit(await cleanupCommand(args.slice(2))); return; }
   if (command === "server" && file === "move") { emit(await moveCommand(args.slice(2))); return; }
   if (command === "node") { emit(await nodeCommand(args.slice(1))); return; }
   if (await controlCommand(args)) return;

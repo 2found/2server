@@ -534,9 +534,10 @@ not counted.
 
 Why it matters: they use disk space, and they hold old secrets and TLS keys.
 
-How to fix it: right after an upgrade this is normal. Each successful change to
-that App, Domain or server removes up to 50, so deploy and look again. A deploy
-that changes nothing removes nothing. If the number does not fall:
+How to fix it: run `2srv server cleanup` to see what would go, then again with
+`--apply` ([what it does](control-state.md#clean-up-at-once)). Right after an
+upgrade a large number is normal, and each successful change to that App, Domain
+or server also removes up to 50. If the number does not fall:
 
 - a container may still mount or name them: `sudo docker ps -a` on the server;
 - Docker may not answer, or the `current` link may be broken;

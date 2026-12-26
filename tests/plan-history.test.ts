@@ -1,7 +1,7 @@
 // `--if-plan` and `history` through the real CLI against a fake VM: its scripts
 // run in local bash, and the registry's answer for a tag can be changed.
 import { afterAll,beforeAll,describe,expect,test } from 'bun:test';
-import { existsSync,readFileSync } from 'node:fs';
+import { existsSync,readdirSync,readFileSync } from 'node:fs';
 import { chmod,mkdir,mkdtemp,rm,symlink } from 'node:fs/promises';
 import { hostname,tmpdir,userInfo } from 'node:os';
 import { join } from 'node:path';
@@ -80,9 +80,11 @@ if (script.includes('2server-app-api.lock')) {
 }
 const local = (text: string) => text.replace('test "$(id -u)" = 0', 'test "$(id -u)" = ${process.getuid!()}')
   .replaceAll('/opt/2server', vm).replaceAll('/var/lock', vm).replaceAll('mv -Tf', ${JSON.stringify(process.platform === 'darwin' ? 'gmv -Tf' : 'mv -Tf')});
+// Two hours later, what a test has just made is old.
+const clock = Number(process.env.VM_CLOCK ?? 0);
 const p = upload
   ? Bun.spawn(['bash', '-c', local(command).replace(/^sudo -n /, '')], {stdin: new Blob([input]), stdout: 'inherit', stderr: 'inherit'})
-  : Bun.spawn(['bash', '-se'], {stdin: new Blob([local(script)]), stdout: 'inherit', stderr: 'inherit'});
+  : Bun.spawn(['bash', '-se'], {stdin: new Blob([local(script).replaceAll('time.time()', '(time.time() + ' + clock + ')')]), stdout: 'inherit', stderr: 'inherit'});
 process.exit(await p.exited);
 `);
   await Bun.write(join(vm, 'edge/owner'), 'contract');
@@ -252,6 +254,25 @@ describe('history', () => {
     // An audit changes nothing.
     await ask(['server', 'harden', ...conn]);
     expect(records().length).toBe(before + 3);
+  }, 40_000);
+
+  test('server cleanup lists, then removes every old revision and release and records it', async () => {
+    const old = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
+    const revisions = join(vm, 'control/revisions'), releases = join(vm, 'apps/gone/releases');
+    // Nothing is old yet on this VM: a cleanup never touches the last hour.
+    expect((await done(['server', 'cleanup', ...conn])).entries).toBe(0);
+    for (let n = 0; n < 70; n++) await Bun.write(join(revisions, old(n), 'snapshot.json'), '{}');
+    for (let n = 0; n < 7; n++) await Bun.write(join(releases, old(n), 'app.env'), 'x');
+    const env = {VM_CLOCK: '7200'}, before = records().length, revision = current().revision;
+    const listed = await done(['server', 'cleanup', ...conn], env);
+    expect([listed.applied, records().length, current().revision, readdirSync(releases).length, locked()]).toEqual([false, before, revision, 7, false]);
+    const text = await ask(['server', 'cleanup', ...conn], env);
+    expect(text.out).toContain('Pass --apply to remove them.');
+    const cleaned = await done(['server', 'cleanup', '--apply', ...conn], env);
+    expect([cleaned.applied, cleaned.entries]).toEqual([true, listed.entries]);
+    expect([readdirSync(releases).length, readdirSync(revisions).length <= 22, locked()]).toEqual([5, true, false]);
+    const {action, resource, ok} = records().at(-1)!;
+    expect([records().length, action, resource, ok]).toEqual([before + 1, 'server cleanup', 'server', true]);
   }, 40_000);
 
   test('bad arguments are refused', async () => {

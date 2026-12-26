@@ -45,7 +45,7 @@ def retention(ctx):
             ctx.unchecked('retention', 'could not list ' + path)
         if count > 3 * keep:
             ctx.finding('retention', 'warning' if count > 10 * keep else 'info', subject,
-                        '%s holds %d old entries; a cleanup keeps about %d' % (path, count, keep), 'docs/doctor.md#retention')
+                        '%s holds %d old entries; a cleanup keeps about %d' % (path, count, keep), '2srv server cleanup')
 
 @check('lock')
 def held_lock(ctx):

@@ -229,6 +229,24 @@ per directory, the oldest first. A cleanup that fails never fails the command;
 [`doctor`](doctor.md#retention) reports a directory that keeps growing. Soot
 keeps its own releases, and database backups and volumes are not touched.
 
+### Clean up at once
+
+`2srv server cleanup` lists what the rules above allow to remove on the whole
+server, with its size, also for deleted Apps. It changes nothing. With `--apply`
+it removes all of it in one run, without the limit of 50:
+
+```bash
+2srv server cleanup
+2srv server cleanup --apply
+```
+
+Removed files cannot be restored; take an
+[encrypted backup](#encrypted-backup-outside-the-vm) first if you want an older
+state. `--apply` holds the server lock, so other changes wait or are refused
+until it ends. No App restarts. A directory that another command is using, or
+that cannot be judged, is left as it is: the others are cleaned, and the command
+ends with `E_PARTIAL` and names it. Running it again is safe.
+
 **Old secrets stay readable by root until their copy is removed.** A revision
 holds every secret of its time, an App release holds `app.env`, and an edge
 release holds TLS private keys. After you change a secret, the old value remains
@@ -250,7 +268,7 @@ it.
 Recorded: `deploy`, `apply`, `delete` and `rollback`, resource commands such as
 `scale`, `secret set` and `delete`, `server env`, `publish`, `bootstrap` and
 `restore`, `node add`, `replace` and `remove`, `server maintenance`, `server
-harden --apply` on a connected server, `server access`, `server move` with its
+harden --apply` on a connected server, `server cleanup --apply`, `server access`, `server move` with its
 `rollback` and `finish`, and `server unlock --apply`.
 
 A failure is recorded with its error code, never its message: for a change that

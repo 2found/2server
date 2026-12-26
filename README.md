@@ -176,6 +176,7 @@ when updated; they do not switch blue/green.
 | Change a secret, then deploy the file again | `2srv secret set --app api --env-file /private/api.env --apply` |
 | Back up configuration, secrets and certificates | `2srv server backup --output server.age --recipient-file recipients.txt` |
 | Audit the host | `2srv server harden` |
+| Remove old releases and revisions | `2srv server cleanup` |
 | Preview a move to a new VM | `2srv server move --to new.server.json` |
 | Add a worker | `2srv node add worker-1 --to worker-1.json --apply` |
 | Help for any command | `2srv help deploy` |

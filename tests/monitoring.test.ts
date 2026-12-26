@@ -221,6 +221,13 @@ test("failed authenticated origin probe rolls back before DNS publication", asyn
       ),
     ).rejects.toThrow("auth failed");
     expect(events).toEqual(["policies", "install", "rollback"]);
+    // Name servers may take a minute to answer a record made just now.
+    const waits: (number | undefined)[] = [];
+    for (const change of [false, true])
+      await reconcileDomains(c, "unused", new Cloudflare("fake-test-token"), [{ domain: c.domains[0]!, dns: [{ host: "new.example.com", change }] } as never], auth, true,
+        { ...ops, verifyOrigin: async () => {}, verifyPublic: async (_c, _request, attempts) => { waits.push(attempts); } });
+    expect(waits[0]).toBeUndefined();
+    expect(waits[1]! * 3).toBeGreaterThanOrEqual(90);
     events.length = 0;
     await reconcileDomains(
       c,

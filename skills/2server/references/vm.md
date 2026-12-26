@@ -63,6 +63,9 @@ words and never reboot or upgrade unasked. For a waiting Docker update, follow
 quiet time, note held packages and running containers first, and put the holds
 back.
 
+Many old releases (doctor `retention`): `2srv server cleanup` lists them, `--apply`
+deletes them for good. Show the list and ask before `--apply`.
+
 Security baseline: `2srv server harden` is a read-only audit (JSON). It reports
 SSH/sysctl/fail2ban/unattended-upgrade drift, pending security or runtime updates,
 reboot need, public listeners and risky containers. `--apply` sets only the

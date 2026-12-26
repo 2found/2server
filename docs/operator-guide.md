@@ -179,8 +179,10 @@ Cloudflare configuration holds, and refuses the TLS handshake without it.
 originPull: true
 ```
 
-It is off unless you write it. 2server has not run it against the real
-Cloudflare yet: try it on a hostname you can lose first.
+It is off unless you write it. It was tried once against the real Cloudflare, on
+a temporary hostname: visitors got the page, and a direct connection was refused.
+Renewal has only been tested against a simulated Cloudflare. Try it on a hostname
+you can lose first.
 
 What it needs:
 

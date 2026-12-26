@@ -70,6 +70,8 @@ export const commands: Command[] = [
   command('server lock', 'Show who holds the control lock.', false, `2srv server lock ${conn} [-f server.json]`),
   command('server unlock', 'Break exactly the lock you inspected.', true, '2srv server unlock --lock-id ID [--apply]'),
   command('server harden', 'Audit the host; --apply sets the baseline.', true, `2srv server harden ${conn} [-f server.json] [--apply]`),
+  command('server cleanup', 'List old revisions and releases on the server; --apply removes them all.', true, `2srv server cleanup ${conn} [--apply] [--json]`,
+    'What runs, what a rollback needs and the newest copies stay.'),
   command('server access add', 'Add a read-only SSH key for an agent or CI.', true, '2srv server access add NAME --public-key FILE [--apply]',
     'The holder can run doctor, get, describe, logs and history; the VM refuses everything else.'),
   command('server access show', 'Print the connection file and host key line for a key again.', false, `2srv server access show NAME ${conn} [--json]`),

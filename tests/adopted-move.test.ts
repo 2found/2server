@@ -136,7 +136,10 @@ test('a source outside the project directory, or a directory a move may not writ
 
   expect(found(await inventoryOf(vm => { vm.composeChecks = [{ dir: '/opt/edge', envFiles: ['/srv/secrets/caddy.env'] }]; }))).toEqual(['edge-path edge']);
   expect(found(await inventoryOf(vm => { vm.composeChecks = [{ dir: '/opt/edge', unreadable: true } as never]; }))).toEqual(['edge-compose edge']);
-  expect(found(await inventoryOf(vm => { vm.override = undefined as never; }))).toEqual(['edge-path edge']);
+  const lost = await inventoryOf(vm => { vm.override = undefined as never; });
+  expect(found(lost)).toEqual(['edge-path edge']);
+  // Bootstrap refuses a server that is in use; setup adopts its Caddy again.
+  expect(lost.blockers[0]!.fix).toContain('2srv setup --apply');
 
   const inDirectory = (dir: string) => (vm: Vm) => {
     vm.containers[0] = { ...caddy(), labels: labels('caddy', { 'com.docker.compose.project.working_dir': dir, 'com.docker.compose.project.config_files': `${dir}/compose.yml` }),

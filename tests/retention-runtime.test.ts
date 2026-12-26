@@ -12,7 +12,7 @@ const integration = process.env.DOCKER_TESTS === '1' ? test : test.skip;
 const image = 'python:3.10-slim-bookworm';
 const id = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 const script = (root: string) => retentionScript({
-  dir: `${root}/apps/web/releases`, keep: 0, pattern: releaseName, minAgeSeconds: 0, pinned: [],
+  dir: `${root}/apps/web/releases`, keep: 0, pattern: releaseName, minAgeSeconds: 0, pinned: [], lock: `${root}/web.lock`,
 }).replaceAll('/opt/2server', root);
 
 integration('what real containers mount or were composed from survives', async () => {

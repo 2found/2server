@@ -41,7 +41,7 @@ test('directories far above what a cleanup keeps are named; fresh and foreign on
     'info monitoring: /monitoring/releases holds 16 old entries; a cleanup keeps about 5',
     'info web: /apps/web/releases holds 16 old entries; a cleanup keeps about 5',
   ]);
-  expect(report.findings[0]!.fix).toBe('https://2found.dev/docs/2server/doctor/#retention');
+  expect(report.findings[0]!.fix).toBe('2srv server cleanup');
   // Young ones are not counted: a busy hour is not a fault.
   expect((await vm.run({ now: Math.floor(Date.now() / 1000), only, checks })).report.findings).toEqual([]);
   // While a move is open nothing is removed, so there is nothing to report.

@@ -26,6 +26,7 @@ export const domainOperations = {
   publishDns,
   verifyPublic,
 };
+const newRecordAttempts = 40; // 3 seconds apart
 export async function reconcileDomains(
   c: Config,
   state: string,
@@ -58,7 +59,9 @@ export async function reconcileDomains(
   }
   try {
     await ops.publishDns(cf, c, plans);
-    await ops.verifyPublic(c, undefined, undefined, undefined, auth);
+    // The name servers may not all answer a record made just now, for a minute or so.
+    const fresh = plans.some(p => p.dns.some(d => d.change));
+    await ops.verifyPublic(c, undefined, fresh ? newRecordAttempts : undefined, undefined, auth);
   } catch (error) {
     // A public failure may only be DNS still spreading, so the release normally
     // stays. Not when this run changed who may connect.

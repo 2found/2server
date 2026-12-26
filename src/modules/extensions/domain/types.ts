@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Config } from "../../config/application/config";
 import type { Domain } from "../../domains/domain/schema";
+import type { Retention } from "../../control/infrastructure/retention";
 import type { MoveBlocker,MoveUnit } from "./move";
 import type { ExtensionOutput } from "./outputs";
 
@@ -139,6 +140,9 @@ export interface Extension {
   // Python checks `2srv doctor` and the digest run for this template's instances
   // (the contract is in server/infrastructure/doctor-probe.ts). Static, like alertRules.
   doctorCheck?: string;
+  // Old releases `server cleanup` may remove, for a template that does not keep them
+  // the way the stateful engine does. A deploy removes the same ones.
+  cleanup?(c: Config): Retention[];
   // Exact portable paths, including disabled/retired instances' retained state.
   controlState?: {roots: readonly string[]; schema: z.ZodType<string>};
   // Name used in `2srv init extension <name>` and Extension source
@@ -197,7 +201,7 @@ export interface Extension {
 }
 
 // Native modules contain behavior only; declarations are owned by YAML.
-export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "doctorCheck" | "controlState" | "sourceDeployment" | "sourceSlice" | "move" | "unusedContainers"> & {
+export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "doctorCheck" | "cleanup" | "controlState" | "sourceDeployment" | "sourceSlice" | "move" | "unusedContainers"> & {
   refineSpec?(value: unknown, ctx: z.RefinementCtx): void;
 };
 

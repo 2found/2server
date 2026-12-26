@@ -233,7 +233,7 @@ ln -s ${quote(release)} current.next
 mv -Tf current.next current
 rm -f retired
 trap - ERR
-${extensionRetention(extensionRoot(ext.name))}
+${extensionRetention(ext.name)}
 ${hooks.postInstall?.(c) ?? ""}
 `,
     );
@@ -267,7 +267,7 @@ fi
 mkdir -p ${extensionRoot(ext.name)}
 touch ${extensionRoot(ext.name)}/retired
 # Retain data, secrets, backups and the latest release bundles for recovery.
-${extensionRetention(extensionRoot(ext.name))}
+${extensionRetention(ext.name)}
 `,
   );
   // Last: a removal that the master refuses must not have deleted their data.
