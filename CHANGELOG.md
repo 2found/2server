@@ -12,7 +12,8 @@
   An App with `cloud-metadata: allow` keeps access to all of them.
   [Which addresses](docs/operator-guide.md#applications)
 - **The weekly message now reports an App that is cut off from a network**
-  (`network-link`). Deploy your monitoring App once to get it.
+  (`network-link`), and names old releases, stuck locks and an expiring origin pull
+  certificate in plain words. Deploy your monitoring App once to get it.
 - `doctor` and the weekly message preview no longer depend on a script size limit,
   so they write no temporary file on the server however large the checks grow.
 - `2srv history` now shows failures it missed: a failed `secret set`, `secret

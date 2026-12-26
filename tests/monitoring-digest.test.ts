@@ -306,6 +306,18 @@ describe('on the VM', () => {
     expect(result.argv).not.toContain('reset-failed');
   }, 120_000);
 
+  // access-outdated and app-file come from the CLI alone, never from the VM's program.
+  test('every finding doctor documents has a title for the reader of the message', async () => {
+    const documented = [...(await readFile('docs/doctor.md', 'utf8')).matchAll(/^### ([a-z-]+)$/gm)].map(m => m[1]!)
+      .filter(id => !['access-outdated', 'app-file'].includes(id));
+    const program = digestScript(on(), false);
+    const titles = program.slice(program.indexOf('DIGEST_TITLES = {'), program.indexOf('DIGEST_AREAS = {'));
+    expect(documented.length).toBeGreaterThan(20);
+    expect(documented.filter(id => !titles.includes(`'${id}':`))).toEqual([]);
+    const areas = program.slice(program.indexOf('DIGEST_AREAS = {'), program.indexOf('DIGEST_GROUPS = {'));
+    const checks = [...program.matchAll(/^@check\('([a-z-]+)'/gm)].map(m => m[1]!);
+    expect(checks.filter(name => !areas.includes(`'${name}':`))).toEqual([]);
+  });
   test('a container cut off from an isolated App is in the message, with its own title', async () => {
     await vm.write('vm/srv/security/networks.json', { 'two-net-api': { app: 'api', containers: ['two-db-1'] } });
     expect((await digest(true, p => p, on(), ['network-link'])).code).toBe(0);

@@ -43,6 +43,9 @@ DIGEST_TITLES = {
     'node-silent': 'A second server cannot be reached',
     'alert-firing': 'Monitoring raised an alert',
     'network-link': 'An app is cut off from the web server or a service it uses',
+    'retention': 'Old releases are piling up on the server',
+    'lock-held': 'A command that was cut off still blocks changes to the server',
+    'origin-pull-expiry': 'The certificate that proves requests come from Cloudflare is running out',
     'digest-failed': 'A weekly message is not being delivered',
 }
 # What each check looks at.
@@ -50,6 +53,7 @@ DIGEST_AREAS = {
     'host-baseline': 'security settings', 'updates': 'waiting updates', 'reboot': 'whether a restart is needed',
     'os-support': 'operating system support', 'disk': 'disk space', 'certificates': 'website certificates',
     'apps': 'whether the apps are running', 'network-link': 'the networks of isolated apps',
+    'retention': 'old releases', 'lock': 'commands that were cut off', 'origin-pull': 'the Cloudflare certificate',
     'workers': 'the second servers', 'backup': 'database backups',
     'alerts': 'active alerts', 'digest': 'the weekly message',
 }
