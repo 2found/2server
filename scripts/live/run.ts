@@ -12,7 +12,7 @@ import { type Difference, differences, Gcp, kinds, MACHINE, newRun, planned } fr
 import { change, type Entry, live, liveRuns, pricePerVmHour, reserve, update, usd } from './ledger';
 import { run as runScenario, type ScenarioName, scenarios, type Session, type Vm } from './scenarios';
 
-const usage = `bun scripts/live/run.ts --project ID --region R --cap-usd N --hours H [--scenario smoke|move|cluster|isolated|all] [--shared-project ID]
+const usage = `bun scripts/live/run.ts --project ID --region R --cap-usd N --hours H [--scenario smoke|move|cluster|isolated|access|all] [--shared-project ID]
 bun scripts/live/run.ts --project ID --sweep`;
 
 interface Options { project: string; region: string; capUsd: number; hours: number; scenario: ScenarioName | 'all'; shared: boolean; sweep: boolean }
@@ -95,7 +95,7 @@ async function main(o: Options): Promise<number> {
   // Every refusal comes before the first change.
   const price = pricePerVmHour[o.region];
   if (!price) throw new Error(`No VM price is known for ${o.region}; priced: ${Object.keys(pricePerVmHour).join(', ')}`);
-  const groups: ScenarioName[] = o.scenario === 'all' ? ['move', 'cluster', 'isolated'] : [o.scenario];
+  const groups: ScenarioName[] = o.scenario === 'all' ? ['move', 'cluster', 'isolated', 'access'] : [o.scenario];
   const missing = await gcp.missingApis();
   if (missing.length) throw new Error(`Off in ${o.project}: ${missing.join(', ')}. Enable it yourself; this script changes no project setting.`);
   const account = await gcp.account(), before = await gcp.foreign();
@@ -152,11 +152,11 @@ async function main(o: Options): Promise<number> {
       try { return await remote({ ssh: vm.ssh } as Config, `set -euo pipefail\n{\n${script}\n} </dev/null\n`); }
       catch (error) { throw new Error(`${vm.role}: ${(error as Error).message}`, { cause: error }); }
     },
-    async cli(cwd, args) {
+    async cli(cwd, args, bin) {
       abort.signal.throwIfAborted();
       say(`  $ 2srv ${args.join(' ')}`);
       const p = Bun.spawn([process.execPath, resolve(import.meta.dir, '../../src/cli.ts'), ...args],
-        { cwd, env: cliEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 30 * 60_000 });
+        { cwd, env: bin ? { ...cliEnv, PATH: `${bin}:${cliEnv.PATH}` } : cliEnv, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', timeout: 30 * 60_000 });
       const stop = () => p.kill();
       abort.signal.addEventListener('abort', stop);
       const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
@@ -231,6 +231,8 @@ async function main(o: Options): Promise<number> {
       ...(finished.includes('move') ? [] : ['server move on real VMs (--scenario move)']),
       ...(finished.includes('cluster') ? [] : ['worker nodes and a master move with workers on real VMs (--scenario cluster)']),
       ...(finished.includes('isolated') ? [] : ['isolated Apps on real VMs (--scenario isolated)']),
+      ...(finished.includes('access') ? [] : ['read-only keys through IAP and across a move (--scenario access)']),
+      'That the IAP tunnel role alone is enough for a read key: the run uses the operator\'s account',
     ],
   };
   const report = join(dir, 'evidence.json');

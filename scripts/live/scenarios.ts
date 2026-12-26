@@ -10,7 +10,7 @@ import type { Image } from './gcp';
 export interface Vm { role: string; image: Image; ssh: Config['ssh']; originIp: string }
 export interface Session {
   root: string;
-  cli(cwd: string, args: string[]): Promise<{ out: string; json?: any }>;   // throws unless the command exits 0
+  cli(cwd: string, args: string[], bin?: string): Promise<{ out: string; json?: any }>;   // `bin` leads PATH; throws unless the command exits 0
   sh(vm: Vm, script: string): Promise<string>;                              // as root
   step<T>(label: string, work: () => Promise<T>): Promise<T>;
   check(): void;                                                            // throws after Ctrl-C
@@ -263,8 +263,68 @@ systemctl daemon-reload; systemctl restart 2server-metadata-events.service`);
   s.results.proven.push(`${label}: an older server refuses an isolated App, and takes it after server harden --apply`);
 }
 
+// A read key as its holder uses it: the printed file and host key line, their own
+// ssh trust, port 22 closed to all but IAP. Then across a move and a rollback.
+async function access(s: Session, { old, next }: Vms) {
+  const dir = await s.step('access: setup', async () => {
+    const dir = await server(s, 'reads', old!);
+    await deploy(s, dir, app(serve, {}));
+    for (const name of ['ci', 'agent']) {
+      const made = Bun.spawn(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(dir, name)], { stdout: 'ignore', stderr: 'ignore' });
+      if (await made.exited !== 0) throw new Error('ssh-keygen failed');
+    }
+    return dir;
+  });
+  // ssh reads known_hosts from the account's home, whatever HOME says.
+  const bin = join(dir, 'holder-bin'), known = join(dir, 'holder-known');
+  await mkdir(bin, { recursive: true });
+  await writeFile(join(bin, 'ssh'), `#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -o UserKnownHostsFile='${known}' -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none "$@"\n`, { mode: 0o755 });
+  const accept = async (name: string, data: { connection: string; knownHosts: string }) => {
+    if (!data.connection.includes('\niap:\n')) throw new Error(`access: the connection file has no iap: ${data.connection}`);
+    await write(dir, `${name}.read.yaml`, `${data.connection}identityFile: ./${name}\n`);
+    await writeFile(known, `${data.knownHosts}\n`, { mode: 0o600 });
+  };
+  const read = (name: string, ...args: string[]) => s.cli(dir, [...args, '--connection', `${name}.read.yaml`, '--json'], bin);
+  const refused = (what: string, code: string, work: Promise<unknown>) => work.then(() => { throw new Error(`access: ${what} was accepted`); },
+    error => { if (!(error as Error).message.includes(code)) throw error; });
+  const serves = async (name: string) => {
+    const { json } = await read(name, 'get', 'app');
+    if (json.data[0]?.name !== 'api') throw new Error(`access: unexpected answer ${JSON.stringify(json.data)}`);
+  };
+
+  await s.step('access: read through IAP', async () => {
+    for (const name of ['ci', 'agent'])
+      await accept(name, (await s.cli(dir, ['server', 'access', 'add', name, '--public-key', `${name}.pub`, '--apply', '--json'])).json.data);
+    await serves('ci');
+    await read('ci', 'doctor');
+    await read('ci', 'history');
+    await refused('a deploy with a read key', 'E_READ_ONLY', read('ci', 'deploy', '-f', 'api.yaml', '--apply'));
+    await writeFile(known, '');
+    await refused('an unknown host key', 'E_SSH_HOST_KEY', read('ci', 'get', 'app'));
+  });
+  s.results.proven.push('A read key works through a real IAP tunnel with strict host keys, and cannot deploy');
+
+  await move(s, dir, 'access', next!, false);
+  await s.step('access: after the move', async () => {
+    for (const name of ['ci', 'agent']) await accept(name, (await s.cli(dir, ['server', 'access', 'show', name, '--json'])).json.data);
+    for (const name of ['ci', 'agent']) await serves(name);
+  });
+  s.results.proven.push('Read keys follow a server move and work with the new connection file');
+
+  await s.step('access: revoke, then roll back', async () => {
+    await s.cli(dir, ['server', 'access', 'remove', 'ci', '--apply']);
+    const { json } = await s.cli(dir, ['server', 'move', 'status', '--json']);
+    await s.cli(dir, ['server', 'move', 'rollback', '--discard-since', json.data.openedAt, '--apply', '--json']);
+    await accept('agent', (await s.cli(dir, ['server', 'access', 'show', 'agent', '--json'])).json.data);
+    await serves('agent');
+    await accept('ci', (await s.cli(dir, ['server', 'access', 'show', 'agent', '--json'])).json.data);
+    await refused('a key revoked before the rollback', 'E_SSH_AUTH', read('ci', 'get', 'app'));
+  });
+  s.results.proven.push('A key revoked on the new VM stays revoked after a rollback');
+}
+
 export interface Scenario { vms: Record<string, Image>; run(s: Session, vms: Vms): Promise<void> }
-export const scenarios: Record<'smoke' | 'move' | 'cluster' | 'isolated', Scenario> = {
+export const scenarios: Record<'smoke' | 'move' | 'cluster' | 'isolated' | 'access', Scenario> = {
   smoke: { vms: { a: 'debian-12', b: 'debian-13' }, run: smoke },
   move: {
     vms: { 'old-deb': 'debian-12', 'new-deb': 'debian-13', 'old-ubu': 'ubuntu-22.04', 'new-ubu': 'ubuntu-24.04' },
@@ -282,6 +342,7 @@ export const scenarios: Record<'smoke' | 'move' | 'cluster' | 'isolated', Scenar
       if (failed.length) throw new Error(failed.join('\n'));
     },
   },
+  access: { vms: { old: 'debian-12', next: 'debian-13' }, run: access },
   cluster: { vms: { master: 'debian-12', worker1: 'debian-13', worker2: 'ubuntu-24.04', next: 'debian-13' }, run: cluster },
 };
 export type ScenarioName = keyof typeof scenarios;
