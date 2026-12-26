@@ -12,7 +12,7 @@ import { type Difference, differences, Gcp, kinds, MACHINE, newRun, planned } fr
 import { change, type Entry, live, liveRuns, pricePerVmHour, reserve, update, usd } from './ledger';
 import { run as runScenario, type ScenarioName, scenarios, type Session, type Vm } from './scenarios';
 
-const usage = `bun scripts/live/run.ts --project ID --region R --cap-usd N --hours H [--scenario smoke|move|cluster|all] [--shared-project ID]
+const usage = `bun scripts/live/run.ts --project ID --region R --cap-usd N --hours H [--scenario smoke|move|cluster|isolated|all] [--shared-project ID]
 bun scripts/live/run.ts --project ID --sweep`;
 
 interface Options { project: string; region: string; capUsd: number; hours: number; scenario: ScenarioName | 'all'; shared: boolean; sweep: boolean }
@@ -95,7 +95,7 @@ async function main(o: Options): Promise<number> {
   // Every refusal comes before the first change.
   const price = pricePerVmHour[o.region];
   if (!price) throw new Error(`No VM price is known for ${o.region}; priced: ${Object.keys(pricePerVmHour).join(', ')}`);
-  const groups: ScenarioName[] = o.scenario === 'all' ? ['move', 'cluster'] : [o.scenario];
+  const groups: ScenarioName[] = o.scenario === 'all' ? ['move', 'cluster', 'isolated'] : [o.scenario];
   const missing = await gcp.missingApis();
   if (missing.length) throw new Error(`Off in ${o.project}: ${missing.join(', ')}. Enable it yourself; this script changes no project setting.`);
   const account = await gcp.account(), before = await gcp.foreign();
@@ -230,6 +230,7 @@ async function main(o: Options): Promise<number> {
       'Postgres backup to and restore from cloud storage',
       ...(finished.includes('move') ? [] : ['server move on real VMs (--scenario move)']),
       ...(finished.includes('cluster') ? [] : ['worker nodes and a master move with workers on real VMs (--scenario cluster)']),
+      ...(finished.includes('isolated') ? [] : ['isolated Apps on real VMs (--scenario isolated)']),
     ],
   };
   const report = join(dir, 'evidence.json');

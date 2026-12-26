@@ -201,14 +201,85 @@ async function cluster(s: Session, { master, worker1, worker2, next }: Vms) {
   s.results.proven.push('the master moves and the worker reaches the new master');
 }
 
+// An App with a network of its own, on a real kernel with the distribution's own
+// iptables: what it reaches, what reaches it, a reboot, and a server set up by an
+// earlier CLI.
+async function isolatedServer(s: Session, name: string, vm: Vm) {
+  const label = vm.image;
+  const bound = { bindings: { REDIS_URL: { app: 'redis', output: 'url' } } };
+  const named = (app_: string, command: string, more: object) => ({ ...app(command, more), metadata: { name: app_ } });
+  const dir = await s.step(`${label}: setup`, async () => {
+    const dir = await server(s, name, vm);
+    await deploy(s, dir, redis(false));
+    await deploy(s, dir, named('web', serve, {}));
+    await deploy(s, dir, app(who, { isolated: true, ...bound }));
+    return dir;
+  });
+  // One line for each thing that is not as it should be. The two reachable
+  // answers come first: without them a closed path would prove nothing.
+  const check = (api: string) => `of() { docker ps -q --filter "name=two-${name}-$1-" | head -1; }
+ip() { docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$1" | cut -d' ' -f1; }
+api=$(of ${api}); web=$(of web); test -n "$api" && test -n "$web" || { echo 'an App is not running'; exit 0; }
+edge=$(docker ps -q --filter label=com.docker.compose.project=two-server-edge)
+apiName=$(docker inspect -f '{{.Name}}' "$api" | tr -d /)
+get() { docker exec "$1" wget -q -T 4 -O- "$2" 2>/dev/null; }
+get "$edge" "http://$apiName:8080/" | grep -qx ok || echo 'the web server does not reach the App'
+get "$api" http://127.0.0.1:8080/cgi-bin/who | grep -q +PONG || echo 'the App does not reach its bound Redis'
+docker exec "$web" wget -q -T 4 -O- http://127.0.0.1:8080/ 2>/dev/null | grep -qx ok || echo 'the other App does not answer itself'
+docker exec "$api" nslookup example.com >/dev/null 2>&1 || echo 'the App has no DNS'
+get "$web" "http://$(ip "$api"):8080/" >/dev/null && echo 'another App reaches the App by address'
+get "$web" "http://$apiName:8080/" >/dev/null && echo 'another App reaches the App by name'
+get "$api" "http://$(ip "$web"):8080/" >/dev/null && echo 'the App reaches another App'
+for c in "$api" "$web"; do get "$c" http://169.254.169.254/ >/dev/null && echo 'an App reaches the cloud metadata'; done
+true`;
+  const holds = async (api = 'api') => {
+    const wrong = (await s.sh(vm, check(api))).trim();
+    if (wrong) throw new Error(`${label}: ${wrong.replaceAll('\n', '; ')}`);
+    return true;
+  };
+  await until(s, `${label}: isolation after the deploy`, 60, holds);
+  s.results.proven.push(`${label}: only the web server and the bound Redis reach the isolated App; it reaches no other App and no cloud metadata`);
+
+  await s.step(`${label}: reboot`, async () => {
+    await reboot(s, vm);
+    await until(s, `${label}: isolation after the reboot`, 420, holds);
+  });
+  s.results.proven.push(`${label}: isolation and serving hold after a real reboot`);
+
+  await s.step(`${label}: a server set up by an earlier CLI`, async () => {
+    // What such a server has: the metadata firewall without the network program.
+    await s.sh(vm, `cd /opt/2server/security && rm app-networks.py
+sed -i '/app-networks/d' metadata-events.sh 2server-metadata.service 20-2server-metadata.conf
+cp 2server-metadata.service /etc/systemd/system/; cp 20-2server-metadata.conf /etc/systemd/system/docker.service.d/
+systemctl daemon-reload; systemctl restart 2server-metadata-events.service`);
+    const late = named('late', who, { isolated: true, ...bound });
+    const refused = await deploy(s, dir, late).then(() => '', error => (error as Error).message);
+    if (!refused.includes('server harden --apply')) throw new Error(`${label}: the deploy should name server harden: ${refused.slice(-300) || 'it was accepted'}`);
+    await s.cli(dir, ['server', 'harden', '--apply', '--json']);
+    await deploy(s, dir, late);
+    await until(s, `${label}: isolation after the upgrade`, 60, () => holds('late'));
+    await holds();
+  });
+  s.results.proven.push(`${label}: an older server refuses an isolated App, and takes it after server harden --apply`);
+}
+
 export interface Scenario { vms: Record<string, Image>; run(s: Session, vms: Vms): Promise<void> }
-export const scenarios: Record<'smoke' | 'move' | 'cluster', Scenario> = {
+export const scenarios: Record<'smoke' | 'move' | 'cluster' | 'isolated', Scenario> = {
   smoke: { vms: { a: 'debian-12', b: 'debian-13' }, run: smoke },
   move: {
     vms: { 'old-deb': 'debian-12', 'new-deb': 'debian-13', 'old-ubu': 'ubuntu-22.04', 'new-ubu': 'ubuntu-24.04' },
     async run(s, vms) {
       await movePair(s, 'mdeb', vms['old-deb']!, vms['new-deb']!);
       await movePair(s, 'mubu', vms['old-ubu']!, vms['new-ubu']!);
+    },
+  },
+  isolated: {
+    vms: { deb12: 'debian-12', deb13: 'debian-13', ubu22: 'ubuntu-22.04', ubu24: 'ubuntu-24.04' },
+    async run(s, vms) {
+      // All end before the first failure is reported: the VMs are torn down after it.
+      const done = await Promise.allSettled(Object.entries(vms).map(([name, vm]) => isolatedServer(s, name, vm)));
+      const failed = done.flatMap(d => d.status === 'rejected' ? [(d.reason as Error).message] : []);
+      if (failed.length) throw new Error(failed.join('\n'));
     },
   },
   cluster: { vms: { master: 'debian-12', worker1: 'debian-13', worker2: 'ubuntu-24.04', next: 'debian-13' }, run: cluster },

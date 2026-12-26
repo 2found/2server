@@ -110,6 +110,7 @@ spec:
   healthPath: /healthz  # answers 2xx when ready
   memoryMb: 256
   cpus: 0.5
+  isolated: true        # other Apps cannot reach it; see below
   env:
     NODE_ENV: production
   secrets:              # remove this block if the app needs no secret
@@ -120,6 +121,11 @@ domains:                # remove this block for an app without a domain
     hosts: [api.example.com]
     upstream: {kind: import, name: up_two_api}
 ```
+
+`isolated: true` gives the app a network of its own: only the web server and the
+services you name under `bindings` share it. Remove the line if another App must
+call this one by container name, or if it runs on workers. See
+[network isolation](source-config.md#network-isolation).
 
 Apps run with every Linux capability dropped. Listening on a port such as 80
 still works. An image whose program carries a file capability (Caddy's does) fails

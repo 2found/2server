@@ -5,6 +5,7 @@ import { mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { extensionRegistry } from '../src/modules/extensions/application/registry';
+import { appSchema } from '../src/modules/apps/domain/schema';
 import { parseDocument } from '../src/modules/source/application/documents';
 import { appTemplate,extensionTemplate,serviceTemplate,templateApp } from '../src/modules/source/application/templates';
 import { schemaCommand } from '../src/modules/source/cli/schema';
@@ -75,6 +76,11 @@ async function sources(): Promise<[string, any][]> {
 }
 
 describe('schema', () => {
+  test('a new App file has a network of its own; a file without the field keeps the shared one', () => {
+    expect(appTemplate('api').spec).toMatchObject({isolated: true});
+    expect(appSchema.parse({name: 'api', image: 'example/api@sha256:' + 'a'.repeat(64), port: 8080, healthPath: '/', memoryMb: 64, cpus: 0.1}).isolated).toBeUndefined();
+  });
+
   test('every example and init file validates against what schema prints', async () => {
     for (const [name, doc] of await sources()) {
       expect([name, problems(all, doc)]).toEqual([name, []]);

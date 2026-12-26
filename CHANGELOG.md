@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **New App files are isolated.** `2srv init app NAME` writes `isolated: true`, so
+  another App cannot reach the new one. Name the services it uses in `bindings`,
+  or remove the line. Existing files and Apps do not change.
+  [Network isolation](docs/source-config.md#network-isolation)
+
 ## 0.4.0
 
 2server is safer to hand to an AI agent: a read-only key, a plan that is released

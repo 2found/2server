@@ -124,8 +124,9 @@ upstreams.
 
 ### Network isolation
 
-By default every App and service on a server shares one Docker network. An App
-with `isolated: true` gets its own, `two-SERVER-APP-net`:
+Without `isolated`, every App and service on a server shares one Docker network.
+An App with `isolated: true` gets its own, `two-SERVER-APP-net`. A file from
+`2srv init app NAME` has it; an existing file stays as it is until you add it:
 
 ```yaml
 spec:

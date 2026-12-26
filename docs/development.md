@@ -63,7 +63,7 @@ bun scripts/live/run.ts --project ID --region us-central1 --cap-usd 10 --hours 4
 | `--region` | Only a region the script has a price for: `us-central1` |
 | `--cap-usd` | No default. Earlier runs on this machine plus the worst case of this one must stay under it |
 | `--hours` | Lifetime of each VM; GCP deletes it then, also if the script died |
-| `--scenario` | `smoke`: 2 VMs, SSH and the link. `move`: 4 VMs, Debian 12→13 and Ubuntu 22.04→24.04. `cluster`: 4 VMs, two workers, a reboot, a dead worker, a master move. `all` (default): `move`, then `cluster` |
+| `--scenario` | `smoke`: 2 VMs, SSH and the link. `move`: 4 VMs, Debian 12→13 and Ubuntu 22.04→24.04. `cluster`: 4 VMs, two workers, a reboot, a dead worker, a master move. `isolated`: 4 VMs, one per system: what an isolated App reaches, a reboot, an upgrade from an older setup. `all` (default): `move`, `cluster`, then `isolated` |
 | `--shared-project ID` | Repeat the `--project` id. Needed when the project has VMs that are not live-test VMs. The run region must hold none of them. Other VMs, disks, networks and firewall rules are compared before and after: a change made by this account fails the run, others are only reported |
 | `--sweep` | With `--project` only: print the commands that remove what broken runs left. It deletes nothing |
 

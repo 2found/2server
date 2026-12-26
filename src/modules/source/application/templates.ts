@@ -9,7 +9,7 @@ export function serverTemplate(name:string) {
 }
 export function appTemplate(name:string) {
  const template={apiVersion:'2server.app/v1',kind:'App',metadata:{name},
-  spec:{image:`ghcr.io/example/${name}:latest`,port:8080,healthPath:'/healthz',memoryMb:256,cpus:0.5},
+  spec:{image:`ghcr.io/example/${name}:latest`,port:8080,healthPath:'/healthz',memoryMb:256,cpus:0.5,isolated:true},
   domains:[{name,zone:'example.com',hosts:[`${name}.example.com`],upstream:{kind:'import',name:`up_two_${name}`}}]};
  parseDocument(template);return template;
 }
