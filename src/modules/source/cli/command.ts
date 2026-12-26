@@ -193,7 +193,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   const d=templates[args[1] as keyof typeof templates](args[2]);const file=resolve(args[4]);
   if(args[1]==='server'&&!file.endsWith('.json'))throw usageError('Bootstrap server manifests use .json; source App/Extension files also support YAML');
   await mkdir(dirname(file),{recursive:true});await writeFile(file,file.endsWith('.json')?JSON.stringify(d,null,2)+'\n':Bun.YAML.stringify(d,null,2)+'\n',{flag:'wx',mode:args[1]==='server'?0o600:0o644});
-  console.log(`Created ${file}; edit config and set its declared secrets before apply.`);return true;
+  console.log(`Created ${file}; ${args[1]==='server'?'put the address and SSH user of your VM in it':'edit it, and store the secrets it declares with 2srv secret set'} before --apply.`);return true;
  }
  if(!args.includes('-f')&&!args.includes('--file')&&args[0]!=='apply')return false;
  if(!['validate','plan','apply','deploy','delete','get','rollback'].includes(args[0]) || (args[1]&&!args[1].startsWith('-')))return false;
@@ -292,6 +292,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     prepared={image:await fileOperations.resolveImage(c,requested,true),server:c.name};
    },{resources});
   }
+  let deployed='';
   await fileOperations.connectedCommand(['file-action','--spec',pending,...conn,...(mutate?['--apply']:[])],async (internal,session)=>{
    const manifest=internal.at(-1)!;let c=await readConfig(manifest);
    console.log(`Config: ${path}\nConnection: ${connection}\nServer: ${c.name}\nResource: ${doc.kind==='Extension'&&doc.template?'App':doc.kind}/${doc.metadata.name}`);
@@ -310,6 +311,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
      const {zone,...policy}=doc.spec;
      c=configSchema.parse({...c,cloudflare:{...c.cloudflare,zones:{...c.cloudflare.zones,[zone]:policy}}});
      await Bun.write(manifest,JSON.stringify(c));
+     deployed=`Deployed ${label}.`;
     }
     return;
    }
@@ -488,6 +490,8 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     }
    }
    if(mutate) {
+    const running=doc.kind==='App'?c.apps.find(a=>a.name===name)?.image:undefined;
+    deployed=`Deployed ${label}${running?`: ${running}`:'.'}`;
     const history=join(operatorState(c.name),'deployments');await mkdir(history,{recursive:true,mode:0o700});
     await writeFile(join(history,crypto.randomUUID()+'.json'),JSON.stringify({appliedConfig:doc.kind==='App'?c.apps.find(a=>a.name===name):doc.spec,document:doc,appliedAt:new Date().toISOString(),configPath:path,requestedImage:doc.kind==='App'?(o['--image']??doc.spec.image):undefined,resolvedImage:doc.kind==='App'?c.apps.find(a=>a.name===name)?.image:undefined}),{mode:0o600});
     const records=await Promise.all((await readdir(history)).map(async f=>{
@@ -498,6 +502,8 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     for(const r of records.sort((a,b)=>b.time-a.time).slice(20))await rm(join(history,r.f));
    }
   },{resources});
+  // Only when the server has saved it.
+  if(deployed)console.log(deployed);
  } finally {await rm(dir,{recursive:true,force:true});}
  return true;
 }

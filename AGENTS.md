@@ -24,7 +24,7 @@ Use the module map in [CLI architecture](docs/ARCHITECT-CLI.md#module-layout)
 to find the owning file. The shipped operating skill is `skills/2server/`;
 Terraform provider roots live in `terraform/` and isolated checks in `tests/`.
 The skill plugin and both marketplace catalogs follow [agent distribution](docs/agent-plugins.md).
-Keep the Claude/Codex plugin identities and independent plugin versions aligned.
+Keep the Claude/Codex plugin identities aligned; both manifests carry the version of `package.json`.
 
 Within a module, `domain` is pure validation/types/rules, `application` coordinates
 use cases, `infrastructure` owns effects/adapters, and `cli` validates arguments,

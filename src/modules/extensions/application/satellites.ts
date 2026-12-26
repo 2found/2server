@@ -116,6 +116,8 @@ export async function openSatellites(c: Config, ext: Extension): Promise<Satelli
       // Until its first copy is complete it starts from nothing, whatever an old one left there.
       for (const s of wanted) {
         try {
+          const kept = now[s.node] ? await s.keep?.() : undefined;
+          if (kept) { console.warn(`${s.node}: ${kept}`); continue; }
           const line = await installSatellite(c, ext.name, s, !now[s.node]);
           if (line.startsWith('warning: ')) console.warn(`${s.node}: ${line.slice(9)}`);
           else progress(`${s.node}: ${line}`);

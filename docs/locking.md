@@ -78,16 +78,17 @@ independent database schemas.
 
 | Command | What it holds |
 | --- | --- |
-| `server move` preview, `--copy-only`, `status` | Nothing. You can keep releasing; the next run copies again |
-| `server move --apply` | `server` on the old VM from `freeze`, then on the new one, until the move finishes or is rolled back |
+| `server move` preview, `status` | Nothing |
+| `server move --copy-only --apply` | No lock: you can keep releasing, and the next run copies again. Node changes are refused until the move is finished or rolled back |
+| `server move --apply` | `server` on the old VM from `freeze`, for good. `server` on the new VM until the `open` step ends; from then on it takes releases, also before `move finish` |
 | `node add`, `remove`, `replace` | `server` on the master for the whole run |
 | `server maintenance on` and `off` | `domains` |
 | `app NAME reseed`, `promote-reader` | `server` |
 | `node list`, `node status`, `app NAME readers` | Nothing |
 
 A move keeps its lock across interrupted runs: run the same command again to
-continue. Other changes are refused until it ends, `server unlock` does not
-release it, and node changes answer `E_MOVE_INCOMPLETE`. See
+continue. Until then other changes are refused and `server unlock` does not
+release it. Node changes answer `E_MOVE_INCOMPLETE`. See
 [when a step fails](move-master.md#when-a-step-fails).
 
 ## Snapshot commits

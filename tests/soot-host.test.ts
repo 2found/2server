@@ -211,7 +211,7 @@ with tempfile.TemporaryDirectory() as temp:
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
     m.write_app_env({**q, 'app_env': 'SOOT_TURNSTILE_SECRET=rotated\nOTHER_KEY=a/b+c=\n'})
     assert target.read_text() == 'SOOT_TURNSTILE_SECRET=rotated\nOTHER_KEY=a/b+c=\n'
-    dsn = 'postgres://soot:s%40cret@two-lohi-postgres:5432/soot'
+    dsn = 'postgres://soot:s%40cret@two-prod-postgres:5432/soot'
     m.write_app_env({**q, 'app_env': 'DATABASE_URL=' + dsn + '\n'})
     assert target.read_text() == 'DATABASE_URL=' + dsn + '\n'
     for bad in ['lower=x\n', 'KEY=$(id)\n', 'KEY=x', 'KEY=x\nKEY2=has space\n', '']:

@@ -56,6 +56,7 @@ export interface Satellite {
   install: string;                                         // `$fresh` is 1 to replace its data; prints one line for the operator
   remove: string;                                          // also deletes the data it kept there
   status: string;                                          // read-only; prints one JSON object
+  keep?(): Promise<string | undefined>;                    // why a deploy must not touch the one that runs now
 }
 
 // Hooks for extensions whose lifecycle is the shared stateful engine

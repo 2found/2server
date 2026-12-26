@@ -1,7 +1,7 @@
 # Documentation
 
-Start with the [quick start](quick-start.md): an empty VM to a released, backed-up
-app. The [documentation website](https://2found.dev/docs/2server/) publishes a
+Start with the [quick start](quick-start.md): from an empty VM to a released app
+and a backup of the server's configuration. The [documentation website](https://2found.dev/docs/2server/) publishes a
 snapshot of this directory, which stays the source of truth.
 
 Paths and source commands assume a standalone 2server checkout. App manifests and

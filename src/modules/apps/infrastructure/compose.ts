@@ -187,7 +187,7 @@ export function composeUpstreamSnippet(a: App, name: string) {
   // A single transport error must not quarantine the only serving upstream,
   // and neither may a slow probe: a CPU-starved host answers /healthz late,
   // not never. Ejecting the sole peer turns that slowness into a 503 for every
-  // request. Measured on lohi-app 2026-10-19: a live, serving api answered the
+  // request. Measured in production 2026-10-19: a live, serving api answered the
   // probe in 5.0-8.9s while its cgroup was starved, and the old 4s x 3 budget
   // ejected it four times in one hour, 502'ing every host behind it. Five 10s
   // misses (~50s) survives a starved host and still removes a dead one; the

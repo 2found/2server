@@ -17,7 +17,7 @@ import { replicaTotal } from "../domain/placement";
 import { replicaNames } from "../domain/replicas";
 import { appSchema } from "../domain/schema";
 import { adoptCompose,composePods } from "../infrastructure/compose";
-import { usageError } from '../../../shared/domain/codes';
+import { didYouMean,usageError } from '../../../shared/domain/codes';
 import { isJson,progress,report } from '../../../shared/cli/output';
 const publicApp = (a: Config["apps"][number]) => ({
   name: a.name,
@@ -43,10 +43,11 @@ export async function appResource(r: Request, c: Config, state: string, original
   if (resource === "app") {
     const a = c.apps.find((a) => a.name === name);
     const templateApps=enabledExtensions(c);
+    const notFound = () => usageError(`No App ${didYouMean(name!, [...c.apps, ...templateApps].map(app => app.name))}`, 'Run 2srv app for the list');
     const ext=templateApps.find(e=>e.name===name);
     const publicTemplate=(e:typeof templateApps[number])=>({name:e.name,template:c.extensionApps[e.name]?.template??e.cliName??e.name,runtime:'template',commands:Object.keys(e.commands??{})});
     if (inspect) {
-      if (name && !a && !ext) throw usageError("App not found");
+      if (name && !a && !ext) throw notFound();
       emit(a ? publicApp(a) : ext?publicTemplate(ext):[...c.apps.map(publicApp),...templateApps.map(publicTemplate)]);
       return;
     }
@@ -65,7 +66,7 @@ export async function appResource(r: Request, c: Config, state: string, original
       const copies=verb==='delete'?(ext.stateful?.satellites?.(c)??[]).map(s=>s.node):[];
       if(copies.length)progress(`The copies of ${ext.name} on ${copies.join(', ')} are deleted with their data.${plan?'':' The data on the master stays.'}`);
       if(dry())return;
-      if(verb!=='delete'){await deployExtension(c,ext.name,state);return;}
+      if(verb!=='delete'){await deployExtension(c,ext.name,state);console.log(`${verb==='deploy'?'Deployed':'Restarted'} App/${ext.name}.`);return;}
       const purged=plan?await purgeExtension(c,ext):undefined;
       if(!plan){if(ext.stateful)await removeStateful(c,ext);else await ext.remove!(withExtensionDomains(c));}
       const updated=structuredClone(c);
@@ -107,7 +108,7 @@ export async function appResource(r: Request, c: Config, state: string, original
       await saveManifest(r.file, original, updated);
       return;
     }
-    if (!a) throw usageError("App not found");
+    if (!a) throw notFound();
     if (verb === "deploy") {
       const next = appSchema.parse({...a, image: options.image ?? a.image});
       if (dry()) return;
@@ -115,6 +116,7 @@ export async function appResource(r: Request, c: Config, state: string, original
       await deployApp(c, next);
       await saveManifest(r.file, original, {...c, apps: c.apps.map(x => x.name === name ? next : x)});
       if (isJson()) report({resource: `App/${next.name}`, generation: await currentGeneration(c, next.name).catch(() => null), image: next.image, previous: a.image});
+      console.log(`Deployed App/${a.name}: ${next.image}`);
       return;
     }
     if (verb === "logs") {
@@ -175,7 +177,11 @@ docker logs --tail ${tail} "$n" 2>&1`));
         apps: c.apps.map((x) => (x.name === name ? prior : x)),
       });
       if (isJson()) report({resource: `App/${a.name}`, generation: await currentGeneration(c, a.name).catch(() => null), image: prior.image, previous: a.image});
-    } else await deployApp(c, a);
+      console.log(`Rolled back App/${a.name} to ${prior.image}`);
+    } else {
+      await deployApp(c, a);
+      console.log(`Restarted App/${a.name}.`);
+    }
     return;
   }
   if (resource === "pod") {

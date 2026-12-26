@@ -17,7 +17,7 @@ const c=configSchema.parse({version:1,name:'test',ssh:{kind:'ssh',host:'example.
 const digest='example/app@sha256:'+'a'.repeat(64);
 const source={apiVersion:'2server.app/v1',kind:'App',metadata:{name:'api'},spec:{image:digest,port:8080,memoryMb:512,cpus:1,env:{NEW:'value'},instanceEnv:{DURABLE:'ingestors-${generation}'},volumeMounts:[{name:'data',mountPath:'/data'}],healthCheck:{command:['wget','--spider','http://localhost:8080/readyz']},preDeploy:{command:['migrate']}}};
 const sourceApp=(raw:any=source)=>authoritativeApp(parseDocument(raw) as any,digest);
-const old=appSchema.parse({...sourceApp(),env:{STALE:'must-remove'},command:['old-command'],compose:{project:'legacy',services:{blue:'api-blue',green:'api-green'},containers:{blue:'prod-api-blue',green:'prod-api-green'},upstreamFile:'/opt/lohi/caddy/api.caddy',upstreamName:'up_prod-api',migrationRequired:true}});
+const old=appSchema.parse({...sourceApp(),env:{STALE:'must-remove'},command:['old-command'],compose:{project:'legacy',services:{blue:'api-blue',green:'api-green'},containers:{blue:'prod-api-blue',green:'prod-api-green'},upstreamFile:'/opt/legacy/caddy/api.caddy',upstreamName:'up_prod-api',migrationRequired:true}});
 function template():any {
  return {name:'legacy',services:Object.fromEntries(['blue','green'].map(color=>[`api-${color}`,{container_name:`prod-api-${color}`,image:digest,command:['old-command'],environment:{STALE:'secret-old'},networks:{edge:{}},volumes:[{type:'volume',source:`data-${color}`,target:'/data'}]}])),networks:{edge:{external:true,name:'edge'}},volumes:Object.fromEntries(['blue','green'].map(color=>[`data-${color}`,{name:`legacy_data-${color}`,external:true}])),'x-2server':{owner:c.name,app:old.name,current:'blue',previous:'',specs:{blue:old}}};
 }

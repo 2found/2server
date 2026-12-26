@@ -121,6 +121,8 @@ for new in ${words(names)}; do
 done
 echo ready`;
 }
+// `held` when the node still has all of these containers.
+export const heldScript = (names: string[]) => `if docker inspect ${names.map(quote).join(' ')} >/dev/null 2>&1; then echo held; else echo gone; fi`;
 // `present` on a node that already runs (or holds, stopped) exactly these replicas.
 export function presentScript(names: string[], ports: string[], running: boolean): string {
   return `${names.map((name, i) => `[ "$(docker inspect -f '{{range .HostConfig.PortBindings}}{{range .}}{{.HostIp}}:{{.HostPort}}{{end}}{{end}} {{.State.Running}}' ${quote(name)} 2>/dev/null)" = ${quote(`${ports[i] ?? ''} ${running}`)} ] || { echo absent; exit 0; }`).join('\n')}

@@ -165,8 +165,8 @@ independently. The recommended repository layout keeps the bundle and its
 deploy document in one directory:
 
 ```sh
-soot spawn --source lohi2 soot-source            # creates soot-source/soot/source.json
-2srv init soot-source lohi2 --runtime soot -o soot-source/deploy.yaml
+soot spawn --source acme soot-source            # creates soot-source/soot/source.json
+2srv init soot-source acme --runtime soot -o soot-source/deploy.yaml
 # edit soot-source/soot/soots/... then
 soot bundle --refresh soot-source
 2srv deploy -f soot-source/deploy.yaml --apply
@@ -175,7 +175,7 @@ soot bundle --refresh soot-source
 ```yaml
 apiVersion: 2server.app/v1
 kind: SootSource
-metadata: {name: lohi2}        # source id; spec.source overrides it (e.g. 2found)
+metadata: {name: acme}        # source id; spec.source overrides it (e.g. 2found)
 spec:
   runtime: soot                # the installed Soot App on this server
   bundle: "."                  # this directory

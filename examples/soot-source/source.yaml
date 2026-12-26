@@ -1,10 +1,10 @@
 apiVersion: 2server.app/v1
 kind: SootSource
-# Generate with: 2srv init soot-source lohi2 --runtime helper -o <bundle>/deploy.yaml
+# Generate with: 2srv init soot-source acme --runtime helper -o <bundle>/deploy.yaml
 # Deploy with:   2srv deploy -f <this file> --apply
 # metadata.name is the source id; set spec.source when the id is not a valid
 # 2server name (for example one that starts with a digit).
-metadata: {name: lohi2}
+metadata: {name: acme}
 spec:
   runtime: helper      # the installed Soot App (kind: App, template: soot)
-  bundle: ./bundle     # created with soot spawn --source lohi2; refresh with soot bundle --refresh
+  bundle: ./bundle     # created with soot spawn --source acme; refresh with soot bundle --refresh

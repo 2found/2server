@@ -1,4 +1,5 @@
-#!/usr/bin/env node
+#!/usr/bin/env -S node --
+// `--` stops Node from reading the CLI's own --env-file as a Node option.
 const { spawnSync } = require('node:child_process');
 const { resolve } = require('node:path');
 const result = spawnSync('bun', [resolve(__dirname, '../src/cli.ts'), ...process.argv.slice(2)], { stdio: 'inherit' });

@@ -18,7 +18,7 @@ const image='registry.example/soot@sha256:35c9af6ab29b4ffea7374a1233b677afef1a79
 const installed={phase:'installed' as const,control_revision:'revisions/11111111-1111-4111-8111-111111111111',current:'22222222-2222-4222-8222-222222222222',image,running:true};
 afterEach(async()=>{Object.assign(sootOperations,original);setVmSecrets();for(const d of dirs.splice(0))await rm(d,{recursive:true,force:true});});
 
-async function source(name='lohi2',spec:Record<string,unknown>={}) {
+async function source(name='acme',spec:Record<string,unknown>={}) {
   const f=await fixture();dirs.push(f.dir);
   await cp(join(import.meta.dir,'../examples/soot-source'),join(f.dir,'source'),{recursive:true});
   // Match a fresh clone: Git drops the empty install root.
@@ -29,7 +29,7 @@ async function source(name='lohi2',spec:Record<string,unknown>={}) {
   const doc=parseDocument(raw);if(doc.kind!=='SootSource')throw new Error('fixture kind');
   return {...f,source:{path,document:doc},slice:{path,document:doc,config:f.bound}};
 }
-const scoped=(f:Awaited<ReturnType<typeof source>>,over:Partial<DeployState>={}):DeployState=>({...runtimeState(f.bound),source:'lohi2',...over});
+const scoped=(f:Awaited<ReturnType<typeof source>>,over:Partial<DeployState>={}):DeployState=>({...runtimeState(f.bound),source:'acme',...over});
 
 test('a source bundle validates on its own and must declare the document id',async()=>{
   const f=await source();
@@ -40,19 +40,19 @@ test('a source bundle validates on its own and must declare the document id',asy
   const digit=await source('twofound',{source:'2found'});
   await expect(sootSourceSlice.validate(digit.source)).rejects.toThrow('deploys source 2found');
   // A complete deployment bundle is not a source slice.
-  const full=await source('lohi2',{bundle:'../bundle'});
+  const full=await source('acme',{bundle:'../bundle'});
   await expect(sootSourceSlice.validate(full.source)).rejects.toThrow('source.json as entrypoint');
 });
 
 test('a cloned bundle without its empty install root stages the same tree as one with it',async()=>{
   const f=await source(),bundle=join(f.dir,'source/bundle');
-  const cloned=await checkSourceBundle(f.source.path,'bundle','lohi2');
+  const cloned=await checkSourceBundle(f.source.path,'bundle','acme');
   expect(cloned.directories).toContain('soot/packs.d');
   await mkdir(join(bundle,'soot/packs.d'));
-  expect((await checkSourceBundle(f.source.path,'bundle','lohi2')).treeDigest).toBe(cloned.treeDigest);
+  expect((await checkSourceBundle(f.source.path,'bundle','acme')).treeDigest).toBe(cloned.treeDigest);
   // A stray file where the install root belongs is still refused.
   await rm(join(bundle,'soot/packs.d'),{recursive:true});await writeFile(join(bundle,'soot/packs.d'),'x');
-  await expect(checkSourceBundle(f.source.path,'bundle','lohi2')).rejects.toThrow();
+  await expect(checkSourceBundle(f.source.path,'bundle','acme')).rejects.toThrow();
 });
 
 test('plan reads only the scoped state and rides the running package; first deploy needs initial review',async()=>{
@@ -61,8 +61,8 @@ test('plan reads only the scoped state and rides the running package; first depl
   sootOperations.api=async(_c,path)=>{paths.push(path);return scoped(f);};
   sootOperations.host=async()=>{throw new Error('plan mutation');};
   const {artifact,summary,decision}=await sootSourceSlice.plan(f.slice) as any;
-  expect(paths).toEqual(['/v1/settings/deploy/state?source=lohi2']);
-  expect(artifact.plan.bindings.source).toBe('lohi2');
+  expect(paths).toEqual(['/v1/settings/deploy/state?source=acme']);
+  expect(artifact.plan.bindings.source).toBe('acme');
   expect(artifact.plan.bindings.package_digest).toBe(image.split('@sha256:')[1]);
   // Without a file count the runtime may hold files: never assume an empty slice.
   expect(decision.kind).toBe('replace');expect(summary.review).toContain('never deployed');
@@ -99,10 +99,10 @@ test('apply stages into the inbox only, commits C3 for the slice and never hands
   actions.length=0;
   const result=await sootSourceSlice.apply({...f.slice,artifact});
   expect(result.status).toBe('applied');
-  expect(actions).toEqual(['/v1/settings/deploy/state?source=lohi2','lease','stage-source','/v1/settings/deploy/prepare','verify-source-stage','/v1/settings/deploy/commit','/v1/settings/deploy/state?source=lohi2']);
+  expect(actions).toEqual(['/v1/settings/deploy/state?source=acme','lease','stage-source','/v1/settings/deploy/prepare','verify-source-stage','/v1/settings/deploy/commit','/v1/settings/deploy/state?source=acme']);
   // An edited source after review is stale before any effect.
   actions.length=0;
-  await writeFile(join(f.dir,'source/bundle/soot/soots/lohi2-assistant/mission.md'),'edited');
+  await writeFile(join(f.dir,'source/bundle/soot/soots/acme-assistant/mission.md'),'edited');
   await expect(sootSourceSlice.apply({...f.slice,artifact})).rejects.toThrow();expect(actions).toEqual([]);
 });
 
@@ -170,7 +170,7 @@ class Response:
     def read(self, n): return b'{}'
 m.urllib.request.urlopen = lambda req, timeout: seen.append(req.full_url) or Response()
 q = {'network': 'edge', 'token': 't'}
-m.api({**q, 'path': '/v1/settings/deploy/state?source=lohi2'})
+m.api({**q, 'path': '/v1/settings/deploy/state?source=acme'})
 for bad in ['/v1/settings/deploy/state?source=../x', '/v1/settings/deploy/state?source=a&x=1', '/v1/settings/actions']:
     try:
         m.api({**q, 'path': bad})
@@ -179,35 +179,35 @@ for bad in ['/v1/settings/deploy/state?source=../x', '/v1/settings/deploy/state?
         assert str(e) == 'unsupported_runtime_operation', bad
 print(json.dumps(seen))
 `;
-  expect(JSON.parse(await run(['python3','-c',program]))).toEqual(['http://10.0.0.2:7788/v1/settings/deploy/state?source=lohi2']);
+  expect(JSON.parse(await run(['python3','-c',program]))).toEqual(['http://10.0.0.2:7788/v1/settings/deploy/state?source=acme']);
 });
 
 test('a first deploy into an empty slice replaces nothing; drift and stray files need a decision',()=>{
   const base={} as any,baseline={generation:4} as any;
-  const safe=sliceDecision({...base,source:'lohi2',baseline:null,deploy_drift:true,source_files:0},'lohi2');
+  const safe=sliceDecision({...base,source:'acme',baseline:null,deploy_drift:true,source_files:0},'acme');
   expect(safe.kind).toBe('safe');expect(safe.message).toContain('nothing on the runtime is replaced');
-  const plan={bindings:{source:'lohi2'}};
+  const plan={bindings:{source:'acme'}};
   expect((safe.approve({plan}) as any).plan.reviewed_replacement).toEqual({kind:'initial_source_review',bindings:plan.bindings});
-  expect(sliceDecision({...base,source:'lohi2',baseline:null,deploy_drift:true,source_files:3},'lohi2').kind).toBe('replace');
-  const edited=sliceDecision({...base,source:'lohi2',baseline,deploy_drift:true,source_files:3},'lohi2');
+  expect(sliceDecision({...base,source:'acme',baseline:null,deploy_drift:true,source_files:3},'acme').kind).toBe('replace');
+  const edited=sliceDecision({...base,source:'acme',baseline,deploy_drift:true,source_files:3},'acme');
   expect(edited.kind).toBe('replace');expect(edited.message).toContain('edited on the runtime (Nest)');
   expect((edited.approve({plan}) as any).plan.reviewed_replacement.kind).toBe('reviewed_replacement');
-  const same=sliceDecision({...base,source:'lohi2',baseline,deploy_drift:false,source_files:3},'lohi2');
+  const same=sliceDecision({...base,source:'acme',baseline,deploy_drift:false,source_files:3},'acme');
   expect(same.kind).toBe('none');expect(same.approve({plan})).toEqual({plan});
 });
 
 test('one-step deploy asks before replacing edits and never guesses without a terminal',async()=>{
   const {decidePlan}=await import('../src/modules/source/cli/command');
   const approve=(a:unknown)=>({...(a as object),approved:true});
-  const replace={artifact:{id:1},decision:{kind:'replace' as const,message:'Source lohi2 was edited',approve}};
+  const replace={artifact:{id:1},decision:{kind:'replace' as const,message:'Source acme was edited',approve}};
   const noTerminal=()=>null;
-  await expect(decidePlan(replace,'lohi2',{},noTerminal)).rejects.toThrow('--replace-edits');
-  expect(await decidePlan(replace,'lohi2',{'--replace-edits':'true'},noTerminal)).toEqual({id:1,approved:true});
-  expect(await decidePlan(replace,'lohi2',{},()=>' lohi2 ')).toEqual({id:1,approved:true});
-  await expect(decidePlan(replace,'lohi2',{},()=>'y')).rejects.toThrow('Not confirmed');
+  await expect(decidePlan(replace,'acme',{},noTerminal)).rejects.toThrow('--replace-edits');
+  expect(await decidePlan(replace,'acme',{'--replace-edits':'true'},noTerminal)).toEqual({id:1,approved:true});
+  expect(await decidePlan(replace,'acme',{},()=>' acme ')).toEqual({id:1,approved:true});
+  await expect(decidePlan(replace,'acme',{},()=>'y')).rejects.toThrow('Not confirmed');
   // Nothing is replaced: no question, approved as planned.
   let asked=false;
-  expect(await decidePlan({artifact:{id:2},decision:{kind:'safe',message:'First deploy',approve}},'lohi2',{},()=>{asked=true;return null;})).toEqual({id:2,approved:true});
+  expect(await decidePlan({artifact:{id:2},decision:{kind:'safe',message:'First deploy',approve}},'acme',{},()=>{asked=true;return null;})).toEqual({id:2,approved:true});
   expect(asked).toBe(false);
   await expect(decidePlan({artifact:{}},'x',{},noTerminal)).rejects.toThrow('reviewed plan');
 });
@@ -232,7 +232,7 @@ test('init soot-source writes a deployable SootSource beside the bundle',async()
     const text=await Bun.file(file).text();expect(text).toContain('2srv deploy -f');
     expect(Bun.YAML.parse(text)).toEqual({apiVersion:'2server.app/v1',kind:'SootSource',metadata:{name:'source-2found'},spec:{runtime:'soot',bundle:'.',source:'2found'}});
     await expect(fileCommand(['init','soot-source','2found','--runtime','soot','-o',file])).rejects.toThrow();
-    await expect(fileCommand(['init','soot-source','Lohi2','--runtime','soot','-o',join(dir,'x.yaml')])).rejects.toThrow('lower-case');
-    await expect(fileCommand(['init','soot-source','lohi2','--runtime','Soot!','-o',join(dir,'x.yaml')])).rejects.toThrow('--runtime');
+    await expect(fileCommand(['init','soot-source','Acme','--runtime','soot','-o',join(dir,'x.yaml')])).rejects.toThrow('lower-case');
+    await expect(fileCommand(['init','soot-source','acme','--runtime','Soot!','-o',join(dir,'x.yaml')])).rejects.toThrow('--runtime');
   } finally {await rm(dir,{recursive:true,force:true});}
 });

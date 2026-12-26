@@ -1,4 +1,4 @@
-# Quick start: from an empty VM to a backed-up app
+# Quick start: from an empty VM to a release and a backup
 
 You end with an app released twice, rolled back once, and an encrypted backup of
 the server's configuration off the VM.
@@ -36,7 +36,6 @@ ssh deploy@203.0.113.10 true
 
 Edit `server.local.json` and add it to `.gitignore`. It is created with an example
 address and `"user": "ubuntu"`: put your VM's address and your SSH user there.
-There are no secrets to declare in it, whatever the `init` message says.
 
 ```json
 {
@@ -70,8 +69,7 @@ file.
 2srv server bootstrap -f server.local.json --apply
 ```
 
-The preview names what is published. It does not list the SSH and kernel changes
-that `--apply` also makes. Bootstrap installs Docker and Caddy, hardens SSH and
+Bootstrap installs Docker and Caddy, hardens SSH and
 the kernel ([what changes](operator-guide.md#host-security-baseline)), stores the server's
 state on the VM and saves the SSH connection in `.2server/`, which Git ignores.
 Every later command uses that connection.
@@ -148,7 +146,7 @@ Preview, then release:
 
 `deploy` pins the image to its digest, starts it, waits for `healthPath`,
 switches traffic and then handles the domain. The text output shows what
-changes and ends without a "done" line: exit code 0 means released. Add `--json`
+changes and ends with `Deployed App/api` and the image. Add `--json`
 for a one-object result with the digest and the colour now serving.
 
 **Check:**
@@ -192,6 +190,11 @@ passwords, tokens or keys are hidden
 A failed release also removes the previous release that was kept for rollback.
 There is nothing to roll back to until the next release succeeds.
 
+*Domain:* a deploy handles the domain after the traffic switch. When only that
+part fails, the command exits with another code, such as `E_DNS_VERIFY` or
+`E_CLOUDFLARE_AUTH`, and the new version already serves. Fix the cause and deploy
+again, or roll back.
+
 ## 4. Roll back
 
 ```sh
@@ -201,8 +204,8 @@ There is nothing to roll back to until the next release succeeds.
 Traffic returns to the release before the current one, with its image and
 settings. It needs one: an app released only once has nothing to return to. Right
 after a release the command can wait about `drainSeconds` (70 by default) while
-the old version finishes, without printing anything. It prints no result line:
-exit code 0 means rolled back.
+the old version finishes, without printing anything. It ends with
+`Rolled back App/api to` and the image.
 
 **Check:** `2srv app api get` shows the first digest again.
 
@@ -229,10 +232,9 @@ validates it and changes nothing:
   --backup-identity ../recovery.agekey
 ```
 
-It passed if it exits 0 and prints `Restore my-server control state onto the
-replacement manifest target; pass --apply.` A wrong key or a damaged file fails
-instead. Do not add `--apply` here: it overwrites the configuration and secrets on
-the VM named in `server.local.json` with those in the backup.
+It passed if it exits 0 and prints `The backup of my-server is readable.` A wrong
+key or a damaged file fails instead. `--apply` is for a replacement VM: a server
+that already has state of its own refuses it (`E_CONFIRM`).
 
 Copy `server.age` off your machine and the VM, and repeat the backup after you
 change configuration or secrets.
@@ -247,7 +249,7 @@ rebuild a lost server, see
 | You want to | Read |
 | --- | --- |
 | Add Postgres, Redis or another service | [Apps from templates](source-config.md#apps-from-templates) |
-| Release from GitHub Actions | [the example workflow](../examples/ci/release.yml) |
+| Release from GitHub Actions | adapt [the example workflow](../examples/ci/release.yml) |
 | Move to a new VM or operating system | [Move a server](move-master.md) |
 | Run the app on a second VM | [Worker nodes](cluster.md) |
 | Show a maintenance page | [Maintenance](maintenance.md) |

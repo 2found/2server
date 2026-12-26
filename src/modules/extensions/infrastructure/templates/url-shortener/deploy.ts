@@ -46,6 +46,7 @@ export async function deployCloudflareWorker(
     database: spec.database,
     databaseId: existing?.uuid ?? null,
     url: `https://${spec.hostname}`,
+    homeUrl: spec.homeUrl ?? null,
     scriptBytes: files.script.length,
   };
   if (!apply) return plan;
@@ -66,7 +67,10 @@ export async function deployCloudflareWorker(
   const metadata = JSON.stringify({
     main_module: "worker.js",
     compatibility_date: spec.compatibilityDate ?? "2024-09-23",
-    bindings: [{ type: "d1", name: "LINKS", id: dbID }],
+    bindings: [
+      { type: "d1", name: "LINKS", id: dbID },
+      ...(spec.homeUrl ? [{ type: "plain_text", name: "HOME_URL", text: spec.homeUrl }] : []),
+    ],
   });
   const body = new Blob([
     `--edge\r\nContent-Disposition: form-data; name="metadata"\r\nContent-Type: application/json\r\n\r\n${metadata}\r\n`,

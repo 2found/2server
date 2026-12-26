@@ -8,8 +8,8 @@ WAL/PITR; it does not provide automatic failover or a guaranteed recovery SLA.
 
 ## Credentials and ownership
 
-Set three different, at least 20-character single-line secrets in the checkout's
-ignored `.env` (mode 0600), or the operator's secret environment:
+Store three different, at least 20-character single-line secrets on the VM with
+`2srv secret set --app NAME --env-file FILE --apply`:
 
 | Manifest reference | Default variable | Purpose |
 | --- | --- | --- |
@@ -40,28 +40,24 @@ PostgreSQL clusters is outside this implementation.
 
 ## Backup configuration
 
-Add `backup: {}` to `extensions.postgres` and configure managed `backupStorage`,
-or use an existing exclusive repository prefix:
+Add `backup` under `spec` of the App file, with a repository prefix that nothing else
+uses, then deploy the file:
 
-```json
-{
-  "database": "app",
-  "username": "app",
-  "passwordEnv": "POSTGRES_PASSWORD",
-  "adminPasswordEnv": "POSTGRES_ADMIN_PASSWORD",
-  "migrationPasswordEnv": "POSTGRES_MIGRATION_PASSWORD",
-  "backup": {
-    "engine": "pgbackrest",
-    "destination": "gs://your-bucket/pgbackrest/server-name",
-    "schedule": "*-*-* 00/12:00:00 UTC",
-    "fullIntervalHours": 24,
-    "retentionDays": 7,
-    "restoreCheckSchedule": "Sun *-*-* 03:00:00 UTC",
-    "maxAgeHours": 26,
-    "restoreCheckMaxAgeHours": 192
-  }
-}
+```yaml
+spec:
+  backup:
+    engine: pgbackrest
+    destination: gs://your-bucket/pgbackrest/server-name
+    schedule: "*-*-* 00/12:00:00 UTC"
+    fullIntervalHours: 24
+    retentionDays: 7
+    restoreCheckSchedule: "Sun *-*-* 03:00:00 UTC"
+    maxAgeHours: 26
+    restoreCheckMaxAgeHours: 192
 ```
+
+A server manifest (`-f server.json`) takes the same fields in
+`extensions.postgres.backup`. With `backupStorage` configured, `backup: {}` is enough.
 
 Omit `destination` to provision/use the managed GCS bucket. Omit `schedule` and
 `retentionDays` to inherit `backupStorage` (12 hours and 7 days by default).
@@ -71,7 +67,7 @@ checked at each scheduled backup, not by a second timer; other runs are
 differential. Missing `backup` means no automated backup.
 
 The image builds PostgreSQL 18 Bookworm plus pgBackRest 2.59.2, installed from
-the PostgreSQL apt archive, which keeps that exact version. Backups use one
+the PostgreSQL apt archive, which keeps that exact version. The build was tested on arm64 and not yet on amd64. Backups use one
 pgBackRest worker, zstd compression and the database container's resource limits.
 WAL archiving runs continuously; `archive_timeout=300` requests segment switches
 during activity. This is not a five-minute RPO guarantee: archive failures,
@@ -333,7 +329,9 @@ the `.failed-` directory yourself once you no longer need it; it takes as much d
 The other readers are compared first. If one of them has newer data, the preview names it and `--apply`
 refuses the older one. A reader that does not answer cannot be compared; it is left as it is until you run
 `reseed` for it. If it has changes that the new writer lacks, it cannot follow: `readers` shows `diverged`
-or `stopped`, and a deploy does not overwrite it: it warns, or ends with `E_PARTIAL` if the reader does not start.
+when it runs. `plan` says so, and a deploy leaves it running as it is, also when the file changes its
+memory or CPU. So `promote-reader` can still use its data. One that is `stopped` cannot be compared: a deploy
+tries to start it with what it has, never overwrites it, and ends with `E_PARTIAL` if it does not start.
 
 If the data directory is gone, plan and deploy refuse to start an empty writer while a reader still has a
 copy (`E_CONFIRM`), and name the `promote-reader` command. On a master that was set up again, deploy the App

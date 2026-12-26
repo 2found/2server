@@ -1,9 +1,9 @@
 {
   "$schema": "schemas/source.schema.json",
-  "id": "lohi2",
-  "name": "lohi2",
+  "id": "acme",
+  "name": "acme",
   "packs_dir": "packs.d",
   "soots": [
-    "soots/lohi2-assistant/soot.json"
+    "soots/acme-assistant/soot.json"
   ]
 }

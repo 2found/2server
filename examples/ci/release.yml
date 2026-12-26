@@ -1,4 +1,5 @@
-# Copy to .github/workflows/release.yml of the App's repository.
+# Copy to .github/workflows/release.yml of the App's repository and adapt it.
+# Its steps were run by hand, not yet on GitHub: try it on dev first.
 #
 # A push to main, stg or dev builds the image, pushes it, and releases that exact
 # digest to the server of the branch. Each branch has:

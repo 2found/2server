@@ -2,6 +2,7 @@ import type { Config } from "../../../../config/application/config";
 import { askSatellite } from "../../../application/satellites";
 import { extensionProject } from "../../../application/stateful";
 import { instanceName } from "../../../domain/instance";
+import type { Satellite } from "../../../domain/types";
 import { psql,readerOperations,readersOf,readerSatellites,size,slotOf } from "./readers";
 
 export interface SlotFacts { slot: string; walStatus: string; restart: number | null; inactiveSeconds: number | null;
@@ -77,6 +78,28 @@ export async function readerRows(c: Config): Promise<ReaderRow[]> {
   const readers = await Promise.all(readersOf(c).map(r => readerFacts(c, r.node).catch(() => undefined)));
   const writer = await writerFacts(c);
   return readersOf(c).map((r, i) => readerRow(r.node, writer, readers[i]));
+}
+
+// One with data the writer lacks may not start again on what it has, and
+// `promote-reader` copies only from one that runs. A deploy leaves it alone. A
+// copy of another database is refused where it is installed.
+const divergedNote = (c: Config, node: string) => {
+  const app = instanceName(c, "postgres");
+  return `the reader has data the writer does not have; a deploy leaves it running as it is. To use its data: docker stop ${extensionProject(c, "postgres")} on the master, then 2srv app ${app} promote-reader --node ${node}. To give it up: 2srv app ${app} reseed --node ${node}`;
+};
+const diverged = (writer: WriterFacts, node: string, reader: ReaderFacts | undefined) =>
+  !!reader && writer.running && !anotherDatabase(writer, reader) && readerRow(node, writer, reader).state === "diverged";
+export const readersToDeploy = (c: Config, nodes?: string[]): Satellite[] => readerSatellites(c, nodes).map(s => ({ ...s, keep: async () => {
+  const reader = await readerFacts(c, s.node).catch(() => undefined);
+  return reader?.running && diverged(await writerFacts(c), s.node, reader) ? divergedNote(c, s.node) : undefined;
+} }));
+// For `plan`: the readers that are deployed now and that a deploy will leave alone.
+export async function planDiverged(c: Config, before?: unknown): Promise<string[]> {
+  const old = ((before as { readers?: { node: string }[] } | undefined)?.readers ?? []).map(r => r.node);
+  const nodes = readersOf(c).map(r => r.node).filter(node => old.includes(node));
+  if (!nodes.length) return [];
+  const facts = await Promise.all(nodes.map(node => readerFacts(c, node).catch(() => undefined))), writer = await writerFacts(c);
+  return nodes.flatMap((node, i) => diverged(writer, node, facts[i]) ? [`${node}: ${divergedNote(c, node)}`] : []);
 }
 
 export function readerTable(rows: ReaderRow[]): string[] {

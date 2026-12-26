@@ -1,8 +1,8 @@
 // Short-link Worker for the `url-shortener` template.
-// GET / → 302 to the default landing target; GET /:code → 302 | 404 | 410
+// GET / → 302 to HOME_URL, or 404 without one; GET /:code → 302 | 404 | 410
 // Signed: GET /v1/links, POST /v1/mint, POST /v1/revoke (Soot1 Ed25519).
 // The short-link host comes from the request, so the same script serves any
-// hostname in the App spec; only the empty-path landing target is fixed.
+// hostname in the App spec.
 const CODE = /^[a-z0-9][a-z0-9_-]{0,63}$/;
 const ISS = /^[a-z][a-z0-9-]{0,47}$/;
 const DEFAULT_TTL = 30 * 24 * 3600;
@@ -21,7 +21,7 @@ export default {
     }
     if (req.method === "GET" || req.method === "HEAD") {
       const code = url.pathname.replace(/^\/+/, "");
-      if (!code) return Response.redirect("https://trysoot.com", 302);
+      if (!code) return env.HOME_URL ? Response.redirect(env.HOME_URL, 302) : text("not found", 404);
       if (!CODE.test(code)) return text("not found", 404);
       const row = await env.LINKS.prepare(
         "SELECT url, expires_at FROM links WHERE code = ?",

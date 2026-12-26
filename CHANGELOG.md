@@ -15,6 +15,9 @@ and use 2server under Apache-2.0.
   match the old wording should use `--json` and `error.code`.
 - **Upgrade every operator machine and CI job before the first `node add`.** A
   CLI older than 0.3.0 refuses a server that has workers.
+- **`url-shortener`: the bare hostname now answers 404.** It redirected to a fixed
+  site. Set `homeUrl` in the App file to choose where `/` goes, before you deploy it
+  again.
 - After the upgrade, apply your monitoring App once to collect worker and reader
   metrics.
 
@@ -24,6 +27,8 @@ and use 2server under Apache-2.0.
   `--copy-only`, resume after an interruption, `status`, `rollback` and
   `finish`. Data is copied while Apps run; visitors see a maintenance page for
   the last copy and the DNS switch. Only DNS records that 2server owns change.
+  The DNS switch was tested against a simulated Cloudflare API, not yet on a real
+  zone.
   It also moves an existing Caddy and adopted Compose Apps. `finish` deletes
   nothing until you name every item the move did not copy.
   [Move a server](docs/move-master.md)
@@ -38,15 +43,16 @@ and use 2server under Apache-2.0.
   keeps a bounded amount of WAL for a reader that is gone.
   [Readers](docs/postgres.md#readers)
 - **PostgreSQL backups on S3-compatible storage** with its own keys
-  (`backup.endpoint`, `accessKeyEnv`, `secretKeyEnv`), for both engines. New
-  pgBackRest images build again from the PostgreSQL apt archive.
+  (`backup.endpoint`, `accessKeyEnv`, `secretKeyEnv`), for both engines. Tested
+  with versitygw. New pgBackRest images build again from the PostgreSQL apt archive
+  (tested on arm64, not yet on amd64).
   [Storage](docs/postgres.md#s3-compatible-storage)
 - **For scripts and agents:** `--json` on every command, stable error codes,
   `--help` on every command, `--version`, "did you mean" for typos, and the
   cause of SSH, sudo, Terraform and failed-release errors with secrets
   redacted. [CLI contract](docs/cli-contract.md)
 - A [GitHub Actions example](examples/ci/release.yml) that releases `main`,
-  `stg` and `dev`, each to its own server.
+  `stg` and `dev`, each to its own server. Not yet run on GitHub.
 - The GCP Terraform root takes an `image` variable, and both roots take
   `worker = true` to keep ports 80 and 443 closed.
 
@@ -55,9 +61,20 @@ and use 2server under Apache-2.0.
 - **Licence: Apache-2.0.** Earlier versions were published as `UNLICENSED`. The
   licence does not grant the 2server or 2found names and logos.
 - The agent plugin has the same version as the CLI.
+- **`server restore` says why it refuses a server that has state of its own**
+  (`E_CONFIRM`), before it uploads anything. `--replace NAME` replaces that state
+  with the backup and keeps the old one on the VM.
+- A deploy leaves a PostgreSQL reader alone when it has data the writer lacks, and
+  `plan` says so. `promote-reader` can still use that data.
+- `deploy --apply` and `rollback --apply` end with a line that names the image.
+  `rollback` without a previous release says so instead of `No such container`.
 
 ### Fixed
 
+- **`--env-file` with a wrong path** printed an error of Node and exited 9. It is now
+  `E_INVALID_FILE`, exit 2, also with `--json`.
+- A failed release names the port and path that were checked, and a mistyped App name
+  gets a suggestion.
 - **One missed probe no longer undoes a rollout.** In the 20 seconds after a
   Compose app is switched to the new generation, 2srv restores the previous
   route only after two failed health probes in a row. A single miss (a busy
@@ -268,7 +285,7 @@ and use 2server under Apache-2.0.
   describes its rows (`access: premium`) instead of filtering them per reader —
   could therefore never be served from the edge to the mobile clients, which
   always send a Bearer token. Measured on a production site 2026-10-20: 92% of
-  `/novel/discovery/recommendations/*` edge traffic is iOS/Android, all of it
+  one listing path's edge traffic is iOS/Android, all of it
   `DYNAMIC` under the default. The opt-in is narrow by design; a cached
   authenticated body reaches a different account, so it belongs only on a path
   whose payload reads no caller.

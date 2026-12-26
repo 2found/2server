@@ -9,7 +9,7 @@ import { extensionFor } from '../src/modules/extensions/application/registry';
 import { openSatellites, removeSatellites, SatelliteFailure, satelliteOperations } from '../src/modules/extensions/application/satellites';
 import { removeStateful, statefulFiles } from '../src/modules/extensions/application/stateful';
 import { run as postgresCommand } from '../src/modules/extensions/infrastructure/templates/postgres/cli';
-import { readerRow, readerTable, type SlotFacts, type WriterFacts } from '../src/modules/extensions/infrastructure/templates/postgres/reader-status';
+import { planDiverged, readerRow, readerTable, type SlotFacts, type WriterFacts } from '../src/modules/extensions/infrastructure/templates/postgres/reader-status';
 import { planReaders, readerOperations } from '../src/modules/extensions/infrastructure/templates/postgres/readers';
 import { assertWriterData } from '../src/modules/extensions/infrastructure/templates/postgres/lost-writer';
 import { postgresHooks } from '../src/modules/extensions/infrastructure/templates/postgres/hooks';
@@ -451,4 +451,38 @@ test('reseed refuses a reader of another database and says when changes are dele
   system = '2';
   await postgresCommand(c, 'reseed', ['--node', 'worker-1']);
   expect(lines.join('\n')).toContain('has changes that the writer does not have. They are deleted.');
+});
+
+test('a deploy and its plan leave a reader with data the writer lacks as it is; any other is deployed', async () => {
+  const c = parse(postgres({ readers })), lines = captured(), log: string[] = [];
+  const writers: Record<string, WriterFacts> = {
+    diverged: writer(slot(gone), { timeline: 2, forks: [{ timeline: 1, lsn: 5 * seg }], system: '7001' }),
+    // Lost WAL only: it holds nothing of its own.
+    lost: writer(slot({ ...gone, walStatus: 'lost', restart: null }), { system: '7001' }),
+    // Refused where it is installed, with its own message.
+    empty: writer(slot(gone), { system: '7002' }),
+    streaming: writer(slot(), { system: '7001' }),
+  };
+  let facts: WriterFacts, answers = true;
+  readerOperations.remote = async (_host, script) => script.includes('two_reader_') && script.includes("'forks'") ? JSON.stringify(facts) : `${'a'.repeat(64)}\n1\n7001\n`;
+  satelliteOperations.upload = async () => { log.push('upload'); };
+  satelliteOperations.remote = async (_host, script) => {
+    if (script.startsWith('cat ')) return '{"worker-1":true}';
+    if (script.includes('pg_basebackup')) { log.push('install'); return 'streaming\n'; }
+    if (!script.includes('json_build_object')) return '';
+    if (!answers) throw new Error('ssh exited 255');
+    return JSON.stringify({ ...up, system: '7001', lsn: 6 * seg });
+  };
+  const deploy = async (state: string) => { log.length = 0; lines.length = 0; facts = writers[state]!; await (await openSatellites(c, extensionFor(c, 'db')!))!.rollOut(); return [...log]; };
+  expect(await deploy('diverged')).toEqual([]);
+  expect(lines.join('\n')).toContain('worker-1: the reader has data the writer does not have; a deploy leaves it running as it is.');
+  expect(lines.join('\n')).toContain('2srv app db promote-reader --node worker-1');
+  for (const state of ['lost', 'empty', 'streaming']) expect([state, await deploy(state)]).toEqual([state, ['upload', 'install']]);
+  answers = false;
+  expect(await deploy('diverged')).toEqual(['upload', 'install']);
+  answers = true;
+  const planned = async (state: string, before: unknown = { readers }) => { facts = writers[state]!; return planDiverged(ctx(c), before); };
+  expect(await planned('diverged')).toEqual([expect.stringContaining('worker-1: the reader has data the writer does not have; a deploy leaves it running as it is.')]);
+  expect(await planned('diverged', {})).toEqual([]); // Not deployed yet.
+  for (const state of ['lost', 'empty', 'streaming']) expect(await planned(state)).toEqual([]);
 });

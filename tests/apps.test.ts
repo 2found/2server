@@ -2,9 +2,11 @@ import { expect,test } from "bun:test";
 import { chmod,mkdir,mkdtemp,rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { withProbe } from "../src/modules/apps/application/deploy";
 import { resolveEnv } from "../src/modules/apps/application/environment";
-import { deployScript,rollbackScript } from "../src/modules/apps/infrastructure/runtime";
+import { deployScript,previousScript,rollbackScript } from "../src/modules/apps/infrastructure/runtime";
 import { readConfig } from "../src/modules/config/infrastructure/file";
+import { CliError } from "../src/shared/domain/errors";
 
 test("missing and multiline secret values fail before deployment", async () => {
   const c = await readConfig(
@@ -239,3 +241,45 @@ exit 0
       await rm(root, { recursive: true, force: true });
     }
   });
+
+test("a rollback finds the previous release only while its containers exist", async () => {
+  const root = await mkdtemp(join(tmpdir(), "two-previous-"));
+  try {
+    const c = await readConfig(new URL("../examples/server.json", import.meta.url).pathname);
+    const a = c.apps[0], saved = JSON.stringify({ ...a, replicas: 2 });
+    for (const path of ["bin", "apps/app"]) await mkdir(join(root, path), { recursive: true });
+    // `docker inspect NAME` succeeds for the names in the file `held`.
+    await Bun.write(join(root, "bin/docker"), `#!/bin/bash\n[ "$1" = inspect ] && grep -qx -- "$2" '${root}/held'\n`);
+    await chmod(join(root, "bin/docker"), 0o755);
+    const previous = async (files: Record<string, string>, held: string[]) => {
+      await rm(join(root, "apps/app"), { recursive: true });
+      for (const [file, content] of Object.entries(files)) await Bun.write(join(root, "apps/app", file), content);
+      await mkdir(join(root, "apps/app"), { recursive: true });
+      await Bun.write(join(root, "held"), held.map(n => `${n}\n`).join(""));
+      const p = Bun.spawn(["bash", "-se"], { env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}` },
+        stdin: new Blob([previousScript(c, a).replaceAll("/opt/2server", root)]), stdout: "pipe", stderr: "pipe" });
+      const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
+      expect([await p.exited, err]).toEqual([0, ""]);
+      return out;
+    };
+    const both = ["two-my-server-app-blue", "two-my-server-app-blue-2"], twice = { current: "green\n", previous: "blue\n", "blue.json": saved };
+    expect(await previous(twice, both)).toBe(saved);
+    expect(await previous(twice, both.slice(1))).toBe(""); // A failed release removed it.
+    expect(await previous({ current: "blue\n", previous: "\n", "blue.json": saved }, both)).toBe(""); // Released once.
+    expect(await previous({}, [])).toBe("");
+    expect(await previous({ ...twice, "blue.json": JSON.stringify({ ...a, replicas: 0 }) }, [])).not.toBe(""); // Scaled to zero.
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a failed release says which port and path were probed", () => {
+  const app = { kind: "service", port: 8080, healthPath: "/healthz" } as const;
+  const failed = new CliError("E_ROLLOUT_UNHEALTHY", "Candidate failed health check", { hint: "Check the port.", details: { hiddenLogLines: 2 } });
+  const shown = withProbe(app, failed) as CliError;
+  expect([shown.code, shown.message, shown.options.details]).toEqual([failed.code, failed.message, { hiddenLogLines: 2 }]);
+  expect(shown.options.hint).toBe("The check needs a 2xx answer at port 8080, path /healthz. Check the port.");
+  expect(withProbe({ ...app, kind: "worker" }, failed)).toBe(failed);
+  const other = new Error("ssh failed");
+  expect(withProbe(app, other)).toBe(other);
+});

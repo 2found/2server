@@ -1,3 +1,4 @@
+import { CliError } from "../../../shared/domain/errors";
 import { remote } from "../../../shared/infrastructure/process";
 import { type Config } from "../../config/application/config";
 import { upload } from "../../domains/infrastructure/edge";
@@ -5,9 +6,9 @@ import { assertBindingsReady } from "../../extensions/application/bindings";
 import { asSource,onMaster } from "../domain/placement";
 import { appSchema,type App } from "../domain/schema";
 import { deployCompose,rollbackCompose } from "../infrastructure/compose";
-import { deployScript,rollbackScript } from "../infrastructure/runtime";
+import { deployScript,previousScript,rollbackScript } from "../infrastructure/runtime";
 import { resolveEnv } from "./environment";
-import { rollbackPlaced,rolloutPlaced,usesNodes } from "./placed";
+import { noPrevious,rollbackPlaced,rolloutPlaced,usesNodes } from "./placed";
 export async function deployApp(c: Config, a: App) {
   if (!a.compose && await usesNodes(c, a)) return rolloutPlaced(c, a);
   // Placed on the master alone: the single-VM script, with the master's count.
@@ -33,7 +34,12 @@ export async function deployApp(c: Config, a: App) {
     },
     `/opt/2server/apps/${a.name}/releases/${release}`,
   );
-  await remote(c, deployScript(c, a, release));
+  await remote(c, deployScript(c, a, release)).catch(error => { throw withProbe(a, error); });
+}
+// The script on the VM reports that the health check failed, not what it asked.
+export function withProbe(a: Pick<App, "kind" | "port" | "healthPath">, error: unknown): unknown {
+  if (!(error instanceof CliError) || error.code !== "E_ROLLOUT_UNHEALTHY" || a.kind !== "service") return error;
+  return new CliError(error.code, error.message, { ...error.options, hint: `The check needs a 2xx answer at port ${a.port}, path ${a.healthPath}. ${error.options.hint ?? ""}`.trim() });
 }
 // The colour serving now, which a `--json` deploy reports as `generation`.
 export async function currentGeneration(c: Config, name: string): Promise<string | null> {
@@ -43,11 +49,8 @@ export async function rollbackApp(c: Config, a: App) {
   if (a.compose) return rollbackCompose(c,a);
   if (await usesNodes(c, a)) return rollbackPlaced(c, a);
   a = onMaster(a);
-  const root = `/opt/2server/apps/${a.name}`;
-  const previous = await remote(
-    c,
-    `set -euo pipefail; color=$(cat ${root}/previous); case "$color" in blue|green) cat ${root}/$color.json;; *) exit 1;; esac`,
-  );
+  const previous = await remote(c, previousScript(c, a));
+  if (!previous.trim()) throw noPrevious(a.name);
   const prior = appSchema.parse(JSON.parse(previous));
   await remote(c, rollbackScript(c, a, prior, previous));
   return asSource(prior);

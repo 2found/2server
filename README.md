@@ -37,13 +37,13 @@ dashboard, or separate permissions for many teams.
 | Release an app from one file, with HTTPS through Cloudflare | [Quick start](docs/quick-start.md) |
 | Switch traffic only when the new version is ready, and go back in one command | [Roll back](docs/quick-start.md#4-roll-back) |
 | Move to a new server or operating system, with a preview and a way back | [Move a server](docs/move-master.md) |
-| Show a maintenance page while you work | [Maintenance](docs/maintenance.md) |
+| Show a maintenance page while you work, on a server whose Caddy 2server set up | [Maintenance](docs/maintenance.md) |
 | Add worker VMs for your Apps when one is not enough | [Worker nodes](docs/cluster.md) |
 | Let workers reach your database over an encrypted link, with no public database port | [Reach a database](docs/cluster.md#reach-a-database-from-a-worker) |
 | Script it or hand it to an agent: preview first, stable error codes, `--json` | [CLI contract](docs/cli-contract.md) |
 | Back up Postgres to GCS, AWS S3 or S3-compatible storage, with restore drills | [Backups](docs/postgres.md#backup-configuration) |
 | Add read-only Postgres copies on workers | [Readers](docs/postgres.md#readers) |
-| Keep the VM light: no control plane and no agent | [What runs on your VM](docs/reliability.md#what-runs-on-your-vm) |
+| Keep the VM light: no control plane or agent, only a small security service, fail2ban and timers | [What runs on your VM](docs/reliability.md#what-runs-on-your-vm) |
 
 A release waits for the new version to answer before traffic moves. Secrets and
 release history stay on your VM. Every remote change needs `--apply`.
@@ -83,6 +83,7 @@ an unknown one. Then, in your app's repository:
 ```sh
 2srv init server my-server -o server.local.json
 # Edit server.local.json: ssh.host and ssh.user.
+umask 077   # the token file is readable by you only
 printf 'CLOUDFLARE_API_TOKEN=%s\n' "$TOKEN" > /private/server.env
 2srv server bootstrap -f server.local.json --env-file /private/server.env --apply
 ```
@@ -102,7 +103,8 @@ For a VM that 2server already manages, run
 ```
 
 Edit `spec.image`, `port`, `healthPath`, `memoryMb`, `cpus` and the `domains`
-block (your zone and hostname). Commit the file. Secrets are references to
+block (your zone and hostname). Without a domain, delete the `domains` block.
+Commit the file. Secrets are references to
 values stored on the VM; see [App configuration](docs/source-config.md#app-document).
 
 ### 4. Preview and release
@@ -132,7 +134,8 @@ curl -I https://api.example.com/
 ```
 
 Rollback switches traffic to the previous release. It does not undo database
-migrations.
+migrations. A failed release removes the version kept for rollback, so there is
+nothing to go back to until the next one succeeds.
 
 ## Add services
 
@@ -154,8 +157,8 @@ A template is an app with a file of its own, released the same way:
 | `monitoring` | Prometheus, alerts, host security audit | your VM |
 | `image-proxy` | Signed image resizing (imgproxy) | your VM |
 | `cliproxy` | [AI gateway](docs/cliproxy.md) over provider accounts | your VM |
-| `soot` | [Soot agent runtime](docs/soot.md), pinned release | your VM |
-| `url-shortener` | Short links | Cloudflare Worker + D1 |
+| `soot` | [Soot agent runtime](docs/soot.md), pinned release (preview) | your VM |
+| `url-shortener` | Short links; `homeUrl` sets where `/` goes | Cloudflare Worker + D1 |
 | `email-routing` | [Forward incoming email](docs/email-routing.md) | Cloudflare |
 
 Each instance has its own secrets and data. Stateful services restart in place
@@ -174,7 +177,7 @@ when updated; they do not switch blue/green.
 | Add a worker | `2srv node add worker-1 --to worker-1.json --apply` |
 | Help for any command | `2srv help deploy` |
 
-For CI, start from the [GitHub Actions example](examples/ci/release.yml): a push
+For CI, adapt the [GitHub Actions example](examples/ci/release.yml): a push
 to `main`, `stg` or `dev` releases to that branch's own server.
 
 ## For agents
@@ -191,7 +194,8 @@ missing credentials. This task is a preview only.
 ## How it works
 
 Your repository owns the desired configuration. The master VM owns secrets, locks
-and applied state. Workers hold only what their Apps need to run.
+and applied state. Workers hold only what their Apps need to run, and a copy
+of the master's registry logins.
 
 ```mermaid
 flowchart LR
@@ -203,17 +207,20 @@ flowchart LR
 ```
 
 No control plane or agent stays running. On each VM, one small security service
-(`2server-metadata-events`) and a few systemd timers do.
+(`2server-metadata-events`), fail2ban for SSH and a few systemd timers do. They stay
+after `node remove` or `server move finish`, until you delete the VM.
 
 ## Compared with other tools
 
-Facts about other tools were read on their linked pages on 2026-12-25.
+Facts about other tools were read on their linked pages on 2026-12-25. If you do
+not want to run a server at all, choose a managed platform (PaaS) instead: it runs
+the machine for you.
 
 | | 2server | Kamal | Coolify | Dokku | k3s |
 | --- | --- | --- | --- | --- | --- |
-| Always running on your server | Docker, Caddy, one security service, timers | Docker and [kamal-proxy](https://kamal-deploy.org/docs/installation/) | A [dashboard server](https://coolify.io/docs/get-started/installation), minimum 2 cores and 2 GB | Docker, nginx and Dokku; [1 GB of memory](https://dokku.com/docs/getting-started/installation/) or more | A [control plane](https://docs.k3s.io/installation/requirements), minimum 2 cores and 2 GB, plus agents |
+| Always running on your server | Docker, Caddy, one security service, fail2ban, timers; start at 2 GB | Docker and [kamal-proxy](https://kamal-deploy.org/docs/installation/) | A [dashboard server](https://coolify.io/docs/get-started/installation), minimum 2 cores and 2 GB | Docker, nginx and Dokku; [1 GB of memory](https://dokku.com/docs/getting-started/installation/) or more | A [control plane](https://docs.k3s.io/installation/requirements), minimum 2 cores and 2 GB, plus agents |
 | More than one server | Workers named in the App file; the master's Caddy shares traffic | Many servers [behind your load balancer](https://kamal-deploy.org/docs/installation/) | Each server [runs its own copy](https://coolify.io/docs/knowledge-base/server/multiple-servers); you add the load balancer | Through its [k3s scheduler](https://dokku.com/docs/deployment/schedulers/k3s/) | Yes, with a scheduler |
-| Databases | Templates; restore drills for Postgres with pgBackRest | [Accessories](https://kamal-deploy.org/docs/configuration/accessories/), managed apart from releases | [Scheduled backups](https://coolify.io/docs/databases/backups) for PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, SQLite | [Official plugins](https://dokku.com/docs/community/plugins/) | Charts or operators you add |
+| Databases | Templates; restore drills for Postgres with the default engine | [Accessories](https://kamal-deploy.org/docs/configuration/accessories/), managed apart from releases | [Scheduled backups](https://coolify.io/docs/databases/backups) for PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, SQLite | [Official plugins](https://dokku.com/docs/community/plugins/) | Charts or operators you add |
 | Choose it when | One to a few VMs, run by an agent or a CLI | Many identical web servers, few databases | You want a web dashboard, or backups for more engines | You like its plugins and work on one server | You need scheduling, self-healing across nodes, or many teams |
 
 ## Limits
@@ -225,9 +232,11 @@ Facts about other tools were read on their linked pages on 2026-12-25.
 - App volumes and databases stay on the master; workers run stateless replicas
   and optional read-only Postgres copies.
 - A server move shows a maintenance page while it copies the last changes. Three
-  test moves between temporary GCP e2-medium VMs with little data took 41 to 53
-  seconds. More data takes longer; `server move --copy-only` prints the expected
-  time for yours.
+  test moves between temporary GCP e2-medium VMs, with little data and no domain,
+  took 41 to 53 seconds. The DNS switch comes on top, and more data takes longer; `server move --to FILE --copy-only --apply`
+  copies while Apps run and prints the expected time for yours.
+- Tested only in part: the DNS switch of a move against a simulated Cloudflare API,
+  S3-compatible backup against versitygw, the CI example by hand and not on GitHub.
 - Root and Docker administrators can read every secret on a VM.
 
 Plan capacity with [sizing](docs/reliability.md#sizing-the-vm): start at 2 GB,

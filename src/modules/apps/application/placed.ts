@@ -20,7 +20,7 @@ import { drainInBackground } from '../infrastructure/rollout';
 import { upstreamSnippet } from '../infrastructure/runtime';
 import { candidateMark } from '../infrastructure/workload';
 import {
-  allocatePortsScript, appRoot, forgetPortsScript, makeCurrent, nodeScript, prepareScript, presentScript, reachScript,
+  allocatePortsScript, appRoot, forgetPortsScript, heldScript, makeCurrent, nodeScript, prepareScript, presentScript, reachScript,
   removeAppScript, recordsScript, removeContainers, resumeScript, startContainers, startScript, stateScript, stopContainers, switchScript, tunnelScript, writeLeft, writeNodes,
 } from '../infrastructure/placed-scripts';
 import { placedNode } from './bind-workload';
@@ -237,11 +237,13 @@ ${makeCurrent(color, old)}`,
   console.log(`App deployed: ${a.name} (${total} replicas: ${summary(placement)})`);
 }
 
+export const noPrevious = (name: string) => new CliError('E_FAILED', `${name} has no previous release to roll back to; nothing was changed`,
+  { hint: 'An App released once has none, and a failed release removes the one that was kept. To go back, deploy the earlier image: 2srv deploy -f FILE --image IMAGE --apply' });
 // Traffic back to the parked generation, on every node that holds it.
 export async function rollbackPlaced(c: Config, a: App): Promise<App> {
   const state = await readState(c, a);
   const old = state.current, color = state.previous;
-  if (!old || !color || old === color || !state[color].app) throw new Error(`${a.name}: there is no previous generation to roll back to`);
+  if (!old || !color || old === color || !state[color].app) throw noPrevious(a.name);
   const serving = state[old], parked = state[color];
   const prior = savedApp(parked);
   const holders = members(c, Object.keys(parked.nodes));
@@ -261,6 +263,8 @@ export async function rollbackPlaced(c: Config, a: App): Promise<App> {
   const stopTimeout = serving.app?.stopTimeoutSeconds ?? 60;
   const stopping = prior.kind === 'worker' ? targets.filter(target => oldNames(target).length) : [];
   const starting = targets.filter(target => priorNames(target).length);
+  const held = await Promise.all(starting.map(async target => last(await step(target, a, heldScript(priorNames(target)))) === 'held'));
+  if (held.includes(false)) throw noPrevious(a.name);
   const abandon = async () => {
     warn(await bestEffort(starting, a, target => stopContainers(priorNames(target), prior.stopTimeoutSeconds)), 'the previous version could not be stopped again');
     warn(await bestEffort(stopping, a, target => startContainers(oldNames(target))), 'the current version could not be started again');

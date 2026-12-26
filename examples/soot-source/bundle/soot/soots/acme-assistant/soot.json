@@ -3,7 +3,7 @@
   "conversation": {
     "publish": "final"
   },
-  "id": "lohi2-assistant",
+  "id": "acme-assistant",
   "mission": "mission.md",
   "packs": [],
   "soul": "SOUL.md",

@@ -472,6 +472,61 @@ test('bootstrap is offline without apply, then sets up, publishes privately and 
   expect(setups).toBe(1);
 });
 
+describe('server restore', () => {
+  // `age` is replaced; the VM side runs the real scripts.
+  async function backup() {
+    await publish();
+    const saved = await snapshot();
+    controlOperations.run = async args => { expect(args.slice(0, 2)).toEqual(['age', '--decrypt']); return JSON.stringify(saved); };
+    return saved;
+  }
+  const restore = (...more: string[]) => controlCommand(['server', 'restore', '-f', manifest, '--backup', 'server.age', '--backup-identity', 'key', ...more]);
+  const failure = (promise: Promise<unknown>) => promise.then(() => undefined, error => error);
+  const files = async () => (await readdir(join(vm, 'control'), {recursive: true})).filter(f => !/^(mutex|lock)/.test(f)).sort();
+
+  test('a server with state of its own is left alone unless --replace names it', async () => {
+    const saved = await backup();
+    const live = await snapshot();
+    live.env.CLOUDFLARE_API_TOKEN = 'newer-than-the-backup';
+    await concurrentCommit(live);
+    const before = await files();
+    for (const more of [[], ['--replace', 'other-server']]) {
+      const refused = await failure(restore(...more, '--apply'));
+      expect([refused.code, refused.options.exit, refused.message]).toEqual(['E_CONFIRM', 3, expect.stringContaining('nothing was changed')]);
+      expect(refused.options.hint).toContain('--replace control-test --apply');
+      expect((await snapshot()).env.CLOUDFLARE_API_TOKEN).toBe('newer-than-the-backup');
+      expect(await files()).toEqual(before);
+      expect(await lockStatus()).toEqual({locked: false});
+    }
+    await restore('--replace', 'control-test'); // Without --apply.
+    expect(await files()).toEqual(before);
+    await restore('--replace', 'control-test', '--apply');
+    expect((await snapshot()).env).toEqual(saved.env);
+    // What it replaced stays on the VM.
+    expect(JSON.parse(await readFile(join(vm, 'control/revisions', live.revision, 'snapshot.json'), 'utf8')).env).toEqual(live.env);
+  });
+
+  test('a new VM needs no confirmation', async () => {
+    const saved = await backup();
+    await rm(vm, {recursive: true}); await mkdir(vm);
+    await restore('--apply');
+    expect((await snapshot()).env).toEqual(saved.env);
+    expect(await lockStatus()).toEqual({locked: false});
+  });
+
+  test('state that appears or changes after the check is not replaced', async () => {
+    await backup();
+    const live = await snapshot(), remote = controlOperations.remote;
+    // Another machine commits while the backup is being uploaded.
+    const upload = controlOperations.upload;
+    controlOperations.upload = async (...args) => { controlOperations.upload = upload; await upload(...args); await concurrentCommit({...live, env: {CLOUDFLARE_API_TOKEN: 'concurrent'}}); };
+    const refused = await failure(restore('--replace', 'control-test', '--apply'));
+    expect([refused.code, refused.options.exit]).toEqual(['E_SERVER_CHANGED', 3]);
+    expect((await snapshot()).env.CLOUDFLARE_API_TOKEN).toBe('concurrent');
+    controlOperations.remote = remote;
+  });
+});
+
 test('failed bootstrap does not publish or save a connection; retry can recover', async () => {
   let saved=false;
   controlOperations.setup=async()=>{throw new Error('setup failure');};

@@ -7,7 +7,7 @@ description: Deploy and operate apps, domains, VMs and service templates with th
 
 Use `2srv` (`2server` is the compatibility alias). Source App/Domain/Zone files
 own desired configuration; the master VM owns secrets, locks and applied state.
-Workers hold only what their Apps need to run. External templates manage their
+Workers hold only what their Apps need to run and a copy of the registry logins. External templates manage their
 workloads directly through their provider.
 
 ## Start in the consuming project

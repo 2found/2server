@@ -3,7 +3,9 @@
 2server executes on the operator machine and treats the master VM as the source
 of truth: it owns secrets, locks and applied state, and
 [workers](cluster.md) hold only what their Apps need. It does not require a
-resident agent, public control API or persistent local manifest. A connection file is an optional shortcut. SSH must use a trusted
+resident agent, public control API or persistent local manifest;
+[what runs on your VM](reliability.md#what-runs-on-your-vm) lists the small services
+that do stay. A connection file is an optional shortcut. SSH must use a trusted
 host key and passwordless sudo. Install Bun and the tools required by the selected
 operation; a GCP IAP connection additionally needs authenticated gcloud/IAP access.
 
@@ -238,7 +240,23 @@ VM. Ensure referenced images still exist in the registry.
 2srv verify
 ```
 
-Restore is create-only and does not restart applications or publish DNS by itself.
+The secrets, certificates and monitoring credentials come from the backup, the
+configuration from `replacement.json`. The preview names Apps, services and domains
+that the backup has and the file lacks. To start from the configuration in the
+backup, take it out and change what differs on the new VM:
+
+```bash
+age --decrypt --identity /private/recovery.agekey .2server/server.age | jq .config > replacement.json
+```
+
+A VM that already has control state refuses the restore with `E_CONFIRM` before
+anything changes. To replace the state of a live server with the backup, name that
+server: `--replace NAME --apply`. Secrets and configuration newer than the backup
+stop applying; the state it had is kept under `/opt/2server/control/revisions/`, and
+the command prints where. A VM of another server, or one that a
+[server move](move-master.md) locked, is always refused.
+
+Restore does not restart applications or publish DNS by itself.
 Changing SSH must not accidentally preserve the old origin IP/VM/disk IDs. Existing
 Caddy adoption also needs its original Caddy/Compose configuration restored; the
 control snapshot does not invent a legacy deployment stack. Database recovery and

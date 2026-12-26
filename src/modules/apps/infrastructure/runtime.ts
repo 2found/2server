@@ -34,7 +34,7 @@ export function upstreamSnippet(a: App, names: string[], remote: string[] = []) 
   // Quarantining the sole peer turns one request's transport error into an
   // outage. Active probes still remove an actually unready singleton, but only
   // after five 10s misses (~50s): a slow answer from a busy host is not
-  // unreadiness, and lohi-app's api measured 5-9s probe latency while starved
+  // unreadiness, and a starved production API measured 5-9s probe latency
   // (2026-10-19), which the old 4s x 3 budget read as dead. With replicas a
   // sibling absorbs the traffic, so an unready one leaves fast.
   const targets = [...names.map((n) => `${n}:${a.port}`), ...remote];
@@ -178,6 +178,17 @@ fi`
 }
 echo 'App deployed: ${a.name} (${a.replicas} replicas)'
 `;
+}
+// Prints the saved release that a rollback returns to, or nothing when there is
+// none: an App released once, or a failed release that removed its containers.
+export function previousScript(c: Config, a: App): string {
+  return `set -euo pipefail
+${runtimeHelpers(c, a)}
+color=$(cat "$root/previous" 2>/dev/null || true)
+case "$color" in blue|green) ;; *) exit 0;; esac
+[ -f "$root/$color.json" ] || exit 0
+for n in $(containers "$color"); do docker inspect "$n" >/dev/null 2>&1 || exit 0; done
+cat "$root/$color.json"`;
 }
 export function rollbackScript(
   c: Config,

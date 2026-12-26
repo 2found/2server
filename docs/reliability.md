@@ -23,11 +23,12 @@ commands, besides your containers, each VM keeps:
 
 - `2server-metadata-events`, one small security service that keeps containers off
   the cloud metadata API;
+- `fail2ban`, which blocks addresses that fail to log in over SSH;
 - systemd timers: a metadata policy refresh every minute, a daily image prune,
   and the timers of the templates you install (backups, restore drills, metrics);
 - Docker healthchecks.
 
-Workers have the service and the baseline timers too, and they stay on a VM after
+Workers have the two services and the baseline timers too, and they stay on a VM after
 `node remove` or a finished server move, because other containers may still run
 there.
 

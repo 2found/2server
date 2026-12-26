@@ -12,7 +12,8 @@ import { postgresEntrypoint,postgresInit } from "./init";
 import { assertWriterData } from "./lost-writer";
 import { postgresMove } from "./move";
 import { pgbackrestConfig,postgresDockerfile,postgresImage } from "./pgbackrest";
-import { assertWalFits,planReaders,readerSatellites,readersOf,validateReaders,writerSetup } from "./readers";
+import { assertWalFits,planReaders,readersOf,validateReaders,writerSetup } from "./readers";
+import { planDiverged,readersToDeploy } from "./reader-status";
 import { checkStorage,s3Service } from "./s3";
 import { statementStatsArgs,statementStatsPreflight,statementStatsVerify } from "./statement-stats";
 
@@ -121,9 +122,9 @@ ${statementStatsPreflight(c)}`;
 chown "$owner" ${conf}
 chmod 0400 ${conf}`;
     },
-    satellites: readerSatellites,
+    satellites: readersToDeploy,
     satelliteOutput: { name: "readUrl", hint: node => `Add a reader on ${node === "master" ? "a worker" : node} to spec.readers and deploy it, or bind to appUrl, the writer` },
-    plan: async (c, before) => [...await assertWriterData(c), ...await planReaders(c, before)],
+    plan: async (c, before) => [...await assertWriterData(c), ...await planReaders(c, before), ...await planDiverged(c, before)],
     async beforeUpload(c) {
       for (const line of await assertWriterData(c)) console.warn(line);
       if (readersOf(c).length) await assertWalFits(c);

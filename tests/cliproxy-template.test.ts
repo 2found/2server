@@ -330,12 +330,12 @@ test('models lists string ids even when a sibling entry has a null id',async()=>
 
 
 test('cliproxy renders an OpenAI-compatible provider whose API key stays a VM secret',async()=>{
- const providers=[{name:'opencode',baseUrl:'https://opencode.ai/zen/v1',apiKeyEnv:'OPENCODE_API_KEY',headers:{'x-opencode-session':'lohi-cliproxy'},models:[{name:'qwen3-coder',alias:'oc/qwen3-coder'},{name:'big-pickle'}]}];
+ const providers=[{name:'opencode',baseUrl:'https://opencode.ai/zen/v1',apiKeyEnv:'OPENCODE_API_KEY',headers:{'x-opencode-session':'acme-cliproxy'},models:[{name:'qwen3-coder',alias:'oc/qwen3-coder'},{name:'big-pickle'}]}];
  const c=configSchema.parse({...base,extensionApps:{ai:{...entry('ai',{openaiProviders:providers,antigravityCredits:true}),secrets:{...entry('ai').secrets,OPENCODE_API_KEY:{provider:'vm',key:'OPENCODE_API_KEY'}}}}});
  setVmSecrets({ai:{...keys,OPENCODE_API_KEY:'synthetic-opencode-key-123456'}});
  const files=await statefulFiles(c,extensionFor(c,'ai')!);
  expect(JSON.parse(files['config.yaml'])['openai-compatibility']).toEqual([{name:'opencode',
-  'base-url':'https://opencode.ai/zen/v1',headers:{'x-opencode-session':'lohi-cliproxy'},'api-key-entries':[{'api-key':'synthetic-opencode-key-123456'}],
+  'base-url':'https://opencode.ai/zen/v1',headers:{'x-opencode-session':'acme-cliproxy'},'api-key-entries':[{'api-key':'synthetic-opencode-key-123456'}],
   models:[{name:'qwen3-coder',alias:'oc/qwen3-coder'},{name:'big-pickle',alias:'big-pickle'}]}]);
  expect(JSON.parse(files['config.yaml']).oauth.providers).toEqual({antigravity:{'antigravity-credits':true}});
  expect(JSON.parse(files['config.yaml']).providers).toBeUndefined();

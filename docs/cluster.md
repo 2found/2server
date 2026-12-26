@@ -2,10 +2,11 @@
 
 A server is a cluster: one master VM and optional workers. A plain server is a cluster of one. The
 master runs Caddy, the databases, monitoring and all control state. Workers run App replicas you place
-on them, and hold only what those Apps need. No 2server agent or control process runs on any node.
-Like every VM set up by 2server, a worker gets the [host baseline](operator-guide.md) services; one of
-them, `2server-metadata-events`, stays running to keep containers off the cloud metadata API. It also
-stays on a VM you remove, because other containers may still run there.
+on them, and hold only what those Apps need, plus a copy of the master's registry logins. No 2server agent or control process runs on any node.
+Like every VM set up by 2server, a worker gets the [host baseline](operator-guide.md) services:
+`2server-metadata-events`, which keeps containers off the cloud metadata API, `fail2ban` for SSH, and two
+timers (metadata refresh, daily image prune). They also stay on a VM you remove, because other containers
+may still run there.
 
 Upgrade every operator machine and CI job **before the first `node add`**. A CLI older than this
 feature refuses a server that has workers.

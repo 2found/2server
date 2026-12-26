@@ -27,7 +27,7 @@ export const controlHelp = `Stateless VM configuration:
   2srv server config --output .2server/server.json [--ssh user@host]
   2srv server backup --ssh user@host --output .2server/server.age --recipient-file /private/recipients.txt
   2srv server move --to server.json [--copy-only] [--apply] | move status | move rollback | move finish
-  2srv server restore -f replacement.json --backup .2server/server.age --backup-identity /private/age-key [--apply]
+  2srv server restore -f replacement.json --backup .2server/server.age --backup-identity /private/age-key [--replace NAME] [--apply]
   2srv server lock [--ssh user@host | --connection FILE | -f server.json]
   2srv server harden [--ssh user@host | --connection FILE | -f server.json] [--apply]  # audit; --apply sets the SSH/fail2ban/sysctl/update baseline
   2srv server unlock --lock-id ID [--apply]  # break exactly the inspected lock
@@ -35,6 +35,14 @@ export const controlHelp = `Stateless VM configuration:
   connect saves only SSH to .2server/connection.yaml with .gitignore. Other commands auto-discover it.
   Config, referenced secrets and cert state are VM-owned.
   Provider provisioning/power/disk/storage changes use the original Terraform/provider workflow.`;
+
+// What the VM of `c` holds: its owner, and the revision of its state if it has any.
+async function vmState(c: Config): Promise<{owner: string; revision?: string}> {
+  const [owner = '', current = ''] = (await controlOperations.remote(c, `${controlGuard}
+if test -f /opt/2server/edge/owner; then head -n 1 /opt/2server/edge/owner; else echo; fi
+if test -e ${controlRoot}/current || test -L ${controlRoot}/current; then readlink ${controlRoot}/current; fi`)).split('\n').map(line => line.trim());
+  return {owner, ...(current ? {revision: current.replace(/^revisions\//, '')} : {})};
+}
 
 export async function controlCommand(args: string[]): Promise<boolean> {
   if (args[0] === 'server' && args[1] === 'harden') {
@@ -108,16 +116,32 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     return true;
   }
   if (args[0] === 'server' && args[1] === 'restore') {
-    const opts = options(args.slice(2), ['-f', '--backup', '--backup-identity', '--apply']);
+    const opts = options(args.slice(2), ['-f', '--backup', '--backup-identity', '--replace', '--apply']);
     if (!opts['-f'] || !opts['--backup'] || !opts['--backup-identity']) throw usageError('Restore requires -f replacement.json, --backup and --backup-identity');
     const c = await readConfig(opts['-f']);
     const snapshot = validateSnapshot(await controlOperations.run(['age', '--decrypt', '--identity', opts['--backup-identity'], opts['--backup']]));
     if (c.name !== snapshot.config.name) throw usageError('Replacement manifest must keep the original server name');
-    if (!opts['--apply']) { console.log(`Restore ${c.name} control state onto the replacement manifest target; pass --apply.`); return true; }
+    // The configuration is the file's, so what only the backup knows is named.
+    const named = (config: Config) => [...config.apps.map(a => `App/${a.name}`), ...[...Object.keys(config.extensionApps), ...Object.keys(config.extensions.services)].map(name => `App/${name}`), ...config.domains.map(d => `Domain/${d.name}`)];
+    const missing = named(snapshot.config).filter(name => !named(c).includes(name));
+    const left = missing.length ? [`The backup also has ${missing.join(', ')}, which ${opts['-f']} does not list. Deploy their files after the restore, or add them to ${opts['-f']} first.`] : [];
+    if (!opts['--apply']) {
+      report({server: c.name, applied: false, missing});
+      console.log([`The backup of ${c.name} is readable. --apply puts its secrets and certificates, and the configuration in ${opts['-f']}, on the VM named there. A VM that already has state of its own refuses that.`, ...left, 'The VM was not contacted; nothing changed.'].join('\n'));
+      return true;
+    }
+    const live = await vmState(c);
+    if (live.owner && live.owner !== c.name) throw new Error(`The VM in ${opts['-f']} belongs to another server, or a server move locked it; nothing was changed`);
+    if (live.revision && opts['--replace'] !== c.name) throw coded('E_CONFIRM', `The VM in ${opts['-f']} already has the state of ${c.name}; a restore replaces its secrets, certificates and configuration; nothing was changed`,
+      {hint: `${left.map(line => `${line} `).join('')}To use this server as it is: 2srv connect. To replace its state: 2srv server restore -f ${opts['-f']} --backup ${opts['--backup']} --backup-identity ${opts['--backup-identity']} --replace ${c.name} --apply`});
     const token = await acquire(c, 'server restore');
     try {
-      await storeSnapshot(c, {...snapshot, revision: crypto.randomUUID(), config: c, env: snapshot.env}, token);
-      console.log(`Restored control state for ${c.name}. Review/setup apps and restore database/volume backups separately.`);
+      const changed = () => coded('E_SERVER_CHANGED', `The state of ${c.name} changed during the restore; it was not replaced`, {retryable: true});
+      if ((await vmState(c)).revision !== live.revision) throw changed();
+      if (!await storeSnapshot(c, {...snapshot, revision: crypto.randomUUID(), config: c, env: snapshot.env}, token, live.revision)) throw changed();
+      report({server: c.name, applied: true, replacedRevision: live.revision ?? null, missing});
+      if (live.revision) console.log(`The state it had is kept on the VM: ${controlRoot}/revisions/${live.revision}`);
+      console.log([`Restored control state for ${c.name}. Review/setup apps and restore database/volume backups separately.`, ...left].join('\n'));
     } finally { await release(c, token); }
     return true;
   }
@@ -132,18 +156,14 @@ export async function controlCommand(args: string[]): Promise<boolean> {
   if (bootstrap && (c.apps.length || Object.keys(c.extensionApps).length || c.domains.length || Object.values(c.extensions).some(v => Array.isArray(v) ? v.length : v && (typeof v !== 'object' || Object.keys(v).length))))
     throw usageError('Bootstrap requires an empty server manifest; deploy App/Extension/Domain files after bootstrap. Use server publish for an existing setup.');
   if (!opts['--apply']) {
-    console.log(`${bootstrap ? 'Setup Docker/Caddy, publish' : 'Publish'} ${c.name} configuration, ${Object.keys(env).length} referenced secrets and ${Object.keys(state).length} state files to the VM${bootstrap ? ', then save .2server/connection.yaml' : ''}; pass --apply. Offline intent only; SSH/provider access is not checked.`);
+    console.log(`${bootstrap ? 'Set up Docker and Caddy, harden SSH (key login only), kernel settings, fail2ban and security updates, publish' : 'Publish'} ${c.name} configuration, ${Object.keys(env).length} referenced secrets and ${Object.keys(state).length} state files to the VM${bootstrap ? ', then save .2server/connection.yaml' : ''}; pass --apply. Offline intent only; SSH/provider access is not checked.`);
     return true;
   }
   const token = await acquire(c, `server ${args[1]}`);
   try {
-    if (bootstrap) {
-      // Refuse an already published target before changing Docker or Caddy.
-      const status = await controlOperations.remote(c, `${controlGuard}\nif test -e ${controlRoot}/current || test -L ${controlRoot}/current; then printf published; else printf new; fi`);
-      if (status.trim() !== 'new') throw new Error('VM already has control state; use connect for this server, not bootstrap. No setup performed.');
-      await controlOperations.setup(c);
-    }
-    // Initial publication never overwrites a server already managed by another machine.
+    // Never overwrite a server that is already managed, and refuse before changing Docker or Caddy.
+    if ((await vmState(c)).revision) throw new Error(`VM already has control state; use connect for this server, not ${args[1]}. ${bootstrap ? 'No setup performed' : 'Nothing was changed'}.`);
+    if (bootstrap) await controlOperations.setup(c);
     await storeSnapshot(c, {version: 1, revision: crypto.randomUUID(), config: c, env, state}, token);
     console.log(`Published ${c.name} to ${controlRoot}/current. Pass the SSH connection from any machine.`);
   } finally { await release(c, token); }

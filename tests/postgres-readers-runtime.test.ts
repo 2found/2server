@@ -277,9 +277,21 @@ integration('Postgres readers on real hosts', () => {
     await until('worker-2 answers', async () => await psql(w2, reader, 'select 1').catch(() => '') === '1');
     expect(await states()).toEqual({ 'worker-1': 'streaming', 'worker-2': 'diverged' });
     expect((await ok(['app', 'db', 'reseed', '--node', 'worker-2'])).out).toContain('has changes that the writer does not have. They are deleted.');
+    // The plan says so, and the deploy does not even restart it: it may not start again.
+    const started = () => sh(w2, `docker inspect -f '{{.State.StartedAt}} {{.Id}}' ${reader}`), running = await started();
+    const left = 'worker-2: the reader has data the writer does not have; a deploy leaves it running as it is';
+    expect((await ok(['plan', '-f', 'app.yaml'])).out).toContain(left);
     const kept = await run(['deploy', '-f', 'app.yaml', '--apply', '--json']);
-    expect([kept.code, kept.json?.warnings?.join()]).toEqual([0, expect.stringContaining('does not follow the writer')]);
+    expect([kept.code, kept.json?.warnings?.join()]).toEqual([0, expect.stringContaining(left)]);
+    expect(await started()).toBe(running);
     expect(await copyOf(w2)).toBe(newer);
+    // So promote-reader can still use what it holds.
+    await sh(serving, `docker stop ${writer} >/dev/null`);
+    await sh(w1, `docker stop ${reader} >/dev/null`);
+    expect((await ok(['app', 'db', 'promote-reader', '--node', 'worker-2'])).out).toContain('Rebuild the writer on master from worker-2.');
+    await sh(serving, `docker start ${writer} >/dev/null`);
+    await sh(w1, `docker start ${reader} >/dev/null`);
+    await until('the writer answers', async () => await psql(serving, writer, 'select 1').catch(() => '') === '1');
     await ok(['app', 'db', 'reseed', '--node', 'worker-2', '--apply']);
     await write("insert into visits(pad) values ('back')");
     await Promise.all([caughtUp(w1), caughtUp(w2)]);

@@ -10,6 +10,8 @@ import { readerCommands,runReaderCommand } from './reader-commands';
 import { size } from './readers';
 import { checkStorage,s3Service } from './s3';
 export const postgresCliOperations={remote,runBackup,checkStorage};
+const noBackup=(app:string)=>coded('E_INVALID_FILE',`PostgreSQL backup is not configured for ${app}`,{hint:'Add spec.backup to its App file, then deploy it: docs/postgres.md#backup-configuration'});
+
 export async function run(c:Config,command:string,args:string[]) {
  const allowed:Record<string,string[]>={backup:[],backups:[],restore:['--id','--database','--recovery','--target-time'],'check-backup':[],recoveries:[],'remove-recovery':['--recovery'],...readerCommands};
  const app=c.instance?.name??'postgres',help=`Run 2srv app ${app} help`;
@@ -25,10 +27,10 @@ export async function run(c:Config,command:string,args:string[]) {
  }
  if(Object.hasOwn(readerCommands,command))return runReaderCommand(c,command,options['--node'],apply);
  let script:string|undefined;
- if(command==='backup'&&!c.extensions.postgres?.backup)throw new Error('PostgreSQL backup is not configured for this app');
+ if(command==='backup'&&!c.extensions.postgres?.backup)throw noBackup(app);
  if(command==='backups') {
   const engine=c.extensions.postgres?.backup?.engine;
-  if(!engine)throw new Error('PostgreSQL backup is not configured for this app');
+  if(!engine)throw noBackup(app);
   script=engine==='dump'?dumpInventoryScript(c):`docker exec --user postgres ${extensionProject(c,'postgres')} pgbackrest --stanza=main --output=json info`;
  }
  if(command==='check-backup')script=physicalRestoreScript(c,{name:'drill',check:true});

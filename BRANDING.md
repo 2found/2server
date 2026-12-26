@@ -64,8 +64,8 @@ logo 2server, 2found.
 - So sánh với công cụ khác phải có link nguồn, ngày đọc, và nói khi nào công cụ
   đó là lựa chọn tốt hơn.
 - Nói giới hạn ngay cạnh lời hứa. Không viết “không để lại gì chạy trên máy”:
-  không có control plane hay agent, nhưng host còn một service bảo mật nhỏ và
-  vài systemd timer.
+  không có control plane hay agent, nhưng host còn một service bảo mật nhỏ,
+  fail2ban và vài systemd timer.
 - Gọi tên thống nhất: **master** và **worker** (node), **server move**,
   **reader** (bản đọc Postgres).
 
@@ -98,7 +98,7 @@ chạy để làm cho branding đồng nhất.
 ## Links and domains
 
 Repository chuẩn là [github.com/2found/2server](https://github.com/2found/2server).
-Ecosystem domain là [2found.io](https://2found.io).
+Website là [2found.dev](https://2found.dev).
 Không dùng `2server.app` như địa chỉ website hoặc tên brand. Schema identifier
 ở trên vẫn hợp lệ. Không tự tạo domain, docs site hoặc integration chưa có.
 
@@ -114,7 +114,6 @@ Mọi website của 2server, gồm landing page, docs site và các web surface 
 | Thành phần | Tên chuẩn |
 | --- | --- |
 | Library | `2ui` |
-| Repository | `2found/2ui` (private) |
 | npm package | `@tofound/ui` |
 
 `tofound` là npm distribution namespace; brand vẫn là **2found**. Tái sử dụng

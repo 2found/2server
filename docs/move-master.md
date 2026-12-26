@@ -151,8 +151,9 @@ if it comes back.
 ## The old VM
 
 After the move the old VM refuses every 2server command, from this CLI and from
-older ones. All its containers are stopped with restart policy `no` and its timers
-are off, so a reboot starts nothing. It still holds all data and secrets.
+older ones. Its Apps and templates are stopped with restart policy `no` and their
+timers are off, so a reboot starts nothing. Caddy keeps showing the maintenance page
+there until a reboot or `finish`. It still holds all data and secrets.
 
 ```sh
 2srv server move finish --ssh deploy@OLD_ADDRESS           # preview
@@ -162,8 +163,8 @@ are off, so a reboot starts nothing. It still holds all data and secrets.
 `finish` works only after `verify` passed and while the new VM serves. It deletes
 secrets, certificates, App env files, data directories, volumes and the containers
 that were part of the server. Disks stay mounted. The
-[host baseline](operator-guide.md) stays, and its `2server-metadata-events` service
-keeps running: it keeps containers off the cloud metadata API until you delete the VM.
+[host baseline](operator-guide.md) stays until you delete the VM: `2server-metadata-events`
+(it keeps containers off the cloud metadata API), fail2ban and two timers.
 
 Some data is never copied: volumes of Apps you deleted, kept data of removed
 templates, unnamed volumes (also those of an existing Caddy),
@@ -186,6 +187,8 @@ blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
 
 ## Limits
 
+- The DNS switch was tested against a simulated Cloudflare API, not yet on a real
+  zone. Check the listed records after the move.
 - Volumes with another driver than `local` cannot move yet.
 - `server maintenance` is not available with an existing Caddy. The move shows the
   page itself.

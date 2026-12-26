@@ -35,7 +35,7 @@ function kindOf(script: string): string {
     : has('2server-ports.lock') ? 'ports' : has('for target in') ? 'tunnel' : has('echo present') ? 'present'
       : has('docker run -d') || has('docker create') ? 'start' : has('two-predeploy') ? 'predeploy' : has('docker logs') && !has('echo ready') ? 'logs'
         : has('.nodes.json ] ||') ? 'uses' : has('cat "$root/current"') ? 'current' : has('sleep 70') ? 'drain'
-          : has('docker start') ? 'resume' : has('rm -rf "$root"') ? 'delete' : has('docker stop') ? 'stop'
+          : has('echo held') ? 'held' : has('docker start') ? 'resume' : has('rm -rf "$root"') ? 'delete' : has('docker stop') ? 'stop'
             : has('docker rm -f "$n"') ? (has('ghcr.io') ? 'prepare' : 'remove') : has('.nodes.json') ? 'records' : 'other';
 }
 beforeEach(() => {
@@ -55,7 +55,7 @@ beforeEach(() => {
       let port = 21000;
       return JSON.stringify(Object.fromEntries(Object.entries(wanted).map(([name, count]) => [name, Array.from({ length: count }, () => port++)])));
     }
-    return ({ reach: 'ok\n', tunnel: 'ready\n', start: 'ready\n', resume: 'ready\n', switch: 'committed\n', present: 'absent\n' } as Record<string, string>)[call.kind] ?? '';
+    return ({ reach: 'ok\n', tunnel: 'ready\n', start: 'ready\n', resume: 'ready\n', switch: 'committed\n', present: 'absent\n', held: 'held\n' } as Record<string, string>)[call.kind] ?? '';
   };
   placedOperations.upload = async (c, files) => { calls.push({ host: (c.ssh as { host: string }).host.split('.')[0]!, kind: 'upload', script: JSON.stringify(files) }); };
   placedOperations.assertBindingsReady = async () => {};
@@ -206,8 +206,14 @@ describe('afterwards', () => {
   });
   test('rollback without a saved previous generation changes nothing', async () => {
     state = serving();
-    await expect(rollbackPlaced(config(), app())).rejects.toThrow('no previous generation');
+    await expect(rollbackPlaced(config(), app())).rejects.toMatchObject({ code: 'E_FAILED', message: 'api has no previous release to roll back to; nothing was changed' });
     expect(changing()).toEqual([]);
+  });
+  test('rollback after a failed release, which removed the kept one, changes nothing', async () => {
+    state = both();
+    answers = call => call.kind === 'held' && call.host === 'w2' ? 'gone\n' : undefined;
+    await expect(rollbackPlaced(config(), app())).rejects.toMatchObject({ message: expect.stringContaining('no previous release'), options: { hint: expect.stringContaining('--image IMAGE') } });
+    expect(changing().filter(c => c.kind !== 'held')).toEqual([]);
   });
   test('dropping a dead node takes its upstreams out and only warns about its containers', async () => {
     state = serving();

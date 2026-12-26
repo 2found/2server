@@ -40,9 +40,11 @@ commands, storage layout and recovery boundaries.
   Keep the decryption identity outside the project and back it up separately.
   `.2server/` is ignored, so a Git push is not a backup. Copy encrypted artifacts
   off the VM after config changes. These are not DB/volume or Terraform backups.
-- Restore is create-only and needs a reviewed replacement manifest with the same
-  server name and corrected SSH, origin/provider IDs and disks. It publishes only
-  control state. Restore application data and original legacy Caddy configuration
+- Restore needs a reviewed replacement manifest with the same server name and
+  corrected SSH, origin/provider IDs and disks. Configuration comes from that file,
+  secrets and certificates from the backup. It publishes only control state. A VM
+  that already has state refuses it with `E_CONFIRM`. `--replace NAME` overwrites a
+  live server's state: never add it unless the operator asked to replace that server. Restore application data and original legacy Caddy configuration
   before cutover. Never infer full-server recovery from a config restore.
 - If synchronization fails, retain the reported private recovery directory.
   Do not blindly rerun deployments or remove a lock before proving the prior

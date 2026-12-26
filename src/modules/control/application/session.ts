@@ -114,7 +114,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
       const encrypted = await controlOperations.run(['age', '--encrypt', '--armor', '--recipients-file', backup['--recipient-file']], JSON.stringify(snapshot));
       await privateWrite(backup['--output'], encrypted);
       report({output: backup['--output']});
-      console.log('Encrypted server config/secrets/certificate backup saved. Copy it off this VM; database/volume and Terraform backups are separate.');
+      console.log('Encrypted server config/secrets/certificate backup saved. Copy it to another place than this machine and the VM; database/volume and Terraform backups are separate.');
       return true;
     }
     if (rest[0] === 'server' && rest[1] === 'config') {
@@ -165,7 +165,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         await commitSnapshot(transport,snapshot,{...snapshot,revision:crypto.randomUUID(),env:app?snapshot.env:values,appSecrets},token,scoped);
       }
       report({scope:app??'server',action,applied:!!o['--apply']});
-      console.log(`${action}: ${app??'server'} secrets; values hidden${o['--apply']?' saved.':'; pass --apply to save.'}`);
+      console.log(`${action}: ${app??'server'} secrets${o['--apply']?' saved':''}; values hidden.${o['--apply']?'':' Pass --apply to save.'}`);
       return true;
     }
 

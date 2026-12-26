@@ -105,4 +105,5 @@ pin the CLI version in CI.
 ## CI
 
 [examples/ci/release.yml](../examples/ci/release.yml) releases on a push to
-`main`, `stg` or `dev`, each to its own server.
+`main`, `stg` or `dev`, each to its own server. Its steps were run by hand, not yet
+on GitHub: try it on `dev` first.

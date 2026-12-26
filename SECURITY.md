@@ -23,8 +23,9 @@ with `npm install -g @2server/cli`.
   including those of running containers.
 - Apps on one server share the Docker network. 2server does not isolate them from
   each other on that network.
-- A worker holds the secrets of the Apps placed on it. Anyone with root on it can
-  read them.
+- A worker holds the secrets of the Apps placed on it, a copy of the master's
+  registry logins and, with a Postgres reader, a full copy of that database. Anyone
+  with root on it can read them.
 - Error output is redacted, but redaction cannot recognise a secret it was never
   given. Treat error output like any other server log.
 - The provider firewall, DNS account and registry account are yours to secure.

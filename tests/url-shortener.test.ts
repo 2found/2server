@@ -13,11 +13,11 @@ import { fileCommand } from "../src/modules/source/cli/command";
 import { extensionTemplate } from "../src/modules/source/application/templates";
 
 const spec = workerSpecSchema.parse({
-  accountId: "527d1733f8cc36adcf71e426a808dd05",
-  worker: "soot-go",
-  hostname: "go.trysoot.com",
-  zone: "trysoot.com",
-  database: "soot-go-links",
+  accountId: "0123456789abcdef0123456789abcdef",
+  worker: "acme-go",
+  hostname: "go.acme.example",
+  zone: "acme.example",
+  database: "acme-go-links",
 });
 
 function mock(writes: string[], databases: { uuid: string; name: string }[] = [], target: { zone: string; accountId: string } = spec) {
@@ -47,7 +47,6 @@ test("url-shortener is a worker-engine app, not a VM template name", () => {
   expect(ext?.runtimeEngine).toBe("worker");
   expect(ext?.stateful).toBeUndefined();
   expect(ext?.commands?.customers).toBeDefined();
-  expect(workerTemplateFiles("url-shortener").script.includes('Response.redirect("https://trysoot.com", 302)')).toBe(true);
   expect(workerTemplateFiles("url-shortener").schemaSql).toContain("CREATE TABLE IF NOT EXISTS links");
 });
 
@@ -68,7 +67,7 @@ test("source App with the template validates without a VM image", () => {
 test("plan lists D1 and does not upload a worker", async () => {
   const writes: string[] = [];
   const plan = await deployCloudflareWorker(spec, false, workerTemplateFiles("url-shortener"), "token", mock(writes));
-  expect(plan.url).toBe("https://go.trysoot.com");
+  expect(plan.url).toBe("https://go.acme.example");
   expect(plan.databaseId).toBeNull();
   expect(writes.some((w) => w.startsWith("PUT "))).toBe(false);
   expect(writes.some((w) => w.startsWith("POST "))).toBe(false);
@@ -78,9 +77,9 @@ test("apply creates D1, uploads the script and attaches the hostname", async () 
   const writes: string[] = [];
   const plan = await deployCloudflareWorker(spec, true, workerTemplateFiles("url-shortener"), "token", mock(writes));
   expect(plan.databaseId).toBe("db-1");
-  expect(writes).toContain("POST /accounts/527d1733f8cc36adcf71e426a808dd05/d1/database");
-  expect(writes.some((w) => w.includes("/workers/scripts/soot-go"))).toBe(true);
-  expect(writes).toContain("PUT /accounts/527d1733f8cc36adcf71e426a808dd05/workers/domains");
+  expect(writes).toContain("POST /accounts/0123456789abcdef0123456789abcdef/d1/database");
+  expect(writes.some((w) => w.includes("/workers/scripts/acme-go"))).toBe(true);
+  expect(writes).toContain("PUT /accounts/0123456789abcdef0123456789abcdef/workers/domains");
 });
 
 test("missing zone scope and a foreign account stop plans and applies before any writes", async () => {
@@ -163,7 +162,7 @@ test("template defaults survive a YAML round-trip as strings", () => {
 test("the VM extension engine skips a worker app instead of calling a missing hook", async () => {
   const c = configSchema.parse({
     version: 1,
-    name: "lohi",
+    name: "acme",
     ssh: { kind: "ssh", host: "203.0.113.10", user: "ubuntu" },
     edge: { mode: "managed" },
     extensionApps: { go: { template: "url-shortener", spec } },
@@ -255,39 +254,41 @@ test("the worker serves its own hostname and rejects malformed signed claims", a
   const { tables, state, env } = fakeD1();
   const key = await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"]);
   const pubkey = Buffer.from(new Uint8Array(await crypto.subtle.exportKey("raw", key.publicKey))).toString("base64url");
-  tables.customers.push({ id: "lohi", pubkey, quota: 200, created_at: 0 });
+  tables.customers.push({ id: "acme", pubkey, quota: 200, created_at: 0 });
   const now = Math.floor(Date.now() / 1000);
   const token = async (claims: Row) => {
     const payload = new TextEncoder().encode(JSON.stringify({ v: 1, iat: now, exp: now + 300, ...claims }));
     const sig = new Uint8Array(await crypto.subtle.sign({ name: "Ed25519" }, key.privateKey, payload));
-    return `soot1.lohi.${Buffer.from(payload).toString("base64url")}.${Buffer.from(sig).toString("base64url")}`;
+    return `soot1.acme.${Buffer.from(payload).toString("base64url")}.${Buffer.from(sig).toString("base64url")}`;
   };
   const call = (path: string, init?: RequestInit) =>
     worker.fetch(new Request(`https://go.example.com${path}`, init), env);
   const post = async (path: string, claims: Row) =>
     call(path, { method: "POST", headers: { authorization: `Soot1 ${await token(claims)}` } });
 
-  expect((await call("/")).headers.get("location")).toBe("https://trysoot.com");
-  const minted = await post("/v1/mint", { op: "mint", url: "https://lohi2.com/x", ttl: 3600 });
+  expect((await call("/")).status).toBe(404);
+  const home = await worker.fetch(new Request("https://go.example.com/"), { ...env, HOME_URL: "https://acme.example/" });
+  expect([home.status, home.headers.get("location")]).toEqual([302, "https://acme.example/"]);
+  const minted = await post("/v1/mint", { op: "mint", url: "https://shop.example/x", ttl: 3600 });
   expect(minted.status).toBe(200);
   const { shortlink } = (await minted.json()) as { shortlink: { code: string; url: string } };
   // The short-link host is the request host, not the template's first deployment.
   expect(shortlink.url).toBe(`https://go.example.com/${shortlink.code}`);
-  expect((await call(`/${shortlink.code}`)).headers.get("location")).toBe("https://lohi2.com/x");
+  expect((await call(`/${shortlink.code}`)).headers.get("location")).toBe("https://shop.example/x");
 
   // A signed claim with ttl 0 is out of range, not a silent 30-day default.
-  expect((await post("/v1/mint", { op: "mint", url: "https://lohi2.com/y", ttl: 0 })).status).toBe(400);
+  expect((await post("/v1/mint", { op: "mint", url: "https://shop.example/y", ttl: 0 })).status).toBe(400);
   // A signed revoke without a code must not reach D1 with an undefined bind.
   expect((await post("/v1/revoke", { op: "revoke" })).status).toBe(400);
   // A storage failure is not a taken code.
   state.fault = "D1_ERROR: network unavailable";
-  expect((await post("/v1/mint", { op: "mint", url: "https://lohi2.com/z", ttl: 60 })).status).toBe(503);
+  expect((await post("/v1/mint", { op: "mint", url: "https://shop.example/z", ttl: 60 })).status).toBe(503);
   state.fault = undefined;
 
   const listed = await call("/v1/links", { headers: { authorization: `Soot1 ${await token({ op: "list" })}` } });
   expect(await listed.json()).toMatchObject({
     kind: "list",
-    links: [{ code: shortlink.code, url: `https://go.example.com/${shortlink.code}`, target: "https://lohi2.com/x" }],
+    links: [{ code: shortlink.code, url: `https://go.example.com/${shortlink.code}`, target: "https://shop.example/x" }],
   });
   expect((await post("/v1/revoke", { op: "revoke", code: shortlink.code })).status).toBe(200);
   expect((await call(`/${shortlink.code}`)).status).toBe(404);
