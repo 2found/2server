@@ -1,6 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.5.0
+
+New Apps start isolated, read-only keys reach servers behind GCP IAP and follow a
+server move, and the history also shows what failed.
+
+### Before you upgrade
+
+- **Run `2srv server harden --apply` once** on each server. It closes the cloud
+  credential addresses listed below.
+- **Deploy your monitoring App once**, so the weekly message uses the new checks.
+- **If you gave out read-only keys, run `2srv server access refresh --apply`.**
+  Until then `doctor` reports `access-outdated`.
+- **An App with `cloud-metadata: allow` keeps access to all of these addresses**,
+  not only to 169.254.169.254.
+
+### Changes
 
 - **New App files are isolated.** `2srv init app NAME` writes `isolated: true`, so
   another App cannot reach the new one. Name the services it uses in `bindings`,
@@ -8,30 +23,27 @@
   [Network isolation](docs/source-config.md#network-isolation)
 - **Apps are kept away from more cloud credential addresses:** Azure WireServer,
   Alibaba Cloud, the AWS container endpoints and the IPv6 metadata addresses of
-  AWS and GCP. On a server you already have, run `2srv server harden --apply`.
-  An App with `cloud-metadata: allow` keeps access to all of them.
-  [Which addresses](docs/operator-guide.md#applications)
-- **The weekly message now reports an App that is cut off from a network**
-  (`network-link`), and names old releases, stuck locks and an expiring origin pull
-  certificate in plain words. Deploy your monitoring App once to get it.
-- `doctor` and the weekly message preview no longer depend on a script size limit,
-  so they write no temporary file on the server however large the checks grow.
-- `2srv history` now shows failures it missed: a failed `secret set`, `secret
-  delete`, `server env`, `publish` or `restore`, and a command ended by Ctrl-C or
-  a signal.
-- `server harden --apply`, `server move rollback` and `finish`, failed move runs
-  and `server unlock --apply` are in the history.
-- A history record holds an error code, never a message or a secret value.
-  [What is recorded](docs/control-state.md#history)
+  AWS and GCP. [Which addresses](docs/operator-guide.md#applications)
 - **Read-only keys work through GCP IAP.** On a server you reach with IAP,
   `server access add` prints a connection file for it. The holder needs `gcloud`
   and the role `roles/iap.tunnelResourceAccessor`, and port 22 can stay closed.
+  [Read-only access](docs/read-only-access.md)
 - **`server access show NAME`** prints the connection file and `known_hosts` line
   of an existing key again.
 - **`server move` takes read-only keys to the new VM.** Holders keep their private
-  key and need the new connection file, which the move names. `move finish` no
-  longer asks you to name `/opt/2server/access`.
-
+  key and need the new connection file, which the move names. A key that you revoke
+  on the new VM stays revoked if you roll back. `move finish` no longer asks you to
+  name `/opt/2server/access`.
+- **`2srv history` shows what it missed:** a failed `secret set`, `secret delete`,
+  `server env`, `publish` or `restore`, a failed move run, and a command ended by
+  Ctrl-C or a signal. `server harden --apply`, `server unlock --apply`,
+  `server move rollback` and `finish` are there too. A record holds an error code,
+  never a message or a secret value. [What is recorded](docs/control-state.md#history)
+- **The weekly message reports an App that is cut off from a network**
+  (`network-link`), and names old releases, stuck locks and an expiring origin pull
+  certificate in plain words.
+- `doctor` and the weekly message preview write no temporary file on the server,
+  however large the checks grow.
 - `server bootstrap` on a server with its own Caddy waits for the restarted Caddy
   before it reloads it. On a slow server it could fail with `connection refused`.
 
