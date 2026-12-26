@@ -1,6 +1,7 @@
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { ensureLinkHost, linkOperations, linkStatus, removeLink, setLinkPeers, waitForHandshake, type LinkPeer } from '../src/modules/cluster/infrastructure/link';
 import type { Config } from '../src/modules/config/application/config';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
 const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
@@ -73,7 +74,7 @@ integration('WireGuard link between two hosts', () => {
   const state = (on: TestHost) => hosts.exec(on, `sha256sum /etc/wireguard/two0.* /opt/2server/security/link-guard.sh /etc/sysctl.d/61-2server-link.conf
 cat /sys/class/net/two0/ifindex; iptables -t raw -S | grep -F TWO-LINK; wg show two0 public-key; wg show two0 latest-handshakes; wg show two0 allowed-ips`);
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     hosts = await TestHosts.create();
     [a, b] = await Promise.all([hosts.start('a', 'debian-12'), hosts.start('b', 'debian-13')]);
     neighbour = await hosts.neighbour('x', 'debian-12');
@@ -88,7 +89,7 @@ iptables -A INPUT -i eth0 -j DROP`);
       return output;
     };
   }, 600_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     linkOperations.remote = previous;
     await hosts?.remove();
   }, 90_000);

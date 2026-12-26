@@ -1,10 +1,11 @@
 // The master move on real hosts, through the real CLI. DOCKER_TESTS=1 runs it;
 // MOVE_PAIR=debian|ubuntu picks one OS pair, unset runs both in turn.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { DnsRecord } from './fixtures/host/move-cli';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type HostOs, type TestHost, TestHosts } from './fixtures/host/hosts';
 import {
   attachDisk, buildServer, cli, disk, disks, engines, envFile, host, keys, leftovers, local, manifest, operatorEnv, policies, psql, redis, removed, repositoryImage, rows, type Run, secrets, seed,
@@ -72,7 +73,7 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
     return result;
   };
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     await part('hosts and old server', async () => {
       dir = await mkdtemp(join(tmpdir(), 'bs5j-runtime-'));
       hosts = await TestHosts.create();
@@ -101,7 +102,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       await seed(onA);
     });
   }, 1_200_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     if (postgresImage) await local(['docker', 'rmi', '-f', postgresImage]).catch(() => {});
     if (dir) await rm(dir, { recursive: true, force: true });

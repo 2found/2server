@@ -1,9 +1,10 @@
 // Backup, restore and a server move with an S3-compatible service, through the
 // real CLI on fake VMs (systemd, SSH, Docker). DOCKER_TESTS=1 runs it.
-import { afterAll,beforeAll,describe,expect,test } from 'bun:test';
+import { describe,expect,test } from 'bun:test';
 import { mkdtemp,rm,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join,resolve } from 'node:path';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost,TestHosts } from './fixtures/host/hosts';
 import { cli,envFile,local,operatorEnv,type Run } from './fixtures/host/move-server';
 
@@ -44,7 +45,7 @@ integration('PostgreSQL backups on an S3-compatible service', () => {
 docker run -d --name s3 -p 9000:9000 -v /root/certs:/certs:ro -v s3data:/data --entrypoint sh ${gateway} -c 'mkdir -p /data/backups && exec $(command -v versitygw || echo /app/versitygw) --port :9000 --access ${values.BACKUP_ACCESS_KEY_ID} --secret ${key} --region us-east-1 --cert /certs/public.crt --key /certs/private.key posix /data' >/dev/null
 sleep 2; test "$(docker inspect -f '{{.State.Running}}' s3)" = true`);
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     dir = await mkdtemp(join(tmpdir(), 'two-s3-runtime-'));
     hosts = await TestHosts.create();
     [vm, next, store] = await Promise.all([hosts.start('old', 'debian-12'), hosts.start('new', 'debian-13'), hosts.start('store', 'debian-12')]);
@@ -67,7 +68,7 @@ sleep 2; test "$(docker inspect -f '{{.State.Running}}' s3)" = true`);
     await ok(['server', 'bootstrap', '-f', 'server.json', '--apply']);
     await setSecrets();
   }, 600_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     await local(['docker', 'rmi', testImage]).catch(() => {});
     if (dir) await rm(dir, { recursive: true, force: true });

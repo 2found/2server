@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -15,6 +15,7 @@ import {
   readUnits, removeOrigin, runUnitScript, setTimers, takeLease, writeJournal, writeOrigin, writeUnits,
 } from '../src/modules/move/infrastructure/host';
 import { copyPass, ensureVolumes, missingImages, pullImage, sendImage, startSource, stopSource } from '../src/modules/move/infrastructure/transfer';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
 const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
@@ -118,7 +119,7 @@ sleep 0.3`;
     return { result, seen: (await Promise.all([onA(collect), onB(collect)])).join('\n') };
   }
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     temp = await mkdtemp(join(tmpdir(), 'bs5j-move-'));
     hosts = await TestHosts.create();
     [a, b] = await Promise.all([hosts.start('old', 'debian-12'), hosts.start('new', 'debian-13')]);
@@ -152,7 +153,7 @@ PY`);
     // What the new VM keeps: its own owner file, and a tree the old one lacks.
     await onB(`install -d -m 700 /opt/2server; mkdir -p /opt/2server/{edge,data/missing}; echo bs5j-new > /opt/2server/edge/owner; echo mine > /opt/2server/data/missing/keep`);
   }, 600_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     await rm(temp, { recursive: true, force: true });
   }, 90_000);

@@ -1,7 +1,7 @@
 // A placed App on real hosts: a master and two workers joined by WireGuard, with
 // the product's own scripts. DOCKER_TESTS=1 runs it.
 // Node add is another ticket's work, so the workers are prepared here by hand.
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,6 +17,7 @@ import { installDomains } from '../src/modules/domains/infrastructure/edge';
 import { setup } from '../src/modules/server/application/setup';
 import { directHost } from '../src/shared/infrastructure/process';
 import { setVmSecrets } from '../src/shared/infrastructure/vm-secrets';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 
 const integration = process.env.DOCKER_TESTS === '1' && process.env.HOST_TESTS !== '0' ? describe : describe.skip;
@@ -88,7 +89,7 @@ setsid bash /tmp/${tag}.sh >/dev/null 2>&1 < /dev/null &`);
     process.stderr.write(`[placement] ${label}: ${((performance.now() - began) / 1000).toFixed(1)}s\n`);
   };
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     log = spyOn(console, 'log').mockImplementation(() => {});
     setVmSecrets({ api: { TOKEN: token } });
     secretHash = new Bun.CryptoHasher('sha256').update(`${token}\n`).digest('hex').slice(0, 12);
@@ -124,7 +125,7 @@ docker network create edge >/dev/null`);
       await sh(m, `docker run -d --name exposed --network edge -p 10.213.0.1:6379:6379 busybox:1.37 nc -lk -p 6379 -e echo +PONG >/dev/null`);
     });
   }, 1_200_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     log?.mockRestore();
     setVmSecrets();
     await hosts?.remove();

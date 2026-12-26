@@ -45,8 +45,9 @@ beforeEach(() => {
   placedOperations.remote = async (c, script) => {
     const call = { host: (c.ssh as { host: string }).host.split('.')[0]!, kind: kindOf(script), script };
     calls.push(call);
-    const syntax = Bun.spawnSync(['bash', '-n'], { stdin: new Blob([script]) });
-    expect(syntax.stderr.toString()).toBe('');
+    // Not spawnSync: in Bun 1.3.0 it reports a rejection of this fake before its caller can handle it.
+    const syntax = Bun.spawn(['bash', '-n'], { stdin: new Blob([script]), stderr: 'pipe' });
+    expect(await new Response(syntax.stderr).text()).toBe('');
     const answer = answers(call);
     if (answer !== undefined) return answer;
     if (call.kind === 'state') return JSON.stringify(state);

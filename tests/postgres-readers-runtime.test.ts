@@ -1,8 +1,9 @@
 // Postgres readers on real hosts, through the real CLI. DOCKER_TESTS=1 runs it.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 import { cli, envFile, local, operatorEnv, type Run } from './fixtures/host/move-server';
 
@@ -61,7 +62,7 @@ integration('Postgres readers on real hosts', () => {
     finally { process.stderr.write(`[readers] ${label}: ${((performance.now() - began) / 1000).toFixed(1)}s\n`); }
   };
 
-  beforeAll(() => part('hosts, cluster, writer', async () => {
+  beforeAllWithin(() => part('hosts, cluster, writer', async () => {
     dir = await mkdtemp(join(tmpdir(), 'rdrs-'));
     hosts = await TestHosts.create();
     [master, w1, w2, fresh] = await Promise.all(['master', 'worker-1', 'worker-2', 'new'].map(n => hosts.start(n, 'debian-13')));
@@ -79,7 +80,7 @@ integration('Postgres readers on real hosts', () => {
     await write('create table visits(id bigserial, pad text); grant all on visits to app; grant usage, select on sequence visits_id_seq to app');
     await write("insert into visits(pad) select repeat('x', 200) from generate_series(1, 5000)");
   }), 1_200_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     if (dir) await rm(dir, { recursive: true, force: true });
   }, 180_000);

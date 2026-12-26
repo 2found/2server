@@ -1,9 +1,10 @@
 // Rebuilding a writer with pgBackRest from a reader that is behind, on real
 // hosts through the real CLI. DOCKER_TESTS=1 runs it.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 import { cli, envFile, local, operatorEnv } from './fixtures/host/move-server';
 
@@ -27,7 +28,7 @@ integration('promotion with a pgBackRest repository', () => {
   const backups = async () => JSON.parse(await hosts.exec(master, `docker exec --user postgres ${writer} pgbackrest --stanza=main --output=json info`))[0].backup as { type: string; label: string }[];
   const until = async (check: () => Promise<boolean>) => { for (let i = 0; !await check(); i++) { if (i > 90) throw new Error('not after 45s'); await Bun.sleep(500); } };
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     dir = await mkdtemp(join(tmpdir(), 'rdrb-'));
     hosts = await TestHosts.create();
     [master, worker] = await Promise.all([hosts.start('master', 'debian-13'), hosts.start('worker-1', 'debian-13')]);
@@ -57,7 +58,7 @@ sleep 2; test "$(docker inspect -f '{{.State.Running}}' s3)" = true`);
       secrets: Object.fromEntries(Object.keys(values).map(key => [key, { provider: 'vm', key }])) }));
     await ok(['deploy', '-f', 'db.yaml', '--apply']);
   }, 1_200_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     await local(['docker', 'rmi', testImage]).catch(() => {});
     if (dir) await rm(dir, { recursive: true, force: true });

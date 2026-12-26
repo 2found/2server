@@ -1,6 +1,6 @@
 // A server with a hand-written Caddy project and two adopted Compose Apps, moved
 // between real hosts through the real CLI. DOCKER_TESTS=1 runs it.
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,6 +8,7 @@ import type { Config } from '../src/modules/config/application/config';
 import { acquire, fetchSnapshot, release, storeSnapshot } from '../src/modules/control/application/snapshot';
 import { domainSchema } from '../src/modules/domains/domain/schema';
 import { installDomains } from '../src/modules/domains/infrastructure/edge';
+import { afterAllWithin, beforeAllWithin } from './fixtures/host/hooks';
 import { type TestHost, TestHosts } from './fixtures/host/hosts';
 import type { DnsRecord } from './fixtures/host/move-cli';
 import { cli, local, operatorEnv, type Run } from './fixtures/host/move-server';
@@ -123,7 +124,7 @@ docker run -d --name cron-runner --restart unless-stopped busybox:1.37 sleep 864
     await installDomains({ ...published, ssh: config.ssh }, Object.fromEntries(domains.map(app => [app, { cert, key }])));
   }
 
-  beforeAll(async () => {
+  beforeAllWithin(async () => {
     await part('hosts and old server', async () => {
       dir = await mkdtemp(join(tmpdir(), 'bsz6-runtime-'));
       hosts = await TestHosts.create();
@@ -143,7 +144,7 @@ docker run -d --name cron-runner --restart unless-stopped busybox:1.37 sleep 864
       await write(a, 'first');
     });
   }, 900_000);
-  afterAll(async () => {
+  afterAllWithin(async () => {
     await hosts?.remove();
     if (dir) await rm(dir, { recursive: true, force: true });
   }, 180_000);
