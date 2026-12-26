@@ -37,6 +37,7 @@ trên web, hoặc phân quyền riêng cho nhiều team.
 | Chỉ chuyển traffic khi bản mới đã sẵn sàng; quay lại bản trước bằng một lệnh | [Rollback](docs/quick-start.md#4-roll-back) |
 | Chuyển sang máy chủ hoặc hệ điều hành mới, xem trước được và quay về được | [Chuyển server](docs/move-master.md) |
 | Bật trang bảo trì khi đang sửa (server dùng Caddy do 2server cài) | [Bảo trì](docs/maintenance.md) |
+| Xem server đang hỏng gì và sửa thế nào, không thay đổi gì trên máy; muốn thì có tin tóm tắt hằng tuần qua Discord | [Doctor](docs/doctor.md) |
 | Thêm VM phụ (worker) cho app khi một máy không đủ | [Worker](docs/cluster.md) |
 | Cho worker vào database qua đường mã hóa, không mở port database ra ngoài | [Nối tới database](docs/cluster.md#reach-a-database-from-a-worker) |
 | Viết script hoặc giao cho agent: xem trước rồi mới chạy, mã lỗi ổn định, `--json` | [CLI contract](docs/cli-contract.md) |
@@ -237,8 +238,7 @@ muốn tự vận hành máy chủ nào, hãy chọn một nền tảng PaaS: h�
 - Mới thử được một phần: đổi DNS khi chuyển server chạy với Cloudflare API giả lập,
   backup tương thích S3 chạy với versitygw, workflow CI chạy tay chứ chưa chạy trên
   GitHub.
-- Chưa thử: tạo VM trên AWS, reader Postgres trên VM cloud, và build image backup
-  Postgres trên máy amd64 (mới thử trên arm64).
+- Chưa thử: tạo VM trên AWS và reader Postgres trên VM cloud.
 - Ai có quyền root hoặc Docker trên VM đều đọc được mọi secret.
 
 Về dung lượng, xem [sizing](docs/reliability.md#sizing-the-vm): bắt đầu từ 2 GB,

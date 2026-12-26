@@ -55,50 +55,58 @@ test("hardening and audit scripts are valid bash", async () => {
 
 type Host = {
   sshd?: string; sysctl?: Record<string, string>; fail2ban?: boolean; listeners?: string[];
-  containers?: unknown[]; kernels?: string[]; apt?: string; metadata?: boolean; allowPorts?: string; allowContainers?: string; broken?: boolean; metadataRule?: boolean;
+  containers?: unknown[]; kernels?: string[]; apt?: string; aptHeld?: string; metadata?: boolean; allowPorts?: string; allowContainers?: string; broken?: boolean; metadataRule?: boolean;
   llmnr?: boolean; exes?: Record<string, string>; declared?: Record<string, string>;
 };
 const goodSshd = "passwordauthentication no\nkbdinteractiveauthentication no\npermitrootlogin without-password\npermitemptypasswords no\nx11forwarding no\nallowagentforwarding no\nallowtcpforwarding local\nallowstreamlocalforwarding no\nmaxauthtries 3\nlogingracetime 30\n";
 const goodSysctl = Object.fromEntries(sysctlBaseline.map((s) => [s.key, s.value]));
 
-async function audit(host: Host) {
+async function fakeVm(root: string, host: Host) {
+  const bin = join(root, "bin");
+  await mkdir(bin);
+  await mkdir(join(root, "fs/boot"), { recursive: true });
+  for (const k of host.kernels ?? ["6.1.0-28-cloud-amd64"]) await writeFile(join(root, "fs/boot", `vmlinuz-${k}`), "");
+  await writeFile(join(root, "sysctl.txt"), Object.entries(host.sysctl ?? goodSysctl).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
+  await writeFile(join(root, "inspect.json"), JSON.stringify(host.containers ?? []));
+  await mkdir(join(root, "fs", allowedExceptionsDir), { recursive: true });
+  for (const [name, body] of Object.entries(host.declared ?? {})) await writeFile(join(root, "fs", allowedExceptionsDir, name), body);
+  for (const [pid, exe] of Object.entries(host.exes ?? {})) {
+    await mkdir(join(root, "fs/proc", pid), { recursive: true });
+    await symlink(exe, join(root, "fs/proc", pid, "exe"));
+  }
+  const stubs: Record<string, string> = {
+    timeout: 'shift; exec "$@"',
+    sshd: host.sshd === undefined ? `printf '%s' '${goodSshd}'` : host.sshd ? `printf '%s' '${host.sshd}'` : "exit 255",
+    sysctl: `[ "$1" = -n ] || exit 1; v=$(awk -F= -v k="$2" '$1 == k { print $2 }' '${root}/sysctl.txt'); [ -n "$v" ] || exit 255; echo "$v"`,
+    "fail2ban-client": host.fail2ban === false ? "exit 255" : `printf 'Status for the jail: sshd\\n|- Filter\\n\`- Actions\\n   |- Currently banned:\\t4\\n'`,
+    "apt-config": `echo "unattended='1'"`,
+    "apt-get": `printf '%s' '${host.apt ?? ""}'; case "$*" in *--ignore-hold*) printf '%s' '${host.aptHeld ?? ""}';; esac`,
+    dpkg: `printf 'bash\\t\\tinstall\\n${host.aptHeld ? "docker-ce:amd64\\t\\thold\\n" : ""}'`,
+    stat: "echo 1700000000",
+    uname: "echo 6.1.0-28-cloud-amd64",
+    ip: host.broken ? "exit 1" : "echo '5: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0'",
+    ss: `printf '%s\\n' ${(host.listeners ?? ["tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*", "tcp LISTEN 0 4096 127.0.0.1:9090 0.0.0.0:*", "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*"]).map((l) => `'${l}'`).join(" ")}`,
+    docker: host.broken ? `case "$1" in ps) echo abc;; *) exit 1;; esac` : `case "$1" in ps) ${host.containers?.length ? "echo abc" : "true"};; inspect) cat '${root}/inspect.json';; esac`,
+    systemctl: host.metadata === false ? "exit 3" : "exit 0",
+    iptables: host.metadataRule === false ? "exit 1" : `[ "$*" = '-w 10 -C DOCKER-USER -d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA' ]`,
+    resolvectl: `printf 'Global\\n       Protocols: ${host.llmnr ? "+LLMNR" : "-LLMNR"} -mDNS -DNSOverTLS DNSSEC=no/unsupported\\n'`,
+  };
+  for (const [name, body] of Object.entries(stubs)) await stub(bin, name, body);
+  return bin;
+}
+
+async function stub(bin: string, name: string, body: string) {
+  await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`);
+  await chmod(join(bin, name), 0o755);
+}
+
+async function audit(host: Host, env: Record<string, string> = {}) {
   const root = await mkdtemp(join(tmpdir(), "two-security-audit-"));
   try {
-    const bin = join(root, "bin");
-    await mkdir(bin);
-    await mkdir(join(root, "fs/boot"), { recursive: true });
-    for (const k of host.kernels ?? ["6.1.0-28-cloud-amd64"]) await writeFile(join(root, "fs/boot", `vmlinuz-${k}`), "");
-    await writeFile(join(root, "sysctl.txt"), Object.entries(host.sysctl ?? goodSysctl).map(([k, v]) => `${k}=${v}`).join("\n") + "\n");
-    await writeFile(join(root, "inspect.json"), JSON.stringify(host.containers ?? []));
-    await mkdir(join(root, "fs", allowedExceptionsDir), { recursive: true });
-    for (const [name, body] of Object.entries(host.declared ?? {})) await writeFile(join(root, "fs", allowedExceptionsDir, name), body);
-    for (const [pid, exe] of Object.entries(host.exes ?? {})) {
-      await mkdir(join(root, "fs/proc", pid), { recursive: true });
-      await symlink(exe, join(root, "fs/proc", pid, "exe"));
-    }
-    const stubs: Record<string, string> = {
-      timeout: 'shift; exec "$@"',
-      sshd: host.sshd === undefined ? `printf '%s' '${goodSshd}'` : host.sshd ? `printf '%s' '${host.sshd}'` : "exit 255",
-      sysctl: `[ "$1" = -n ] || exit 1; v=$(awk -F= -v k="$2" '$1 == k { print $2 }' '${root}/sysctl.txt'); [ -n "$v" ] || exit 255; echo "$v"`,
-      "fail2ban-client": host.fail2ban === false ? "exit 255" : `printf 'Status for the jail: sshd\\n|- Filter\\n\`- Actions\\n   |- Currently banned:\\t4\\n'`,
-      "apt-config": `echo "unattended='1'"`,
-      "apt-get": `printf '%s' '${host.apt ?? ""}'`,
-      stat: "echo 1700000000",
-      uname: "echo 6.1.0-28-cloud-amd64",
-      ip: host.broken ? "exit 1" : "echo '5: docker0    inet 172.17.0.1/16 brd 172.17.255.255 scope global docker0'",
-      ss: `printf '%s\\n' ${(host.listeners ?? ["tcp LISTEN 0 4096 0.0.0.0:22 0.0.0.0:*", "tcp LISTEN 0 4096 127.0.0.1:9090 0.0.0.0:*", "udp UNCONN 0 0 0.0.0.0:68 0.0.0.0:*"]).map((l) => `'${l}'`).join(" ")}`,
-      docker: host.broken ? `case "$1" in ps) echo abc;; *) exit 1;; esac` : `case "$1" in ps) ${host.containers?.length ? "echo abc" : "true"};; inspect) cat '${root}/inspect.json';; esac`,
-      systemctl: host.metadata === false ? "exit 3" : "exit 0",
-      iptables: host.metadataRule === false ? "exit 1" : `[ "$*" = '-w 10 -C DOCKER-USER -d 169.254.169.254/32 -p tcp -m multiport --dports 80,443 -j TWO-METADATA' ]`,
-      resolvectl: `printf 'Global\\n       Protocols: ${host.llmnr ? "+LLMNR" : "-LLMNR"} -mDNS -DNSOverTLS DNSSEC=no/unsupported\\n'`,
-    };
-    for (const [name, body] of Object.entries(stubs)) {
-      await writeFile(join(bin, name), `#!/bin/bash\n${body}\n`);
-      await chmod(join(bin, name), 0o755);
-    }
+    const bin = await fakeVm(root, host);
     // remote() runs `sudo -n bash -se`: errexit is on, as on the VM.
     const p = Bun.spawn(["bash", "-se"], {
-      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SECURITY_AUDIT_ROOT: join(root, "fs"), SECURITY_ALLOWED_PORTS: host.allowPorts ?? "", SECURITY_ALLOWED_CONTAINERS: host.allowContainers ?? "" },
+      env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, SECURITY_AUDIT_ROOT: join(root, "fs"), SECURITY_ALLOWED_PORTS: host.allowPorts ?? "", SECURITY_ALLOWED_CONTAINERS: host.allowContainers ?? "", ...env },
       stdin: new Blob([securityAuditScript()]), stdout: "pipe", stderr: "pipe",
     });
     const [out] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text()]);
@@ -111,7 +119,7 @@ test("audit of a hardened host passes every check and reports nothing unexpected
   const { text, report } = await audit({});
   expect(report.failing).toEqual([]);
   expect(report.checks.length).toBe(1 + sshdBaseline.length + sysctlBaseline.length + 5);
-  expect(report).toMatchObject({ rebootRequired: false, fail2banBanned: 4, publicListeners: [], containerRisks: [], updatesPending: { security: 0, container_runtime: 0 } });
+  expect(report).toMatchObject({ rebootRequired: false, fail2banBanned: 4, publicListeners: [], containerRisks: [], updatesPending: { security: 0, security_held: 0, container_runtime_held: 0, container_runtime: 0 } });
   expect(text).toContain("two_security_unattended_upgrades_last_run_timestamp_seconds 1700000000");
 }, slow);
 
@@ -135,7 +143,7 @@ test("audit of a drifted host names each failing check, listener, risky containe
   });
   expect(report.failing.sort()).toEqual(["fail2ban:sshd", "metadata:isolation", "ssh:MaxAuthTries", "ssh:PasswordAuthentication", "sysctl:kernel.kptr_restrict"]);
   expect(report.rebootRequired).toBe(true);
-  expect(report.updatesPending).toEqual({ security: 1, container_runtime: 1 });
+  expect(report.updatesPending).toEqual({ security: 1, container_runtime: 1, security_held: 0, container_runtime_held: 0 });
   expect(report.publicListeners).toEqual(["5353/udp (unknown)", "5432/tcp (postgres)", "6379/tcp (container:cadvisor)"]);
   expect(report.containerRisks.map((r) => r.risk).sort()).toEqual(["docker_socket", "privileged", "sys_admin"]);
   expect(report.containerRisks.every((r) => r.container === "cadvisor")).toBe(true);
@@ -190,6 +198,25 @@ test("an unreadable SSH configuration or failing probe fails closed and the repo
   expect(report.rebootRequired).toBe(false);
 }, slow);
 
+test("an update of a package on hold is counted apart from what the alerts count", async () => {
+  const { report } = await audit({ apt: "Inst docker-ce-cli [1] (2 Docker CE:bookworm [amd64])\n",
+    aptHeld: "Inst docker-ce [1] (2 Docker CE:bookworm [amd64])\nInst containerd.io [1] (2 Docker CE:bookworm [amd64])\n" });
+  expect(report.updatesPending).toEqual({ security: 0, container_runtime: 1, security_held: 0, container_runtime_held: 2 });
+}, slow);
+
+test("SECURITY_APT_ARGS adds apt options; unset, the collector's apt command keeps its caches", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "two-security-apt-"));
+  try {
+    const log = join(dir, "apt.log");
+    const apt = `'; echo "$*" >> '${log}'; printf '`;
+    await audit({ apt });
+    expect(await Bun.file(log).text()).toBe("-s -o Debug::NoLocking=1 dist-upgrade\n");
+    await rm(log);
+    await audit({ apt }, { SECURITY_APT_ARGS: "-o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache=" });
+    expect(await Bun.file(log).text()).toBe("-s -o Debug::NoLocking=1 -o Dir::Cache::pkgcache= -o Dir::Cache::srcpkgcache= dist-upgrade\n");
+  } finally { await rm(dir, { recursive: true, force: true }); }
+}, slow);
+
 test("an empty or failed audit is an error, not a clean report", () => {
   expect(() => parseAudit("")).toThrow("no checks");
 });
@@ -212,6 +239,57 @@ test("server harden plans read-only, applies baseline then re-audits, and refuse
   for (const script of sent) expect(script).toContain(`= 'prod'\\''s' ||`);
   const failing = async () => { throw new Error("ssh failed (exit 1)"); };
   await expect(hardenServer(c, true, failing, "prod")).rejects.toThrow("ssh failed");
+}, slow);
+
+// `server harden --apply` through the real entry point. The ssh stub runs both
+// scripts in local bash against the fake VM; its `sleep` only advances bash's
+// clock, so the 20s bound is the product's own and costs no time here.
+// fail2ban answers from the `answersAt`th status call.
+async function hardenApply(answersAt: number) {
+  const root = await mkdtemp(join(tmpdir(), "two-harden-"));
+  try {
+    const bin = await fakeVm(root, {});
+    const calls = join(root, "status.log");
+    await stub(bin, "fail2ban-client", `[ "$1" = status ] || exit 0; echo >> '${calls}'; [ $(wc -l < '${calls}') -ge ${answersAt} ] || exit 255; printf '   |- Currently banned:\\t0\\n'`);
+    await stub(bin, "sshd", `[ "$1" = -t ] || printf '%s' '${goodSshd}'`);
+    await stub(bin, "sysctl", `[ "$1" = -n ] || exit 0; awk -F= -v k="$2" '$1 == k { print $2 }' '${root}/sysctl.txt'`);
+    for (const name of ["dpkg", "flock"]) await stub(bin, name, "exit 0");
+    const vm = join(root, "fs");
+    for (const dir of ["etc/apt/apt.conf.d", "etc/ssh", "etc/sysctl.d", "var/lock", "opt/2server/edge"]) await mkdir(join(vm, dir), { recursive: true });
+    await writeFile(join(vm, "etc/ssh/sshd_config"), "Include /etc/ssh/sshd_config.d/*.conf\n");
+    await writeFile(join(vm, "opt/2server/edge/owner"), "prod\n");
+    await writeFile(join(root, "ssh.ts"), `const script = (await Bun.stdin.text())
+  .replaceAll(' /etc/', ${JSON.stringify(` ${vm}/etc/`)}).replaceAll('/usr/sbin/sshd', 'sshd')
+  .replaceAll('/var/lock', ${JSON.stringify(`${vm}/var/lock`)}).replaceAll('/opt/2server/edge', ${JSON.stringify(`${vm}/opt/2server/edge`)});
+const p = Bun.spawn(['bash', '-se'], {stdin: new Blob(['sleep() { SECONDS=$((SECONDS + 1)); }\\n' + script]), stdout: 'inherit', stderr: 'inherit'});
+process.exit(await p.exited);
+`);
+    await stub(bin, "ssh", `exec '${process.execPath}' '${join(root, "ssh.ts")}' "$@"`);
+    const cli = new URL("../src/cli.ts", import.meta.url).pathname;
+    const p = Bun.spawn([process.execPath, "--no-env-file", cli, "server", "harden", "--ssh", "operator@vm.example", "--apply"], {
+      cwd: root, stdin: "ignore", stdout: "pipe", stderr: "pipe",
+      env: { ...process.env, HOME: root, PATH: `${bin}:${process.env.PATH}`, SECURITY_AUDIT_ROOT: vm },
+    });
+    const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return { code, out, err, statusCalls: (await Bun.file(calls).text()).length };
+  } finally { await rm(root, { recursive: true, force: true }); }
+}
+
+test("harden --apply waits for a fail2ban jail that is still starting", async () => {
+  const { code, out, err, statusCalls } = await hardenApply(3);
+  expect({ code, err }).toEqual({ code: 0, err: "" });
+  expect(out).toContain('"fixable": []');
+  // Three tries of the wait, then the audit's own look.
+  expect(statusCalls).toBe(4);
+}, slow);
+
+test("harden --apply stops waiting for a jail that stays down and still reports it", async () => {
+  const { code, err, statusCalls } = await hardenApply(1000);
+  expect(code).toBe(1);
+  expect(err).toContain("Baseline applied but still failing: fail2ban:sshd");
+  // About one try a second for 20s, then the audit.
+  expect(statusCalls).toBeGreaterThan(10);
+  expect(statusCalls).toBeLessThanOrEqual(22);
 }, slow);
 
 test("monitoring installs the security collector with its allowlists and security alert rules", async () => {

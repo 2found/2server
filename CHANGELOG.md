@@ -1,5 +1,49 @@
 # Changelog
 
+## 0.3.1
+
+`2srv doctor` says what is wrong on a server and how to fix it, and monitoring can
+send that once a week to Discord.
+
+### Before you upgrade
+
+- **After the upgrade, deploy your monitoring App once.** The server keeps its own
+  copy of the checks for the weekly message.
+- **Upgrade every operator machine and CI job before you add `digest`** to a
+  monitoring App. CLI 0.3.0 and older refuse a server whose monitoring spec has
+  it, also with `enabled: false`.
+- **`validate` now prints advisories** (`Advisory: …`), as `plan` and `deploy`
+  already did. They block nothing.
+
+### New
+
+- **`2srv doctor`** lists what is wrong, by severity, with a fix for each:
+  security settings, waiting OS and Docker updates, a needed restart, end of OS
+  support, PostgreSQL backups, disk space, certificates, Apps that are down, silent
+  workers and firing alerts. It changes nothing. `-f FILE` adds what a file should
+  change before its next deploy, and `--json` gives stable finding ids.
+  An update of a package on hold is listed too, and says so. It does not check a
+  worker VM's own settings, updates or disk. [Doctor](docs/doctor.md)
+- **Weekly message:** `digest: {enabled: true, day, hour}` (UTC) in a monitoring
+  App with a Discord webhook. Off unless you set it. `app NAME digest` shows the
+  message and `--apply` sends it. [Weekly message](docs/doctor.md#weekly-message)
+- How to [update Docker on a running server](docs/doctor.md#updates-container-runtime).
+
+### Fixed
+
+- **`server harden --apply` no longer fails because fail2ban is still starting.**
+  It waits up to 20 seconds for the `sshd` jail; a jail that stays down is still
+  reported. `server bootstrap` waits the same way.
+
+### Tested
+
+- `doctor` and the weekly message were tested on simulated servers, in containers
+  and, for the timer, on a systemd test host (Ubuntu 22.04). `doctor` also ran on one
+  real server (Debian 12). No message has been sent to real Discord yet.
+- The PostgreSQL backup image on **amd64** is tested: its backup and recovery test
+  passed in the release run of 0.3.0 on GitHub. The 0.3.0 notes below say it was
+  not.
+
 ## 0.3.0
 
 Move a server to a new VM, add workers, give agents JSON and stable error codes,

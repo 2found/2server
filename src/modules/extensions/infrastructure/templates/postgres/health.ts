@@ -99,6 +99,59 @@ export const postgresAlertRules = `
         for: 1m
 `;
 
+// `2srv doctor`: the last backup of each PostgreSQL App, from the same metrics
+// file and names as the rules above (contract: server/infrastructure/doctor-probe.ts).
+export const postgresDoctorCheck = String.raw`
+@check('backup')
+def postgres_backup(ctx):
+    server = ctx.desired()
+    legacy = (server.get('extensions') or {}).get('postgres')
+    # (name, spec, the "app" label of its metrics and alerts: none for the legacy instance)
+    found = [('postgres', legacy, '')] if legacy else []
+    found += [(name, app.get('spec') or {}, name) for name, app in sorted((server.get('extensionApps') or {}).items())
+              if app.get('template') == 'postgres']
+    found = [entry for entry in found if not os.path.isfile('%s/extensions/%s/retired' % (ROOT, entry[0]))]
+    if not found:
+        return False
+    for name, spec, label in found:
+        if spec.get('backup') is None:  # {} is a backup with every default
+            ctx.finding('backup-off', 'warning', name, '%s has no backup configured' % name, 'docs/postgres.md#backup-configuration')
+            continue
+        fix = '2srv app %s backup --apply' % name
+        values = {}
+        try:
+            with open('%s/metrics/%s.prom' % (ROOT, name)) as handle:
+                for line in handle:
+                    metric, _, value = line.strip().partition(' ')
+                    try:
+                        values[metric.replace('{app="%s"}' % label, '')] = float(value)
+                    except ValueError:
+                        pass
+        except OSError:
+            ctx.unchecked('backup', 'no backup metrics for ' + name)
+            continue
+        try:
+            at = values['two_postgres_metrics_timestamp_seconds']
+            success = values['two_postgres_backup_last_success_seconds']
+            failed = values['two_postgres_backup_failed']
+            limit = values['two_postgres_backup_max_age_seconds']
+        except KeyError:
+            ctx.unchecked('backup', 'incomplete backup metrics for ' + name)
+            continue
+        if ctx.now - at > 180:  # the PostgreSQLMetricsStale rule
+            ctx.unchecked('backup', 'the backup metrics for %s are stale' % name)
+            continue
+        overdue = [('PostgreSQLBackupOverdue', {'app': label})]
+        if not success:
+            ctx.finding('backup-missing', 'critical', name, '%s has never finished a backup' % name, fix, alerts=overdue)
+        elif ctx.now - success > limit:
+            ctx.finding('backup-old', 'critical', name, 'the last backup of %s is %d hours old (limit %d)' % (
+                name, (ctx.now - success) // 3600, limit // 3600), fix, alerts=overdue)
+        if failed == 1:
+            ctx.finding('backup-failed', 'warning', name, 'the last backup of %s failed' % name, fix,
+                        alerts=[('PostgreSQLBackupFailed', {'app': label})])
+`;
+
 export function postgresDiagnostics(c: Config) {
   return `printf '\nPOSTGRES BACKUP (${instanceName(c,"postgres")})\n'
 cat ${quote(backupRoot(c) + "/postgres-last-success")} 2>/dev/null || true

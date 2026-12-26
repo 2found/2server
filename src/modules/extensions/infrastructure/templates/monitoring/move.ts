@@ -3,6 +3,7 @@ import type { Config } from "../../../../config/application/config";
 import { composeUnit,composeUp } from "../../../application/move";
 import { extensionProject } from '../../../application/stateful';
 import { instanceName,instanceRoot } from '../../../domain/instance';
+import { digestUnit } from "./digest";
 import { securityUnit } from "./security-posture";
 
 // The whole stack lives in one root; its named volumes (metrics history, alert
@@ -13,7 +14,7 @@ export function monitoringMove(c: Config) {
   const runtimeUnit = c.instance ? extensionProject(c, "runtime-metrics") : `two-${c.name}-runtime-metrics`;
   return {blockers: [], unit: composeUnit({
     name: instanceName(c, "monitoring"), project, paths: [root],
-    timers: [`${runtimeUnit}.timer`, `${securityUnit(c)}.timer`],
+    timers: [`${runtimeUnit}.timer`, `${securityUnit(c)}.timer`, `${digestUnit(c)}.timer`],
     up: composeUp(project, `-f ${quote(`${root}/compose.json`)}`),
   })};
 }

@@ -245,6 +245,9 @@ are rejected. YAML cannot provide an executable path or load remote code.
 The adapter supplies its schema, supported source operations, document
 validation, init/plan messages and `run` function. Core merges and validates
 defaults, checks `--apply`, prints results and dispatches through `Extension.source`.
+An optional `source.advisories(spec)` returns notes about a file that should
+change before its next deploy; `validate`, `plan`, `deploy` and `doctor -f` print
+them, and they block nothing. Keep it pure: no network and no provider call.
 It does not branch on provider engine names. Adding another external runtime
 requires its template and registration, without edits to source dispatch or VM
 deployment logic.
@@ -492,6 +495,14 @@ See `src/modules/extensions/domain/types.ts`. `ExtensionHooks` retains behavior 
 - `alertRules` / `controlState`: static metric groups and strict portable-state
   declarations, composed through the registry instead of sibling imports or
   core state-path literals.
+- `doctorCheck`: Python source that adds checks to `2srv doctor` and the weekly
+  message. Register a check with `@check('name')`; return `False` when the server
+  does not have that part. Report with `ctx.finding(...)`, and with
+  `ctx.unchecked(...)` when it could not look, so that silence never reads as
+  healthy. All templates share one module, so prefix helpers with the template
+  name. The contract is in the header of
+  `src/modules/server/infrastructure/doctor-probe.ts`; give each new finding id
+  a section in [doctor](doctor.md#findings).
 
 Read the [extension boundaries](extension-boundaries.md) for instance binding,
 portable-state guards, frozen compatibility contracts and enforcement tests.

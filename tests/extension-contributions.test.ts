@@ -7,7 +7,8 @@ import { configSchema } from '../src/modules/config/application/config';
 import { portableStatePolicy } from '../src/modules/control/application/state-policy';
 import { validateSnapshot } from '../src/modules/control/application/snapshot';
 import { captureState } from '../src/modules/control/infrastructure/portable-state';
-import { backupObjectAdminRequired,extensionAlertRules,extensionDiagnostics,extensionSummaries } from '../src/modules/extensions/application/contributions';
+import { backupObjectAdminRequired,extensionAlertRules,extensionDiagnostics,extensionDoctorChecks,extensionSummaries } from '../src/modules/extensions/application/contributions';
+import { compileDefinition } from '../src/modules/extensions/infrastructure/definition';
 import { extensionRegistry } from '../src/modules/extensions/application/registry';
 import type { Extension } from '../src/modules/extensions/domain/types';
 import { monitoringFiles } from '../src/modules/extensions/infrastructure/templates/monitoring/hooks';
@@ -52,6 +53,17 @@ test('a template contributes alerts and portable state without importing its imp
     const c = configSchema.parse({...base,extensions:{monitoring:{zone:'example.com'}}});
     const alerts = Bun.YAML.parse(monitoringFiles(c)['alerts.yml']) as {groups:Array<{name:string}>};
     expect(alerts.groups.map(g => g.name)).toEqual(['host','postgres','audit-provider','runtime','security']);
+  } finally { extensionRegistry.pop(); }
+});
+
+test('a template contributes a doctor check once, however many instances run', () => {
+  // Through compileDefinition: a native hook's check must survive composition.
+  const ext = compileDefinition({apiVersion:'2server.app/v1',kind:'ExtensionDefinition',metadata:{name:'audit-check'},hook:'audit-check',schema:{type:'object'}},
+    {'audit-check':{doctorCheck:'# audit-check\n'}});
+  const before = extensionDoctorChecks();
+  extensionRegistry.push(ext);
+  try {
+    expect(extensionDoctorChecks()).toEqual([...before,'# audit-check\n']);
   } finally { extensionRegistry.pop(); }
 });
 

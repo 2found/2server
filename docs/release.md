@@ -34,7 +34,8 @@ Docker Compose, jq and flock; macOS also needs GNU gmv. See
 [development prerequisites and limits](development.md). Mock cloud transfers do
 not prove bucket IAM or live provider permissions.
 
-The suites on systemd hosts (server move, workers, readers, S3 backup) take about
+The suites on systemd hosts (server move, workers, readers, S3 backup, weekly
+digest) take about
 10 minutes for a file and need a privileged Docker, so run one file at a time:
 `DOCKER_TESTS=1 bun test tests/move-runtime.test.ts`. The publish workflow leaves
 them out (`HOST_TESTS=0`), so run them before you release a change to those parts.

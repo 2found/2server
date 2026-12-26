@@ -7,7 +7,7 @@ import { instanceName } from '../../../domain/instance';
 import type { ExtensionSpecs } from "../../../domain/specs.generated";
 import type { ExtensionHooks } from "../../../domain/types";
 import { backupDestination,backupFiles,backupInstallScript } from "./backups";
-import { postgresAlertRules,postgresDiagnostics,postgresHealthFiles,postgresHealthInstall } from "./health";
+import { postgresAlertRules,postgresDiagnostics,postgresDoctorCheck,postgresHealthFiles,postgresHealthInstall } from "./health";
 import { postgresEntrypoint,postgresInit } from "./init";
 import { assertWriterData } from "./lost-writer";
 import { postgresMove } from "./move";
@@ -19,6 +19,7 @@ import { statementStatsArgs,statementStatsPreflight,statementStatsVerify } from 
 
 export const postgresHooks = {
   alertRules: postgresAlertRules,
+  doctorCheck: postgresDoctorCheck,
   diagnostics: postgresDiagnostics,
   backupStoragePermissions: c => ({objectAdmin: c.extensions.postgres?.backup?.engine === "pgbackrest"}),
   // Spec-only rules, so `validate -f` reports them too.

@@ -2,6 +2,10 @@ import type { Webhook } from "../../../../../shared/domain/schema";
 import type { Config } from "../../../../config/application/config";
 import { instanceSecret } from '../../../application/instance';
 
+// The digest checks the installed URL by the same rule, in Python: keep the pattern valid in both.
+export const discordHosts = ["discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"];
+export const discordPath = "/api/(?:v[0-9]+/)?webhooks/[0-9]+/[A-Za-z0-9_-]+";
+
 export function hasAlertReceivers(c: Config): boolean {
   return !!c.extensions.alertWebhookEnv || c.extensions.webhooks.some(w => w.enabled);
 }
@@ -13,8 +17,8 @@ export function discordUrl(w: Webhook,c?:Config): string {
   try { url = new URL(value); } catch { throw new Error(`Invalid Discord webhook URL in ${w.urlEnv}`); }
   if (value !== value.trim() || /[\x00-\x20\x7f]/.test(value) || value.length > 2048 ||
       url.protocol !== "https:" || url.port || url.username || url.password || url.search || url.hash ||
-      !["discord.com", "discordapp.com", "canary.discord.com", "ptb.discord.com"].includes(url.hostname) ||
-      !/^\/api\/(?:v[0-9]+\/)?webhooks\/[0-9]+\/[A-Za-z0-9_-]+$/.test(url.pathname))
+      !discordHosts.includes(url.hostname) ||
+      !new RegExp(`^${discordPath}$`).test(url.pathname))
     throw new Error(`Invalid Discord webhook URL in ${w.urlEnv}; expected an HTTPS Discord /api/webhooks/ID/TOKEN URL without query parameters`);
   return url.toString();
 }

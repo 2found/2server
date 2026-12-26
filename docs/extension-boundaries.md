@@ -34,6 +34,13 @@ Optional fields in `ExtensionHooks`/`Extension` serve the existing shared use ca
   shared provisioning intent without inspecting a provider-specific spec.
 - `alertRules`: static Prometheus groups supplied once per template, including
   groups needed for retained metrics from disabled or retired workloads.
+- `doctorCheck`: static Python source with checks for `2srv doctor`, supplied
+  once per template and run on the VM. It only reads. It reports fixed text, never
+  a secret, a command's error output or an exception message. A template that
+  renders all checks, such as monitoring for its digest, asks
+  `extensionDoctorChecks()` instead of importing a sibling.
+- `source.advisories(spec)` (external runtimes): notes about a source file that
+  `validate`, `plan`, `deploy` and `doctor -f` print. They block nothing.
 - `controlState`: declared roots and a strict schema for portable paths. Control
   composes them with its own certificate/Compose/history allowlist. Roots and
   paths must be relative, bounded and free of traversal; undeclared files and

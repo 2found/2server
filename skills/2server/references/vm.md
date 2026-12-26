@@ -55,6 +55,14 @@ resources. Use `terraform/gcp/access` for an existing VM's scoped IAM; never
 apply the compute root over it without import. GCS URL signing needs Token
 Creator on the VM service account itself, not on the project.
 
+To find out what is wrong on a server, run `2srv doctor --json` before anything
+else. It reads only, and covers the audit below plus backups, disks,
+certificates, Apps, workers' links and firing alerts. Present findings in plain
+words and never reboot or upgrade unasked. For a waiting Docker update, follow
+`docs/doctor.md#updates-container-runtime` in the installed product: choose a
+quiet time, note held packages and running containers first, and put the holds
+back.
+
 Security baseline: `2srv server harden` is a read-only audit (JSON). It reports
 SSH/sysctl/fail2ban/unattended-upgrade drift, pending security or runtime updates,
 reboot need, public listeners and risky containers. `--apply` sets only the

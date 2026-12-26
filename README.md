@@ -38,6 +38,7 @@ dashboard, or separate permissions for many teams.
 | Switch traffic only when the new version is ready, and go back in one command | [Roll back](docs/quick-start.md#4-roll-back) |
 | Move to a new server or operating system, with a preview and a way back | [Move a server](docs/move-master.md) |
 | Show a maintenance page while you work, on a server whose Caddy 2server set up | [Maintenance](docs/maintenance.md) |
+| See what is wrong on the server and how to fix it, without changing anything; a weekly summary on Discord if you want one | [Doctor](docs/doctor.md) |
 | Add worker VMs for your Apps when one is not enough | [Worker nodes](docs/cluster.md) |
 | Let workers reach your database over an encrypted link, with no public database port | [Reach a database](docs/cluster.md#reach-a-database-from-a-worker) |
 | Script it or hand it to an agent: preview first, stable error codes, `--json` | [CLI contract](docs/cli-contract.md) |
@@ -238,8 +239,7 @@ the machine for you.
   copies while Apps run and prints the expected time for yours.
 - Tested only in part: the DNS switch of a move against a simulated Cloudflare API,
   S3-compatible backup against versitygw, the CI example by hand and not on GitHub.
-- Not tried yet: creating a VM on AWS, Postgres readers on cloud VMs, and building the
-  Postgres backup image on amd64 (tested on arm64).
+- Not tried yet: creating a VM on AWS and Postgres readers on cloud VMs.
 - Root and Docker administrators can read every secret on a VM.
 
 Plan capacity with [sizing](docs/reliability.md#sizing-the-vm): start at 2 GB,

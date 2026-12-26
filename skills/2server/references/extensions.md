@@ -103,6 +103,14 @@ with `app metrics webhooks`; send a test only when requested using
 `app metrics webhooks test RECEIVER --apply`. No automatic retry after ambiguous
 send failures. Store Discord URLs privately, never in source or chat.
 
+Monitoring can post what `2srv doctor` finds to its first enabled Discord webhook
+once a week: `spec.digest: {enabled: true, day: mon, hour: 8}`, day and hour in
+UTC, off unless set. `app metrics digest` prints the message and sends nothing;
+`--apply` posts it, so run that only when asked. After each CLI upgrade, deploy the
+monitoring App once, or the server keeps running the old checks. CLI 0.3.0 and
+older refuse a server whose monitoring spec has `digest`, so upgrade every
+operator machine and CI job first. See `docs/doctor.md#weekly-message`.
+
 Image-proxy templates require hex key/salt secrets and HTTPS allowed source
 prefixes. Use bindings for their internal endpoint. Verify unsigned/invalid
 requests fail before exposing a public route.

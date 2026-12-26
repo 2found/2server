@@ -1,20 +1,16 @@
 import { quote } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
-import { type AuditReport,hardeningScript,parseAudit,securityAuditScript } from "../infrastructure/hardening";
+import { type AuditReport,hardenedChecks,hardeningScript,parseAudit,securityAuditScript } from "../infrastructure/hardening";
 
 type Remote = (c: Config, script: string) => Promise<string>;
 
 // Only a VM 2server set up (and, with a manifest, the same server) is audited
 // or changed; a foreign host is never hardened by a mistyped connection.
-function ownerGuard(name?: string) {
+export function ownerGuard(name?: string) {
   return name
     ? `test "$(cat /opt/2server/edge/owner 2>/dev/null)" = ${quote(name)} || { echo 'VM is not owned by this server manifest' >&2; exit 1; }`
     : `test -s /opt/2server/edge/owner || { echo 'VM is not managed by 2server' >&2; exit 1; }`;
 }
-
-// What --apply changes. Everything else in the report is evidence for a
-// deliberate operator decision (reboot, runtime upgrade, port, container).
-export const hardenedChecks = /^(ssh|sysctl|fail2ban|apt:unattended_upgrades|resolved)/;
 
 export type HardenResult = {
   applied: boolean;

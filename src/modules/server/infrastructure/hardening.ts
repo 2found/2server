@@ -126,6 +126,10 @@ fi
 rm -f "$jail_backup"
 systemctl enable fail2ban >/dev/null 2>&1
 systemctl restart fail2ban
+# restart returns before fail2ban answers, and the audit that follows would call
+# a jail down that is only starting. A jail that stays down ends the wait too.
+jail_deadline=$((SECONDS + 20))
+until timeout 5 fail2ban-client status sshd >/dev/null 2>&1 || [ "$SECONDS" -ge "$jail_deadline" ]; do sleep 1; done
 ${heredoc("/etc/sysctl.d/60-2server-hardening.conf", sysctlFile, "SYSCTL")}
 # -e skips keys this kernel lacks (IPv6 disabled, no Yama).
 sysctl -e -q -p /etc/sysctl.d/60-2server-hardening.conf
@@ -151,13 +155,18 @@ function acceptTest(variable: string, accept: Accept) {
   return `[[ "$${variable}" =~ ^-?[0-9]+$ ]] && [ "$${variable}" ${op} ${limit} ]`;
 }
 
+// What --apply changes. Everything else in the audit is evidence for a
+// deliberate operator decision (reboot, runtime upgrade, port, container).
+export const hardenedChecks = /^(ssh|sysctl|fail2ban|apt:unattended_upgrades|resolved)/;
+
 // Read-only. Prints Prometheus text format; exits 0 with partial results when
 // a probe fails, which surfaces as a failing check rather than a missing file.
 // The allowlists come from every file in allowedExceptionsDir (one per
 // monitoring App, `ports=` and `containers=` lines) plus the space-separated
 // SECURITY_ALLOWED_PORTS / SECURITY_ALLOWED_CONTAINERS, so `server harden` and
 // each collector see the same declared exceptions. SECURITY_AUDIT_ROOT prefixes
-// file reads (tests).
+// file reads (tests). SECURITY_APT_ARGS adds apt options: a caller that must
+// write nothing turns apt's package caches off; the collector keeps them.
 export const allowedExceptionsDir = "/opt/2server/security/allowed.d";
 export function securityAuditScript(): string {
   const sshChecks = sshdBaseline.map((s) => {
@@ -216,10 +225,25 @@ fi
 if stamp=$(stat -c %Y "$root/var/lib/apt/periodic/unattended-upgrades-stamp" 2>/dev/null) && [[ "$stamp" =~ ^[0-9]+$ ]]; then
   printf 'two_security_unattended_upgrades_last_run_timestamp_seconds %s\\n' "$stamp"
 fi
-if sim=$(timeout 90 apt-get -s -o Debug::NoLocking=1 dist-upgrade 2>/dev/null); then
+security_updates='^Inst .*(-security|Debian-Security)'
+runtime_updates='^Inst (docker-ce|docker-ce-cli|containerd[.]io|docker-compose-plugin|docker-buildx-plugin|runc) '
+simulate() { timeout "$1" apt-get -s -o Debug::NoLocking=1 \${SECURITY_APT_ARGS:-} \${2:-} dist-upgrade 2>/dev/null; }
+if sim=$(simulate 90); then
   check apt:simulation 1
-  printf 'two_security_updates_pending{kind="security"} %s\\n' "$(grep -Ec '^Inst .*(-security|Debian-Security)' <<< "$sim")"
-  printf 'two_security_updates_pending{kind="container_runtime"} %s\\n' "$(grep -Ec '^Inst (docker-ce|docker-ce-cli|containerd[.]io|docker-compose-plugin|docker-buildx-plugin|runc) ' <<< "$sim")"
+  security=$(grep -cE "$security_updates" <<< "$sim" || true)
+  runtime=$(grep -cE "$runtime_updates" <<< "$sim" || true)
+  printf 'two_security_updates_pending{kind="security"} %s\\n' "$security"
+  printf 'two_security_updates_pending{kind="container_runtime"} %s\\n' "$runtime"
+  # What a hold keeps back, with the packages that wait for it, still misses its
+  # fixes. It is counted apart: a hold is an operator's decision, so the alerts
+  # ignore it. dpkg lists the holds because apt-mark rewrites apt's caches.
+  if [ -n "$(dpkg --get-selections 2>/dev/null | awk '$2 == "hold"')" ]; then
+    sim=$(simulate 45 --ignore-hold) || sim=failed
+  fi
+  if [ "$sim" != failed ]; then
+    printf 'two_security_updates_pending{kind="security_held"} %s\\n' "$(($(grep -cE "$security_updates" <<< "$sim" || true) - security))"
+    printf 'two_security_updates_pending{kind="container_runtime_held"} %s\\n' "$(($(grep -cE "$runtime_updates" <<< "$sim" || true) - runtime))"
+  fi
 else
   check apt:simulation 0
 fi

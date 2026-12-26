@@ -321,7 +321,8 @@ reloaded:
   It restarts `systemd-resolved` only when that file changes.
 
 It never restarts Docker, reboots, flushes a firewall, upgrades a package or
-changes SSH keys.
+changes SSH keys. After it restarts fail2ban, it waits up to 20 seconds for the
+`sshd` jail to answer before it audits again; a jail that stays down is reported.
 
 These findings are reported but never changed:
 
@@ -335,6 +336,10 @@ These findings are reported but never changed:
   ports and belong to the platform;
 - running containers that are privileged, use host networking, add
   `SYS_ADMIN`, or mount the Docker socket.
+
+To see these together with backups, disks, certificates and Apps, run
+`2srv doctor`; see [doctor](doctor.md). It changes nothing. For a waiting Docker
+update, follow [updating Docker safely](doctor.md#updates-container-runtime).
 
 Each of these needs an operator decision. The monitoring App runs the same
 audit every 15 minutes; see [reliability](reliability.md#host-security-audit).
@@ -623,7 +628,9 @@ firing/resolved notifications; without an enabled receiver, alerts stay local.
 
 Edit receiver configuration in the App file and redeploy; the named template
 provides receiver listing and testing. Keep endpoint values in private
-secret files, not argv or source. Legacy whole-server `extensions.webhooks` and
+secret files, not argv or source. The same receiver can get a
+[weekly message](doctor.md#weekly-message) about the state of the server. Legacy
+whole-server `extensions.webhooks` and
 verb-first webhook commands remain supported. Follow [monitoring operations](../skills/2server/references/extensions.md#monitoring-and-images)
 for receiver setup, failure diagnosis, retirement and observing existing Compose apps.
 

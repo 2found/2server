@@ -4,9 +4,12 @@ import { quote,remote } from '../../../../../shared/infrastructure/process';
 import type { Config } from '../../../../config/application/config';
 import { configSchema } from '../../../../config/application/config';
 import { deployAll } from '../../../application/deploy';
+import { usageError } from '../../../../../shared/domain/codes';
+import { digestScript } from './digest';
 import { monitoringFiles } from './hooks';
 import { testWebhook } from './webhooks';
 export async function run(c:Config,command:string,args:string[]) {
+ if(command==='digest')return digest(c,args);
  if(command!=='webhooks')throw new Error('Unknown monitoring app command');
  if(!args.length){console.log(JSON.stringify(c.extensions.webhooks.map(({name,provider,enabled})=>({name,provider,enabled})),null,2));return;}
  if(args[0]!=='test'||!args[1]||args.slice(2).some(a=>a!=='--apply')||args.length>3)throw new Error('Use app NAME webhooks [test RECEIVER [--apply]]; configure receivers in the App file');
@@ -14,6 +17,15 @@ export async function run(c:Config,command:string,args:string[]) {
  if(!receiver)throw new Error('Webhook receiver not found');
  if(!args.includes('--apply')){console.log('Webhook test: pass --apply to send');return;}
  console.log(await testWebhook(c,receiver));
+}
+
+// The preview and `--apply` run the timer's own program on the VM. Neither
+// changes control state, so no lock is taken and no revision is created.
+async function digest(c:Config,args:string[]) {
+ if(args.length>1||args.some(a=>a!=='--apply'))throw usageError('Use app NAME digest [--apply]');
+ const send=args.length===1;
+ if(send&&!c.extensions.webhooks.some(w=>w.enabled))throw usageError('Enable a Discord webhook for this monitoring App first');
+ console.log((await remote(c,digestScript(c,send))).trimEnd());
 }
 
 export const webhookOperations = {

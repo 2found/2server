@@ -12,7 +12,6 @@ import { currentGeneration,deployApp } from '../../apps/application/deploy';
 import { resolveEnv } from '../../apps/application/environment';
 import { imageReference } from '../../apps/domain/image';
 import { appSchema } from '../../apps/domain/schema';
-import { probeAdvisories } from '../../apps/domain/probe-cost';
 import { confirmComposeMigrations,validateTemplate } from '../../apps/infrastructure/compose';
 import { resolveImage } from '../../apps/infrastructure/images';
 import { configSchema,type Config } from '../../config/application/config';
@@ -30,6 +29,7 @@ import { deployExtension } from '../../extensions/application/deploy';
 import { SatelliteFailure } from '../../extensions/application/satellites';
 import { configFileRefs,configFileSchema,MAX_CONFIG_FILE_BYTES,type ConfigFile } from '../../extensions/domain/config-files';
 import { extensionByName,extensionCliNames,extensionFor,extensionForCliName,extensionRegistry,withExtensionDomains } from '../../extensions/application/registry';
+import { documentAdvisories } from '../application/advisories';
 import { parseDocument } from '../application/documents';
 import type { Document } from '../domain/document';
 import type { PlanDecision } from '../../extensions/domain/types';
@@ -227,7 +227,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   const a=authoritativeApp(doc,'example/app@sha256:'+'a'.repeat(64),runtime);
   validateTemplate({...runtime,'x-2server':{}} as any,a);
  }
- if(['validate','plan','apply','deploy'].includes(args[0])&&(doc.kind==='App'||doc.kind==='Service'))for(const note of probeAdvisories(doc.kind==='App'?doc.spec:{kind:'worker',healthCheck:doc.spec.healthCheck}))console.warn(`Advisory: ${note}`);
+ if(['validate','plan','apply','deploy'].includes(args[0]))for(const note of documentAdvisories(doc))console.warn(`Advisory: ${note}`);
  if(args[0]==='validate') {report({valid:true,kind:doc.kind==='Extension'&&doc.template?'App':doc.kind,name:doc.metadata.name,config:path});console.log(`Valid ${doc.kind==='Extension'&&doc.template?'App':doc.kind}: ${doc.metadata.name}; config=${path}`);return true;}
  const source=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name)?.source:undefined;
  if(source&&doc.kind==='Extension') {

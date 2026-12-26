@@ -67,7 +67,8 @@ checked at each scheduled backup, not by a second timer; other runs are
 differential. Missing `backup` means no automated backup.
 
 The image builds PostgreSQL 18 Bookworm plus pgBackRest 2.59.2, installed from
-the PostgreSQL apt archive, which keeps that exact version. The build was tested on arm64 and not yet on amd64. Backups use one
+the PostgreSQL apt archive, which keeps that exact version. The build was tested
+on arm64, and on amd64 by the backup and recovery test of the release run. Backups use one
 pgBackRest worker, zstd compression and the database container's resource limits.
 WAL archiving runs continuously; `archive_timeout=300` requests segment switches
 during activity. This is not a five-minute RPO guarantee: archive failures,

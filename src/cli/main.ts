@@ -9,6 +9,7 @@ import { preflightEdge } from "../modules/domains/infrastructure/edge";
 import { resolveOrigin } from "../modules/domains/infrastructure/origin";
 import { verifyPublic } from "../modules/domains/infrastructure/verify";
 import { maintenanceCommand } from "../modules/domains/cli/maintenance";
+import { doctorCommand } from "../modules/server/cli/doctor";
 import { deployExtensions,extensionAuth } from "../modules/extensions/application/deploy";
 import { withExtensionDomains } from "../modules/extensions/application/registry";
 import { extensionSummaries } from "../modules/extensions/application/contributions";
@@ -27,7 +28,7 @@ import { nodeCommand } from "../modules/cluster/cli/command";
 import { controlCommand,controlHelp } from "../modules/control/cli/command";
 import { coded,usageError } from '../shared/domain/codes';
 
-import { commandLabel } from "./commands";
+import { commandLabel,unconnected } from "./commands";
 
 export { commandLabel };
 
@@ -40,6 +41,7 @@ Use 2srv (2server is a compatibility alias).
   init server NAME -o server.local.json
   init app NAME [--template TEMPLATE] -o FILE
   validate -f FILE | plan -f FILE | deploy -f FILE [--apply]
+  doctor [-f APP_FILE]  # what is wrong on the server and how to fix it; read-only
   apply -f platform/zone.yaml [--apply]  # zone policy only; no app rollout
   ${appHelp}
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
@@ -55,6 +57,8 @@ COMMAND --help shows one command. --json prints one JSON object. --version.
 Use help legacy for compatibility/provider commands. Remote changes require --apply.`);
     return;
   }
+  // Before the sessions below: doctor never fetches the control state.
+  if (unconnected(args)[0] === "doctor") { emit(await doctorCommand(args)); return; }
   if (await appCommand(args,main)) return;
   if (await fileCommand(args)) return;
   if (command === "server" && file === "maintenance") {

@@ -136,6 +136,9 @@ export interface Extension {
   backupStoragePermissions?(c: Config): {objectAdmin: boolean};
   // Static alert groups apply to metrics from all instances of this template.
   alertRules?: string;
+  // Python checks `2srv doctor` and the digest run for this template's instances
+  // (the contract is in server/infrastructure/doctor-probe.ts). Static, like alertRules.
+  doctorCheck?: string;
   // Exact portable paths, including disabled/retired instances' retained state.
   controlState?: {roots: readonly string[]; schema: z.ZodType<string>};
   // Name used in `2srv init extension <name>` and Extension source
@@ -194,7 +197,7 @@ export interface Extension {
 }
 
 // Native modules contain behavior only; declarations are owned by YAML.
-export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "controlState" | "sourceDeployment" | "sourceSlice" | "move" | "unusedContainers"> & {
+export type ExtensionHooks = Pick<Extension, "stateful" | "deploy" | "remove" | "purge" | "validate" | "domains" | "auth" | "summary" | "diagnostics" | "backupStoragePermissions" | "alertRules" | "doctorCheck" | "controlState" | "sourceDeployment" | "sourceSlice" | "move" | "unusedContainers"> & {
   refineSpec?(value: unknown, ctx: z.RefinementCtx): void;
 };
 
@@ -250,6 +253,9 @@ export interface ExternalRuntime {
       secrets: Record<string, unknown>;
       webhooks: readonly unknown[];
     }): void;
+    // What the operator should change in this spec before the next deploy;
+    // offline, so `validate`, `plan` and `doctor -f` can all print it.
+    advisories?(spec: Record<string, unknown>): string[];
     run(input: {
       operation: string;
       spec: Record<string, unknown>;

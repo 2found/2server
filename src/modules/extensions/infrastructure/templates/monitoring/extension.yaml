@@ -3,6 +3,7 @@ kind: ExtensionDefinition
 metadata: {name: monitoring}
 commands:
   webhooks: {description: List receivers or send a test, usage: '[test RECEIVER [--apply]]'}
+  digest: {description: 'Show the weekly summary, or post it to Discord now', usage: '[--apply]', readOnly: true}
 order: 40
 hook: monitoring
 template: {zone: example.com, hostname: monitor.example.com, passwordEnv: MONITORING_PASSWORD}
@@ -54,6 +55,14 @@ schema:
             maxItems: 100
             type: array
             items: {type: string, pattern: '^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$'}
+        additionalProperties: false
+      digest:
+        # A weekly summary of `2srv doctor` on Discord, day and hour in UTC. No default: absent is off.
+        type: object
+        properties:
+          enabled: {default: false, type: boolean}
+          day: {default: mon, type: string, enum: [mon, tue, wed, thu, fri, sat, sun]}
+          hour: {default: 8, type: integer, minimum: 0, maximum: 23}
         additionalProperties: false
     additionalProperties: false
 acceptsWebhooks: true

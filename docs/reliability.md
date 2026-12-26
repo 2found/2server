@@ -25,7 +25,9 @@ commands, besides your containers, each VM keeps:
   the cloud metadata API;
 - `fail2ban`, which blocks addresses that fail to log in over SSH;
 - systemd timers: a metadata policy refresh every minute, a daily image prune,
-  and the timers of the templates you install (backups, restore drills, metrics);
+  and the timers of the templates you install (backups, restore drills, metrics,
+  and the [weekly message](doctor.md#weekly-message) of monitoring when you turn
+  it on);
 - Docker healthchecks.
 
 Workers have the two services and the baseline timers too, and they stay on a VM after
@@ -242,6 +244,14 @@ Monitoring still reconciles its DNS/TLS/authenticated domain after readiness.
 2srv app monitoring get
 2srv get monitor
 ```
+
+`2srv doctor` reads the alerts that are firing now, together with its own checks,
+and says how to fix each problem; see [doctor](doctor.md). Monitoring can also
+post that result to Discord once a week. The [weekly message](doctor.md#weekly-message)
+is off unless the monitoring spec has `digest: {enabled: true}`. It lists the
+findings and the alerts that were active longest, because one alert is easy to
+lose among many repeated ones. A systemd timer runs it as root; nothing stays
+running.
 
 Run only the operations for configured resources. New managed-edge settings are
 installed with `setup`; it can recreate Caddy and briefly interrupt traffic.

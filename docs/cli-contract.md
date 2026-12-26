@@ -15,7 +15,7 @@ What a script, CI job or agent can rely on. `2server` is a compatibility alias o
 
 | Exit | Meaning |
 |---|---|
-| 0 | Done, or a preview that changed nothing |
+| 0 | Done, or a preview that changed nothing. For `doctor`: it could look, with or without findings |
 | 1 | The operation failed |
 | 2 | Wrong usage, or a file that is not valid |
 | 3 | Refused by the state of the server; nothing was changed by this run |
@@ -46,11 +46,28 @@ command may succeed later without a change.
 | `plan`, `deploy -f` | `{revision, resource, changes: [{path, action}], domains: [{host, action}], restarts: []}`; Apps and templates add `image`, `previous` |
 | an applied App deploy or rollback | adds `generation`, the colour now serving, `image`, `previous` |
 | `get`, `describe` | the objects the text output prints |
+| `doctor` | `{server, checkedAt, healthy, checked: [], findings: [{id, severity, subject, summary, fix, firingSince?}], unchecked: [{id, reason}]}` |
 | `node …`, `server move …`, `server maintenance …` | the state of the node, move or maintenance page |
 | commands of a template (`app NAME …`) and others that print | `{output}`: their text, parsed when it is JSON |
 
 `action` is `add`, `change` or `remove` for a field, and `add`, `change` or `keep`
 for a domain host. `changes` names fields and never carries values.
+
+### `doctor`
+
+`2srv doctor` exits 0 when it could look, also when it found problems, so read
+`data.healthy`. It is `false` with any `critical` or `warning` finding, or when
+`unchecked` is not empty. It exits 2 for wrong usage or a file that is not valid,
+3 for a server that has moved, 4 when it cannot connect or the VM does not answer
+in time, and 1 when 2server does not manage the VM or the check does not finish.
+
+`findings` are sorted by severity (`critical`, `warning`, `info`), then `id` and
+`subject`. An `id` keeps its meaning and new ids can appear; [doctor](doctor.md#findings)
+lists them. `fix` is a command, a command with a value to fill in, or a page: do
+not run it without reading it. `firingSince` is there when a monitoring alert
+reports the same problem. `checked` names the checks that looked at all they
+should; a part that the server does not have is in neither list. The wording of
+`summary`, `reason` and `fix` is not part of the contract.
 
 ## Error codes
 

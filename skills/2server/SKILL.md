@@ -34,6 +34,7 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 
 | Task | Read |
 | --- | --- |
+| Something is wrong, or the state of a server: `doctor`, what each finding means, updating Docker | Product `docs/doctor.md` |
 | First release, rollback and backup on an empty VM | Product `docs/quick-start.md` |
 | Source files, fields, secret references, image tags, migrations, Zone policy | [Source configuration](references/source-config.md) |
 | Connection discovery, VM-owned config, locks, control backup/recovery | [Control state](references/control-state.md) |
@@ -49,6 +50,22 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 | Move the server to a new VM or OS: `server move`, rollback, finish | Product `docs/move-master.md` |
 | PostgreSQL backups on S3-compatible storage with its own keys, readers | Product `docs/postgres.md` |
 | 503 maintenance page: `server maintenance on`, `off`, `status` | Product `docs/maintenance.md` |
+
+## Check the server first
+
+For a question about the health of a server, an alert or a failure, run
+`2srv doctor --json` first; add `-f FILE` before changing that file's deployment.
+It only reads and can take a minute or two. Then:
+
+- Explain each finding in plain words: what is wrong, why it matters and what the
+  fix does, the most severe first. The section for its `id` in
+  `docs/doctor.md` says how.
+- Say what was in `unchecked`. It is not a pass.
+- `fix` is advice, not permission. **Never reboot the server, upgrade Docker or
+  OS packages, or restart containers unasked.** Say what will be interrupted and
+  wait for the operator's yes. The same goes for any other change.
+- Doctor does not look at a worker's own settings, updates or disk. Say so when
+  it matters.
 
 ## Read the result
 

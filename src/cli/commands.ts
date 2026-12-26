@@ -53,6 +53,8 @@ export const commands: Command[] = [
   command('secret set', 'Store secrets on the VM from a private file.', true, '2srv secret set [--app NAME] --env-file FILE [--apply]'),
   command('secret delete', 'Delete a secret nothing references.', true, '2srv secret delete [--app NAME] --key KEY [--apply]'),
   command('connect', 'Save the SSH connection of a server in .2server/.', false, '2srv connect --ssh user@host [--port 22] [--identity KEY]', '2srv connect --connection FILE'),
+  command('doctor', 'Name what is wrong on a server and how to fix it; changes nothing.', false, `2srv doctor ${conn} [-f APP_FILE] [--json]`,
+    '-f adds what plan would advise about that file.'),
   command('server bootstrap', 'Set up an empty VM, publish its configuration and connect.', true, '2srv server bootstrap -f server.json [--env-file FILE] [--apply]'),
   command('server publish', 'Publish configuration to a VM that is already set up.', true, '2srv server publish -f server.json [--env-file FILE] [--apply]'),
   command('server env', 'Update referenced server secrets.', true, '2srv server env --env-file FILE [--app NAME] [--apply]'),

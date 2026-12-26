@@ -78,6 +78,23 @@ commands.
 | What a template moves | Its `MoveUnit` (`extensions/domain/move.ts`) |
 | Satellites on workers, such as readers | The template's `satellites` hook (`extensions/domain/types.ts`) |
 
+## Doctor
+
+`2srv doctor` and the weekly digest share one Python program, so they decide the
+same findings from the same source. `server/infrastructure/doctor-probe.ts` holds
+the core checks and runs the host audit of `server harden`. A template adds its
+own checks as a static `doctorCheck` string (PostgreSQL backups, monitoring
+alerts and the digest), collected like `alertRules`; core names no template.
+
+The CLI pipes the program over SSH (`server/application/doctor.ts`): no lock, no
+file on the VM, and no control snapshot, unless the VM is marked as moved. It
+reads `server.json` and state records, never `snapshot.json`, `.env` or a private
+key. `server/cli/doctor.ts` adds the findings that need no VM, the advisories of
+`source/application/advisories.ts` for `-f FILE`. The digest is the same program
+saved on the VM by the monitoring deploy and run by a timer, so it changes only
+when monitoring is deployed again. What each finding means is in
+[doctor](doctor.md).
+
 ## Layers inside a module
 
 | Layer | Responsibility | Examples |
