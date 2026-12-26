@@ -74,6 +74,37 @@ Three gaps still favor GCP or AWS:
 Acceptance needs a fresh-VM bootstrap, backup and restore drill on at least one
 non-GCP, non-AWS host.
 
+## Network access per App
+
+Low priority. `isolated: true` opens a path only through `bindings`, and a binding
+also gives the App the credentials of that service. An App that keeps its own
+`DATABASE_URL` in a secret therefore cannot be isolated today. A list of what an
+App may reach would close that gap:
+
+```yaml
+spec:
+  access:
+    - {service: db}               # the port of the service by default
+    - {app: api, port: 8080}
+```
+
+Without `access` nothing changes. With it, the App has its own network and reaches
+only what is listed, `[]` for nothing; the other side cannot connect back.
+`bindings` keep opening their own service. Filtering by internet host name stays
+out: addresses change.
+
+Docker separates containers by network, not by port, so ports need firewall rules:
+
+- **Use an nftables table of our own, family `bridge`**, that drops new connections.
+  In a trial on Docker 29.10.2 (TCP over IPv4, not yet on a real server) it held with
+  Docker on iptables and on nftables, and with `bridge-nf-call-iptables` on or off.
+  A rule in `DOCKER-USER` or in an `inet` table needs that setting on.
+- **Do not switch Docker to its nftables backend.** Docker calls it experimental.
+- **Move the existing `DOCKER-USER` rules** (cloud metadata, isolation) to such a
+  table too. Docker's nftables backend does not call that chain, so after a reboot
+  they would stop working without an error. Until then `doctor` should warn when a
+  server runs that backend.
+
 ## Release gates
 
 Prioritize current users: artifact installation, fresh-VM bootstrap, repeated
@@ -86,7 +117,6 @@ the consuming repository.
 ## Done
 
 - **Authenticated origin pulls**, opt-in per Domain
-  ([how it works](operator-guide.md#authenticated-origin-pulls)). Tested against
-  the real Caddy 2.10.2 and a fake Cloudflare. It has **not** run against the real
-  Cloudflare. Before relying on it, try it on a hostname you can lose, then check
-  enable, a direct request without the certificate, renewal and disable there.
+  ([how it works](operator-guide.md#authenticated-origin-pulls)). Tried once against
+  the real Cloudflare on a temporary hostname: enable, a direct request without the
+  certificate, and disable. Renewal has run only against a fake Cloudflare.
