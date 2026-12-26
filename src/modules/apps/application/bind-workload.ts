@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { CliError } from '../../../shared/domain/errors';
-import { operatorState } from '../../../shared/infrastructure/operator-state';
+import { operatorState,requiredStateText } from '../../../shared/infrastructure/operator-state';
 import type { ClusterNode } from '../../cluster/domain/schema';
 import { type Config } from '../../config/application/config';
 import { resolveBindings } from '../../extensions/application/bindings';
@@ -27,7 +27,8 @@ export async function bindWorkload(c:Config,a:App,old?:App):Promise<App> {
  assertPlacement(c,a);
  if(a.compose || !old?.compose)return a;
  const p=old.compose;
- const t=await Bun.file(join(operatorState(c.name),'compose',a.name,'template.json')).json();
+ const file=join(operatorState(c.name),'compose',a.name,'template.json');
+ const t=JSON.parse(await requiredStateText(file));
  if(t['x-2server']?.owner!==c.name || t['x-2server']?.app!==a.name)throw new Error('Compose template ownership mismatch');
  const volumeBindings:Record<string,Record<Color,string>>={...p.volumeBindings};
  for(const mount of a.volumeMounts) {

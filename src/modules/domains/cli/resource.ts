@@ -5,9 +5,10 @@ import { saveManifest } from "../../config/infrastructure/save";
 import { extensionAuth } from "../../extensions/application/deploy";
 import { withExtensionDomains } from "../../extensions/application/registry";
 import { cloudflareClient,inspectDomains,reconcileDomains } from "../application/reconcile";
+import { releaseOriginPull } from "../application/origin-pull";
 import { retireDomain } from "../application/retire";
 import { domainSchema } from "../domain/schema";
-import { requireCloudflareToken } from "../infrastructure/cloudflare";
+import { Cloudflare,requireCloudflareToken } from "../infrastructure/cloudflare";
 import { preflightEdge } from "../infrastructure/edge";
 import { resolveOrigin } from "../infrastructure/origin";
 import { usageError } from '../../../shared/domain/codes';
@@ -54,8 +55,11 @@ export async function domainResource(r: Request, c: Config, state: string, origi
     // verification failed. Include the proposed hosts so that retry can resume;
     // retirement still checks the old set until DNS has been removed.
     await preflightEdge(withExtensionDomains(verb === "delete" ? c : updated));
-    if (verb === "delete") await retireDomain(c, next, cf);
-    else {
+    if (verb === "delete") {
+      await retireDomain(c, next, cf);
+      await releaseOriginPull(c, next, state,
+        () => new Cloudflare(requireCloudflareToken(c.cloudflare.originTokenEnv)));
+    } else {
       requireCloudflareToken(c.cloudflare.originTokenEnv);
       const full = withExtensionDomains(updated);
       await resolveOrigin(full);

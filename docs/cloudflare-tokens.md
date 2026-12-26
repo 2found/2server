@@ -50,7 +50,7 @@ Use all five Zone rows on every managed zone for the normal DNS/TLS/cache flow:
 | Zone | DNS: Edit / Write | Inspect, publish and retire owned DNS records |
 | Zone | Zone Settings: Edit / Write | Inspect and set Full (strict) TLS |
 | Zone | Cache Rules: Edit / Cache Settings: Write | Inspect and reconcile Cache Rules |
-| Zone | SSL and Certificates: Edit / Write | Issue Cloudflare Origin CA certificates |
+| Zone | SSL and Certificates: Edit / Write | Issue Cloudflare Origin CA certificates; [authenticated origin pulls](operator-guide.md#authenticated-origin-pulls) |
 
 This flow does not require Account Settings Edit or token-administration rights.
 Cache Purge and Page Rules do not replace Cache Rules. Account-level SSL access

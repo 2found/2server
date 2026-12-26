@@ -8,6 +8,7 @@ import { webhookOperations } from "../src/modules/extensions/infrastructure/temp
 import { monitoringCompose,monitoringFiles } from "../src/modules/extensions/infrastructure/templates/monitoring/hooks";
 import { alertmanagerConfig,discordUrl,testWebhook,type WebhookFetch } from "../src/modules/extensions/infrastructure/templates/monitoring/webhooks";
 import { webhookSchema } from "../src/shared/domain/schema";
+import { setSessionState } from "../src/shared/infrastructure/operator-state";
 import { run } from "../src/shared/infrastructure/process";
 const base = { version: 1, name: "webhook-test", ssh: { kind: "ssh", host: "example.com", user: "deploy" }, edge: { mode: "managed" }, extensions: { monitoring: { zone: "example.com" } } };
 const hook = webhookSchema.parse({ name: "discord", provider: "discord", urlEnv: "TWO_TEST_DISCORD" });
@@ -68,8 +69,9 @@ test("webhook CLI CRUD persists only after apply; test/dry-run/read never deploy
   let applied=0,sent=0,fail=false;
   webhookOperations.apply=async c=>{ if(fail)throw new Error("fixture deployment failed"); applied++; expect(c.extensions.monitoring).toBeTruthy(); };
   webhookOperations.test=async()=>{sent++;return {webhook:hook.name,provider:hook.provider,messageId:"1",sentFrom:"operator"};};
+  setSessionState(join(root,"state")); // not in the home of whoever runs the tests
   try {
-    await Bun.write(file,JSON.stringify(configSchema.parse({...base,name:`test-${crypto.randomUUID().slice(0,8)}`})));
+    await Bun.write(file,JSON.stringify(configSchema.parse(base)));
     await Bun.write(spec,JSON.stringify(hook));
     const call=(verb:string,apply=false)=>resourceCommand([verb,"webhook",hook.name,"-f",file,...(["create","update"].includes(verb)?["--spec",spec]:[]),...(apply?["--apply"]:[])]);
     const original=await Bun.file(file).text();
@@ -85,7 +87,7 @@ test("webhook CLI CRUD persists only after apply; test/dry-run/read never deploy
     await call("delete",true); expect((await Bun.file(file).json()).extensions.webhooks).toEqual([]);
     await expect(call("test",true)).rejects.toThrow("not found");
     expect(applied).toBe(3);
-  } finally { Object.assign(webhookOperations,saved); await rm(root,{recursive:true,force:true}); }
+  } finally { setSessionState(); Object.assign(webhookOperations,saved); await rm(root,{recursive:true,force:true}); }
 });
 const integration=process.env.DOCKER_TESTS==="1" ? test : test.skip;
 integration("real Alertmanager validates and delivers firing/resolved Discord embeds", async()=>{

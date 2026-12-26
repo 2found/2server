@@ -50,7 +50,7 @@ export interface Host {
   running: Set<string>; timers: Set<string>; policies: boolean; foreign: string[];
   files: Files; volumes: Set<string>; images: Set<string>;
   key?: string; edgeStopped?: boolean; uncopied?: Uncopied[]; stays?: Uncopied[]; accepted?: string[];
-  maintenance?: {marker?: string}; link?: string; source: boolean; promoted: boolean;
+  maintenance?: {marker?: string}; link?: string; source: boolean; promoted: boolean; readKeys?: string[];
 }
 export interface World {
   clock: number; old: Host; new: Host; dns: Record<string, string>;
@@ -126,7 +126,7 @@ export function script(h: Host, text: string): string {
   return '';
 }
 
-export const readHost = (h: Host): HostState => h.noSudo ? {root: false, os: h.os, osName: h.osName, arch: h.arch, control: 'none', containers: []} : ({root: true, os: h.os, osName: h.osName, arch: h.arch, owner: h.owner, control: h.control,
+export const readHost = (h: Host): HostState => h.noSudo ? {root: false, os: h.os, osName: h.osName, arch: h.arch, control: 'none', containers: []} : ({root: true, os: h.os, osName: h.osName, arch: h.arch, owner: h.owner, control: h.control, ...(h.readKeys ? {readKeys: h.readKeys} : {}),
   revision: h.revision, currentSince: h.currentSince, movedId: h.movedId,
   journal: h.journal ? journalSchema.parse(JSON.parse(h.journal)) : undefined, origin: h.origin && {...h.origin}, edge: h.edgeStopped ? 'stopped' : 'running',
   containers: [...h.foreign, ...[...h.running].map(n => `two-prod-${n}`)]});

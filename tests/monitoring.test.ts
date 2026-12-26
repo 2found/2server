@@ -186,6 +186,7 @@ test("failed authenticated origin probe rolls back before DNS publication", asyn
   process.env.TWO_MONITORING_TEST_ROLLBACK = "fake-test-token";
   const events: string[] = [];
   const ops: typeof domainOperations = {
+    originPull: async () => undefined,
     certificate: async () => ({ cert: "fake", key: "fake" }),
     applyPolicies: async () => {
       events.push("policies");

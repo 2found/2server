@@ -1,4 +1,5 @@
 import { quote } from '../../../shared/infrastructure/process';
+import { reattachNetworks } from '../../../shared/infrastructure/app-networks';
 import type { Config } from '../../config/application/config';
 import { backupRoot } from '../domain/instance';
 import type { MoveBlocker,MoveUnit } from '../domain/move';
@@ -45,7 +46,8 @@ for id in $ids; do healthy "$id"; done${o.verify ? `\n${o.verify}` : ''}`,
   };
 }
 export const composeUp = (project: string, files: string) =>
-  `docker compose -p ${quote(project)} ${files} up -d --no-build --wait --wait-timeout 150 >/dev/null`;
+  `docker compose -p ${quote(project)} ${files} up -d --no-build --wait --wait-timeout 150 >/dev/null
+${reattachNetworks}`;
 
 // Extra engine arguments live beside the bundle, so the next deploy drops them.
 export const extraArgsFile = (project: string, extra: string[]) => `jq --arg service ${quote(project)} --argjson extra ${quote(JSON.stringify(extra).replaceAll('$', '$$$$'))} \\

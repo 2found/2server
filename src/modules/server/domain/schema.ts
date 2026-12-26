@@ -28,26 +28,27 @@ export const diskSchema = z
     ),
   })
   .strict();
-export const sshSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("ssh"),
-      host: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/),
-      user: z.string().regex(/^[a-z_][a-z0-9_-]*$/),
-      port: z.number().int().min(1).max(65535).default(22),
-      identityFile: z.string().optional(),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("gcp"),
-      instance: name,
-      project: name,
-      zone: z.string().regex(/^[a-z0-9-]+$/),
-      iap: z.boolean().default(true),
-    })
-    .strict(),
-]);
+const overSsh = z
+  .object({
+    kind: z.literal("ssh"),
+    host: z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9.-]*$/),
+    user: z.string().regex(/^[a-z_][a-z0-9_-]*$/),
+    port: z.number().int().min(1).max(65535).default(22),
+    identityFile: z.string().optional(),
+  })
+  .strict();
+const overGcp = z
+  .object({
+    kind: z.literal("gcp"),
+    instance: name,
+    project: name,
+    zone: z.string().regex(/^[a-z0-9-]+$/),
+    iap: z.boolean().default(true),
+  })
+  .strict();
+export const sshSchema = z.discriminatedUnion("kind", [overSsh, overGcp]);
+// A connection file may also say that its key only reads; a server file may not.
+export const connectionSchema = z.discriminatedUnion("kind", [overSsh.extend({access: z.literal("read").optional()}), overGcp]);
 
 export const supportedSystems = ['debian-12', 'debian-13', 'ubuntu-22.04', 'ubuntu-24.04'];
 // Two targets that are one machine, whoever logs in.

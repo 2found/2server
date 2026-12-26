@@ -1,5 +1,6 @@
 import { quote,remote } from "../../../../../shared/infrastructure/process";
 import { upload } from "../../../../domains/infrastructure/edge";
+import { reattachNetworks } from "../../../../../shared/infrastructure/app-networks";
 import { instanceSecret } from '../../../application/instance';
 import { composeUnit,composeUp } from '../../../application/move';
 import { withExtensionDomains } from "../../../application/registry";
@@ -69,7 +70,8 @@ export const imageProxyHooks = {
     );
     await remote(
       c,
-      `docker compose -p ${c.instance?extensionProject(c,"imageProxy"):"two-server-imgproxy"} -f ${instanceRoot(c,"/opt/2server/imgproxy")}/compose.json up -d --wait --wait-timeout 150`,
+      `docker compose -p ${c.instance?extensionProject(c,"imageProxy"):"two-server-imgproxy"} -f ${instanceRoot(c,"/opt/2server/imgproxy")}/compose.json up -d --wait --wait-timeout 150
+${reattachNetworks}`,
     );
   },
   // `c` arrives normalized by withExtensionDomains (remove-domain ownership).

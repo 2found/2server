@@ -25,7 +25,13 @@ export function renderSite(d: Domain, auth?: Credentials): string {
     d.cache === "app"
       ? `${routes}\n  handle {\n    ${upstream(d.upstream, d.clientIp)}\n  }`
       : `handle ${d.cache === "images" ? "/i/*" : "/a/*"} {\n    ${upstream(d.upstream, d.clientIp)}\n  }\n  handle {\n    respond 404\n  }`;
-  return `${d.hosts.join(", ")} {\n  tls /etc/2server/current/tls/${d.name}/cert.pem /etc/2server/current/tls/${d.name}/key.pem\n  header {\n    -Server\n    ?Strict-Transport-Security "max-age=31536000"\n    X-Content-Type-Options nosniff\n${d.allowFraming ? "" : "    X-Frame-Options DENY\n"}    Referrer-Policy strict-origin-when-cross-origin\n  }\n  ${d.cache === "app" ? "encode zstd gzip" : ""}\n  ${authBlock}\n  ${routing}\n}\n`;
+  const tls = `/etc/2server/current/tls/${d.name}`;
+  // Caddy then also refuses, on every site, a Host that differs from the SNI.
+  // maintenance.ts and origin-pull-edge.ts read these lines.
+  const clientAuth = d.originPull
+    ? ` {\n    client_auth {\n      mode require_and_verify\n      trust_pool file ${tls}/client-ca.pem\n    }\n  }`
+    : "";
+  return `${d.hosts.join(", ")} {\n  tls ${tls}/cert.pem ${tls}/key.pem${clientAuth}\n  header {\n    -Server\n    ?Strict-Transport-Security "max-age=31536000"\n    X-Content-Type-Options nosniff\n${d.allowFraming ? "" : "    X-Frame-Options DENY\n"}    Referrer-Policy strict-origin-when-cross-origin\n  }\n  ${d.cache === "app" ? "encode zstd gzip" : ""}\n  ${authBlock}\n  ${routing}\n}\n`;
 }
 export function renderEdge(c: Config) {
   return {

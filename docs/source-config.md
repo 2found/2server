@@ -26,6 +26,10 @@ platform/monitoring.yaml
 2srv delete -f platform/redis.yaml --apply
 ```
 
+`2srv schema App` (or `Extension`, `Service`, `Domain`, `Zone`, `SootSource`)
+prints the JSON Schema of a file, and `2srv schema --template NAME` that of a
+template's `spec`, for editors and agents. `validate` remains the full check.
+
 `apply` and `deploy` reconcile one file. Without `--apply`, they validate and
 show a plan. App and Domain plans inspect Cloudflare DNS ownership, conflicts,
 TLS and cache policy before rollout; they do not issue certificates or test write
@@ -49,6 +53,11 @@ connection. Different users can connect to the same fixed root-owned VM state.
 
 Generate an editable App with its domain using `2srv init app NAME -o app/2server/deploy.yaml`.
 New VMs use the [bootstrap quick start](../README.md#quick-start).
+
+A Domain may set `originPull: true`, so the server refuses connections that do
+not come from your zone's Cloudflare with its client certificate. See
+[authenticated origin pulls](operator-guide.md#authenticated-origin-pulls) before
+you use it.
 
 ## App document
 
@@ -113,6 +122,49 @@ admits 80/443 from Cloudflare ranges alone; otherwise any client could name
 its own address. It is rejected on `images`/`audio` presets and on `import`
 upstreams.
 
+### Network isolation
+
+By default every App and service on a server shares one Docker network. An App
+with `isolated: true` gets its own, `two-SERVER-APP-net`:
+
+```yaml
+spec:
+  isolated: true
+  bindings:
+    DATABASE_URL: {extension: db, output: appUrl}
+```
+
+Only the web server and the services named in `bindings` join that network. The
+App cannot open a connection to any other container, by name, by address or
+through a port it publishes, and no other container can open one to the App. A
+joined service or web server does not pass traffic from one network to the other:
+2server turns IP forwarding off inside it.
+
+- A service is reachable only through `bindings`. A host name written in `env` or
+  in a secret does not join its network.
+- Another App that calls this one by container name stops working. Call its domain.
+- The App still reaches the internet, the domains of your server through the web
+  server, and programs listening on the VM itself, such as SSH.
+- The cloud metadata address stays closed unless the App allows it, as before.
+
+Adding or removing `isolated` is a normal release: no request is dropped,
+`rollback` works across it, and `plan` shows `network: shared → isolated`. The
+network stays while the previous release may start again, and goes when the App
+is deleted or after two releases without isolation.
+
+On a server set up by an earlier `2srv`, run `2srv server bootstrap --apply` once
+first, and deploy your monitoring App again. A deploy that is refused says so.
+
+It applies to Apps from an image on the master. Adopted Compose Apps, template
+Apps, Services and Apps with replicas on workers are refused. A binding to a copy
+on another node works.
+
+Docker has address ranges for about 30 networks by default. A deploy that cannot
+make its network fails before any traffic moves. Add `default-address-pools` to
+`/etc/docker/daemon.json` and restart Docker, or remove networks of your own that
+nothing uses. To `docker network prune` the network of a parked release looks
+unused; `2srv` makes it again when it next needs it.
+
 ### Database access from workers
 
 `expose` stands beside `spec`, in the file of the service that workers use:
@@ -152,7 +204,9 @@ the one that decides whether the serving upstream stays in rotation — probes
 `edgeHealthPath` when set, otherwise `healthPath`. Point that at a **liveness**
 route when readiness checks a dependency: a Compose app serves one colour, so
 ejecting its only upstream is an outage, not a failover. `progressDeadlineSeconds`
-(default 240, maximum 3600) bounds candidate readiness. Adopted Compose apps
+(default 240, maximum 3600) bounds candidate readiness, for each replica from its
+own start. The first replica starts alone and the others three at a time, so
+allow for three starting at once on the VM's CPUs. Adopted Compose apps
 require 20 seconds of sustained readiness and another 20-second observation
 before commit. After the switch, two failed probes in a row restore the previous
 route; a single miss is probed again.
@@ -349,6 +403,10 @@ there is no cached-tag fallback. Unchanged content-addressed layers can be reuse
 Once resolved, that exact digest is used throughout the transaction. Extension
 images preserve their tag alongside the digest for major-version checks.
 
+An applied template or `Service` file pulls its images before the server lock,
+so a slow registry delays only that command and a failed pull changes nothing. A
+digest, or a template's default image, is pulled only when the VM does not hold it.
+
 Build scripts should pass the digest of their own build, not a shared latest tag.
 Build/push stays in those scripts; declare VM-side migration tasks in `spec.preDeploy`. For adopted apps
 marked `migrationRequired`, configure `preDeploy`; legacy apps without it require `--migrations-applied` after
@@ -363,10 +421,12 @@ are only verified, without that reservation. Shared infrastructure operations re
 Reads and all plans, including tag resolution, skip operation locks and create no
 control revisions or history. Per-app and short edge kernel locks protect runtime
 changes. See [locking boundaries](locking.md). Separate plan and apply commands
-recompute against current state; a prior plan is not an approval token.
+recompute against current state. To release only what was reviewed, pass the
+[plan id](cli-contract.md#reviewed-plan) to `--if-plan`.
 
-Up to 20 recent successful file mutations retain their source document and
-resolved app config/digest in private VM control state and encrypted backups.
+The server keeps a [history](control-state.md#history) of changes. A file
+deployment's record also holds its source document and resolved app config/digest,
+in private VM control state and encrypted backups.
 The CLI does not require matching Git checkouts or sync local state. An older
 checkout can intentionally deploy older config; it cannot silently overwrite a
 concurrent transaction. Only one generation serves a given app at a time.
@@ -430,7 +490,8 @@ The CLI runs this once for every applied deployment (including the same image),
 using the resolved candidate image and candidate environment/secrets on the VM,
 under the app lock before starting the candidate or stopping current workers.
 This is an argv array, not shell text; use an explicit shell only when needed.
-The one-shot container uses the edge network and app resource limits, with no
+The one-shot container uses the App's network (the edge network, or its own with
+`isolated: true`) and app resource limits, with no
 app data volumes, host mounts, published ports or Docker socket. Use it for
 external database migrations; per-instance database initialization belongs to
 that instance. A nonzero exit/timeout aborts rollout and removes the task

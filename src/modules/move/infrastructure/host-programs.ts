@@ -15,6 +15,10 @@ if owner() is not None:
     state['owner'] = owner()
 if os.path.lexists(ROOT + '/node.json'):
     state['worker'] = True
+if os.path.isdir(ROOT + '/access/keys'):
+    keys = sorted(n[:-4] for n in os.listdir(ROOT + '/access/keys') if n.endswith('.pub'))
+    if keys:
+        state['readKeys'] = keys
 if revision:
     moved = snapshot.get('moved')
     since = datetime.fromtimestamp(os.lstat(CONTROL + '/current').st_mtime, timezone.utc)

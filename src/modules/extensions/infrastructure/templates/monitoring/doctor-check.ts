@@ -60,6 +60,10 @@ def monitoring_instances(ctx):
             found.append((app, entry.get('spec'), app + '-'))
     return [(app, spec, 'two-%s-%s' % (server['name'], infix)) for app, spec, infix in found]
 
+# Monitoring has no \`current\` link, so doctor is told where its releases are.
+RETAINED.append(lambda ctx: [(ROOT + ('/monitoring' if app == 'monitoring' else '/extensions/' + app) + '/releases', app, KEEP['extension'])
+                             for app, _, _ in (monitoring_instances(ctx) if ctx.server else [])])
+
 def monitoring_prometheus(ctx, prefix):
     # A named monitoring App publishes no port: ask the container's own address.
     name = prefix + 'prometheus'

@@ -1,6 +1,27 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
+
+2server is safer to hand to an AI agent: a read-only key, a plan that is released
+only as reviewed, a history of who changed what, and an interrupt that says what it
+left behind. The CLI also updates itself.
+
+### Before you upgrade
+
+- **The first change after the upgrade deletes old revisions and releases on the
+  server.** Kept: the 20 newest configuration revisions, and for each App, the
+  edge and each service what is in use and the 5 newest releases. To keep more
+  history, take a `server backup` first. Each change removes at most 50 per
+  directory.
+- **After the upgrade, deploy your monitoring App once**, so the weekly message
+  also reports the two new `doctor` findings.
+- **A renewed server certificate is now served.** Caddy kept the old files
+  until it restarted, so deploy once if a certificate was renewed recently.
+- **From the second replica on, replicas start three at a time**, not one after
+  another. An App with three or more replicas that needs much CPU or memory while
+  it boots may need a larger `progressDeadlineSeconds`.
+
+### Changes
 
 - **The CLI updates itself.** A CLI installed with `npm install -g` installs a new
   release in the background between commands, and the next command says so with a
@@ -10,6 +31,68 @@
   `2srv upgrade --auto off`.
   [Updating the CLI](docs/operator-guide.md#updating-the-cli)
 - **`2srv upgrade`** installs the latest release now; `--check` only looks.
+- **Network isolation, opt-in per App.** An App with `isolated: true` reaches
+  only the web server and the services it binds to, and only the web server and
+  those services reach it. Run `2srv server bootstrap --apply` once before the
+  first use. [Network isolation](docs/source-config.md#network-isolation)
+- **Authenticated origin pulls, opt-in per Domain.** With `originPull: true`
+  the server refuses a connection that does not present the client certificate
+  your Cloudflare zone holds. It needs SSL and Certificates: Edit, and it is not
+  yet tested against the real Cloudflare. While any Domain uses it, a request
+  whose SNI and `Host` differ gets `421` on every site of that server.
+  [Authenticated origin pulls](docs/operator-guide.md#authenticated-origin-pulls)
+- **A read-only key for agents and CI.** `2srv server access add NAME
+  --public-key FILE --apply` gives a key that can run `doctor`, `get`,
+  `describe`, `logs` and `history`, and nothing else: the server refuses a shell,
+  files and forwarding, and hides secrets before anything leaves it.
+  [Read-only access](docs/read-only-access.md)
+- **Release only the plan you reviewed.** A preview prints a plan id;
+  `deploy`, `apply` or `delete -f FILE --if-plan ID --apply` goes on only when it
+  would still do the same, else it exits 3 with `E_PLAN_CHANGED` and changes
+  nothing. Secret values are not part of the id.
+  [Reviewed plan](docs/cli-contract.md#reviewed-plan)
+- **`2srv history`** lists who changed what, also deletes, rollbacks, scaling,
+  secrets and failed releases. The server keeps the newest 50 records, up to
+  2 MiB, instead of 20 file deploys. Set `TWO_SERVER_ACTOR` to name a script or
+  agent. [History](docs/control-state.md#history)
+- **The server no longer keeps every old release.** Old control revisions, App
+  releases (`app.env`), edge releases (TLS keys) and service releases are removed
+  after a successful change. Nothing that a container uses, nothing younger than
+  an hour and nothing during a server move is removed, and a cleanup that fails
+  does not fail the command. [What is kept](docs/control-state.md#what-is-kept)
+- **`doctor` reports `retention`** for a directory far above what is kept, and
+  **`lock-held`** for a lock older than one hour.
+- **Logs hide secrets and are marked untrusted.** Every command that prints
+  container or VM logs strips terminal control characters and hides the secrets
+  it knows. With `--json`, `data.untrusted` is `true`. New: `--since 10m` and
+  `--grep TEXT`. [Log text](docs/cli-contract.md#log-text)
+- **`2srv schema`** prints the JSON Schema of the source files, and
+  `2srv schema --template NAME` that of a template's `spec`, without a server.
+- **`help --json` lists commands** with `mutates` and `usage`.
+- **A misspelled field is named** with the closest valid one:
+  `spec.prot: unknown field; did you mean port?`
+- **Ctrl-C, SIGTERM and SIGHUP clean up.** Before any change the server lock is
+  released and the command exits 1 with `E_INTERRUPTED`. After changes began the
+  lock stays, and the command exits 5 and says what to run. A save that has begun
+  is finished first. [Signals](docs/cli-contract.md#signals)
+- **`E_LOCKED` says who holds the lock and whether they still run.** When your own
+  earlier command ended without releasing it, the error is not retryable and gives
+  the `server unlock` command. Locks now name the command, such as
+  `deploy App/api`.
+- **Commands that change nothing write no certificates or secrets to your disk**,
+  and read the server state once. Temporary directories left by killed runs are
+  removed by a later command.
+- **Faster deploys.** The first replica starts alone, the others in groups of
+  three: four that each take 5 s to answer are ready after about 10 s, not 20 s.
+  The first replica to miss its deadline ends the rollout, as before. The origin check uses
+  one SSH session for all hosts, public checks of several hosts run together, and
+  a Cloudflare zone is looked up once. A failed public check names every host that
+  failed.
+- **Ports of worker replicas are given back** once an App no longer runs on
+  workers. They stayed reserved, even after the App was deleted.
+- **Template and `Service` files pull their images before the server lock.** A slow
+  pull no longer keeps other operations waiting, and a failed one changes nothing.
+  The deploy itself is not faster.
 
 ## 0.3.1
 

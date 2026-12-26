@@ -41,11 +41,12 @@ src/
     commands.ts                  # command table: help, typos, docs check
     resources.ts                 # resource routing and local operation lock
   modules/
+    access/                      # read-only keys and the program they run on the VM
     apps/                        # native/Compose workloads and pods
     cluster/                     # nodes and the WireGuard link between VMs
     config/                      # composed server validation and manifest files
     control/                     # VM snapshots, sessions, locks and recovery
-    domains/                     # DNS, certificates, Caddy and HTTPS verification
+    domains/                     # DNS, certificates, origin pulls, Caddy and HTTPS verification
     extensions/                  # catalog, bindings and template lifecycles
     move/                        # server move: steps, journal, copy, fence, rollback
     server/                      # bootstrap, VMs, disks and backup storage
@@ -57,8 +58,21 @@ src/
     infrastructure/              # process/SSH, YAML, private session state
 ```
 
-`shared/` also holds the result envelope (`cli/output.ts`) and redaction
-(`infrastructure/redact.ts`). `move` and `cluster` may use the application code of
+`infrastructure/interrupt.ts` owns what a signal does. A command that holds a
+lock registers a `guard`; one that can tell reading from changing calls
+`tracked()` and then `markChanging()` before its first effect. Start external
+processes through `process.ts` and temporary directories through `temp.ts`, and
+do not block the process with a synchronous call or `prompt()`.
+
+`access/infrastructure/read.py` with `redact.py` is the only code a read-only key
+runs, as root: it is the boundary, and the CLI refusal in `access/cli/read-only.ts`
+is convenience. It runs no shell, parses its one request strictly and returns no
+secret value. A new operation or field there needs a refusal test in
+`tests/access-program.test.ts` and `tests/access-host.test.ts`.
+
+`shared/` also holds the result envelope (`cli/output.ts`), redaction
+(`infrastructure/redact.ts`) and log output (`infrastructure/logs.ts`): print
+container or VM log text only through `printLog`. `move` and `cluster` may use the application code of
 `extensions`, `apps`, `domains` and `control`; none of those imports `move`.
 
 ## Master and workers
@@ -86,6 +100,8 @@ same findings from the same source. `server/infrastructure/doctor-probe.ts` hold
 the core checks and runs the host audit of `server harden`. A template adds its
 own checks as a static `doctorCheck` string (PostgreSQL backups, monitoring
 alerts and the digest), collected like `alertRules`; core names no template.
+The `retention` and `lock` checks are in `doctor-retention.ts` beside it,
+and a template whose releases no `current` link names adds them to `RETAINED`.
 
 The CLI pipes the program over SSH (`server/application/doctor.ts`): no lock, no
 file on the VM, and no control snapshot, unless the VM is marked as moved. It
@@ -243,6 +259,8 @@ adding a private write path in a command.
 
 Plans can inspect a VM/provider and resolve or pull image layers. They cannot
 apply DNS/IAM, send notifications, run migrations or publish control state.
+The only Cloudflare answer kept between reads is a zone's id. DNS records, SSL
+mode and rulesets are read again by each check under a lock and before a write.
 Offline validation proves schema/intent, not remote credentials, capacity or
 readiness. Clearly distinguish validation, planned work and completed effects.
 
@@ -252,6 +270,11 @@ identity rather than overwriting it. Lifecycle paths validate provider identity,
 ownership and required secrets before effects. Foreign resources and stateful
 data remain protected. Follow [Locking](locking.md) and
 [Control recovery](control-state.md).
+
+Old revisions and releases are removed only by the script
+`control/infrastructure/retention.ts` generates. A rollout runs it after its
+commit point and inside the lock that guards the directory. A new directory of
+releases needs its own pins there: read every reader of it first.
 
 Source image App applies prepare/download an immutable image in a read-only
 session before reservation, then reload and revalidate configuration/secrets in
@@ -272,6 +295,14 @@ External workloads manage their state through the registered provider adapter;
 they reject unsupported VM operations. Retirement is explicit and scoped to owned
 resources. Terraform/provider lifecycle uses the original manifest and durable
 Terraform backend, not a temporary connected-command session.
+
+`--if-plan` compares one `planId` (`source/domain/plan-id.ts`) that the preview
+and the apply compute from the same values. A new input that a deploy would act on
+belongs in those values, and `approve` stays before the first effect.
+
+A session saves one history record with its change
+(`control/domain/history.ts`). A path that saves control state without a session
+adds its own with `withRecord` or `appendHistory`. A record holds no secret value.
 
 ## Adding or changing a command
 

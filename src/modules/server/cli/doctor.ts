@@ -2,6 +2,8 @@
 import { resolve } from 'node:path';
 import { isJson, progress } from '../../../shared/cli/output';
 import type { CommandResult } from '../../../shared/cli/result';
+import { accessCheck, programFiles } from '../../access/infrastructure/program';
+import { extensionDoctorChecks } from '../../extensions/application/contributions';
 import { coded, usageError } from '../../../shared/domain/codes';
 import { invalidFile } from '../../../shared/infrastructure/operator-file';
 import { quote } from '../../../shared/infrastructure/process';
@@ -90,12 +92,18 @@ export function reportLines(report: DoctorReport): string[] {
   return lines;
 }
 
-export async function doctorCommand(args: string[]): Promise<CommandResult> {
+// The probe of an operator connection; it also says when the read program is old.
+async function operatorProbe(ssh: Config['ssh']): Promise<DoctorReport> {
+  const {digest} = await programFiles();
+  return diagnose({ssh} as Config, controlOperations.remote, [...extensionDoctorChecks(), accessCheck(digest)]);
+}
+
+export async function doctorCommand(args: string[], probe = operatorProbe): Promise<CommandResult> {
   // Arguments and the file are checked before anything connects.
   const found = parse(args);
   const fromFile = found['-f'] ? await fileFindings(found['-f']) : [];
   const ssh = await connectedSsh(found, usage);
   if (doctorOperations.watching()) progress('Checking the server; this can take a minute or two…');
-  const report = withFindings(await bounded(diagnose({ssh} as Config, controlOperations.remote)), fromFile);
+  const report = withFindings(await bounded(probe(ssh)), fromFile);
   return {command: 'doctor', server: report.server, data: report, lines: reportLines(report)};
 }

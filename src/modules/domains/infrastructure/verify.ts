@@ -3,6 +3,7 @@ import type { AuthMap } from "../../extensions/domain/types";
 import { run } from "../../../shared/infrastructure/process";
 import { coded } from '../../../shared/domain/codes';
 import { probePath } from '../domain/schema';
+import { readAll } from './cloudflare';
 
 // DNS propagation is checked on the operator's own resolver, which can be
 // stuck with a stale negative/AAAA-only cache long after authoritative NS
@@ -67,6 +68,8 @@ export async function probePublic(url: string): Promise<Probe> {
     return (await probeViaResolvedIp(url)) ?? { status: 0 };
   }
 }
+// Hosts are checked in parallel; each keeps its own `attempts` times `delay`.
+const publicChecksAtOnce = 6;
 export async function verifyPublic(
   c: Config,
   request: (url: string, init?: RequestInit) => Promise<Response> = fetch,
@@ -76,58 +79,60 @@ export async function verifyPublic(
   allowMaintenance = true,
 ) {
   for (const d of c.domains)
-    for (const host of d.hosts) {
-      const credential = auth[d.name];
-      if (d.requireAuth && !credential)
-        throw coded('E_MISSING_SECRET', `Missing credentials to verify ${d.name}`);
-      let healthy = false;
-      for (let attempt = 0; attempt < attempts; attempt++) {
-        try {
-          const url = `https://${host}${d.requireAuth ? "/-/ready" : probePath(d, c.apps)}`;
-          const response = await request(url, {
+    if (d.hosts.length && d.requireAuth && !auth[d.name])
+      throw coded('E_MISSING_SECRET', `Missing credentials to verify ${d.name}`);
+  const targets = c.domains.flatMap((d) => d.hosts.map((host) => ({ d, host })));
+  const results = await readAll(targets, async ({ d, host }) => {
+    const credential = auth[d.name];
+    let healthy = false;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      try {
+        const url = `https://${host}${d.requireAuth ? "/-/ready" : probePath(d, c.apps)}`;
+        const response = await request(url, {
+          redirect: "manual",
+          signal: AbortSignal.timeout(15000),
+        }).catch(async () => {
+          const probe = await probeViaResolvedIp(url);
+          if (probe === undefined) throw new Error("unreachable");
+          return new Response(null, { status: probe.status, headers: probe.marker ? { [maintenanceHeader]: probe.marker } : {} });
+        });
+        if (allowMaintenance && response.status === 503 && response.headers.has(maintenanceHeader)) {
+          await response.body?.cancel();
+          return { host, healthy: true, held: true };
+        }
+        healthy = d.requireAuth
+          ? response.status === 401
+          : d.cache === "app"
+            ? response.status >= 200 && response.status < 400
+            : response.status === 404;
+        await response.body?.cancel();
+        if (healthy && d.requireAuth) {
+          const signed = await request(`https://${host}/-/ready`, {
             redirect: "manual",
             signal: AbortSignal.timeout(15000),
-          }).catch(async () => {
-            const probe = await probeViaResolvedIp(url);
-            if (probe === undefined) throw new Error("unreachable");
-            return new Response(null, { status: probe.status, headers: probe.marker ? { [maintenanceHeader]: probe.marker } : {} });
+            headers: {
+              Authorization:
+                "Basic " +
+                Buffer.from(
+                  `${credential!.username}:${credential!.password}`,
+                ).toString("base64"),
+            },
           });
-          if (allowMaintenance && response.status === 503 && response.headers.has(maintenanceHeader)) {
-            console.warn(`warning: ${host} shows the maintenance page; public check skipped`);
-            healthy = true;
-            await response.body?.cancel();
-            break;
-          }
-          healthy = d.requireAuth
-            ? response.status === 401
-            : d.cache === "app"
-              ? response.status >= 200 && response.status < 400
-              : response.status === 404;
-          await response.body?.cancel();
-          if (healthy && d.requireAuth) {
-            const signed = await request(`https://${host}/-/ready`, {
-              redirect: "manual",
-              signal: AbortSignal.timeout(15000),
-              headers: {
-                Authorization:
-                  "Basic " +
-                  Buffer.from(
-                    `${credential.username}:${credential.password}`,
-                  ).toString("base64"),
-              },
-            });
-            healthy = signed.status === 200;
-            await signed.body?.cancel();
-          }
-          if (healthy) break;
-        } catch {
-          healthy = false; /* DNS and Universal SSL may still be propagating. */
+          healthy = signed.status === 200;
+          await signed.body?.cancel();
         }
-        if (attempt + 1 < attempts) await Bun.sleep(delay);
+        if (healthy) break;
+      } catch {
+        healthy = false; /* DNS and Universal SSL may still be propagating. */
       }
-      if (!healthy)
-        throw coded('E_DNS_VERIFY',
-          `${host}: public HTTPS verification failed; DNS may already be published. Check propagation/origin, then retry the domain command (or run verify for an already-saved manifest).`,
-        );
+      if (attempt + 1 < attempts) await Bun.sleep(delay);
     }
+    return { host, healthy, held: false };
+  }, publicChecksAtOnce);
+  for (const r of results) if (r.held) console.warn(`warning: ${r.host} shows the maintenance page; public check skipped`);
+  const [first, ...rest] = results.filter((r) => !r.healthy).map((r) => r.host);
+  if (first !== undefined)
+    throw coded('E_DNS_VERIFY',
+      `${first}: public HTTPS verification failed; DNS may already be published. Check propagation/origin, then retry the domain command (or run verify for an already-saved manifest).${rest.length ? ` Also failing: ${rest.join(", ")}.` : ""}`,
+    );
 }

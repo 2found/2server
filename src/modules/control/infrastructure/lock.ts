@@ -113,6 +113,32 @@ def holders():
     # explicitly recoverable, never an invisible permanent lock.
     return result or [(gate, {**inspect_one(gate), 'resources': ['server']})]
 
+def rolling(resources):
+    # A rollout holds the lock of its App (or extension) until its script ends.
+    names = []
+    for resource in resources:
+        if resource.startswith('app:'):
+            names += ['2server-app-%s.lock' % resource[4:], '2server-extension-%s.lock' % resource[4:]]
+        elif resource == 'domains':
+            names.append('2server-edge.lock')
+        elif resource == 'server':
+            names.append('2server-edge.lock')
+            names += [p.name for kind in ['app', 'extension'] for p in Path('/var/lock').glob('2server-%s-*.lock' % kind)]
+    for name in names:
+        if '/' in name:
+            continue
+        try:
+            fd = os.open('/var/lock/' + name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except OSError:
+            continue
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        finally:
+            os.close(fd)
+    return False
+
 action = request['action']
 if action == 'inspect' and (root / 'mutex').exists():
     checked(root / 'mutex')
@@ -128,7 +154,7 @@ if action == 'acquire':
         raise SystemExit(0)
     for path, row in rows:
         if 'server' in resources or 'server' in row['resources'] or set(resources) & set(row['resources']):
-            print(json.dumps({'error': 'Resource is locked', 'lock': row}))
+            print(json.dumps({'error': 'Resource is locked', 'lock': {**row, 'running': rolling(row['resources'])}}))
             raise SystemExit(0)
     # Keep the legacy gate path occupied: old CLIs fail closed instead of
     # entering a VM-wide operation alongside scoped writers.
@@ -149,13 +175,17 @@ if action == 'acquire':
     write_json(lock / 'metadata.json', {**request['operator'], 'createdAt': datetime.now(timezone.utc).isoformat()})
 elif action == 'release':
     matches = [path for path, row in rows if read_file(path / 'token').decode() == request['token']]
-    if len(matches) != 1: raise RuntimeError('Lock ownership changed')
-    lock = matches[0]
-    (lock / 'token').unlink()
-    (lock / 'metadata.json').unlink(missing_ok=True)
-    (lock / 'resources.json').unlink(missing_ok=True)
-    lock.rmdir()
+    # An interrupted command may not know whether it got its lock.
+    if matches or not request.get('ifHeld'):
+        if len(matches) != 1: raise RuntimeError('Lock ownership changed')
+        lock = matches[0]
+        (lock / 'token').unlink()
+        (lock / 'metadata.json').unlink(missing_ok=True)
+        (lock / 'resources.json').unlink(missing_ok=True)
+        lock.rmdir()
 else:
+    if action == 'inspect':
+        rows = [(path, {**row, 'running': rolling(row['resources'])}) for path, row in rows]
     current = ({'locked': False} if not rows else
                {k:v for k,v in rows[0][1].items() if k != 'resources'} if rows[0][0] == gate else
                {'locked': True, 'locks': [row for path,row in rows]})

@@ -79,7 +79,7 @@ test('native workload implements the same typed health, labels, instance env and
  expect(script).toContain("DURABLE=ingestors-blue");expect(script).toContain("DURABLE=ingestors-green");
  expect(script).toContain('two-test-api-data-blue-2');expect(script).toContain('two-test-api-data-green-2');
  expect(script).toContain('--health-cmd');expect(script).toContain("--label 'autoheal=true'");
- expect(script).toContain('deadline=$((SECONDS + 240))');
+ expect(script).toContain('deadline[i]=$((SECONDS + 240))');
 });
 
 const dockerTest=process.env.DOCKER_TESTS==='1'?test:test.skip;

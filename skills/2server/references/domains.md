@@ -68,6 +68,13 @@ apex/wildcard certificate, use `certificate: {scope: zone, validityDays: 5475}`.
 Cloudflare proxying must remain enabled for browser-trusted public HTTPS.
 Deploy monitoring first if using its generated domain.
 
+`originPull: true` on a Domain makes the server refuse every connection that is
+not from this zone's Cloudflare proxy. Offer it, do not add it unasked: it needs
+a proxied DNS record and **SSL and Certificates: Edit** on `originTokenEnv`, and
+its client certificate lasts one year, so the weekly `domains --apply` must run.
+`doctor` reports `origin-pull-expiry`. Read `docs/operator-guide.md#authenticated-origin-pulls`
+first, also for the `421` answers it can cause on other sites of the server.
+
 ## Retire a domain
 
 Use `delete domain NAME -f server.local.json --apply` for a complete declared

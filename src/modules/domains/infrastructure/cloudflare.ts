@@ -1,6 +1,7 @@
 import type { Config } from "../../config/application/config";
 import type { Domain } from "../domain/schema";
 import { registerSecrets } from '../../../shared/infrastructure/redact';
+import { halted,stopped } from '../../../shared/infrastructure/interrupt';
 import { coded,exitCodes } from '../../../shared/domain/codes';
 import { CliError } from '../../../shared/domain/errors';
 
@@ -51,6 +52,10 @@ export type Rule = {
   enabled: boolean;
 };
 type Ruleset = { id: string; rules?: Rule[] };
+// A zone's id does not change, so one lookup serves the process. It is the only
+// answer kept: SSL mode, records and rulesets are read each time, because checks
+// under a lock and every write decide from them. Keyed by transport and token.
+const zoneIds = new WeakMap<typeof fetch, Map<string, string>>();
 export class Cloudflare {
   constructor(
     private token: string,
@@ -59,12 +64,13 @@ export class Cloudflare {
     registerSecrets([token]);
   }
   async call<T>(method: string, path: string, body?: unknown, permissionOverride?: string): Promise<T> {
+    if (stopped()) return halted();
     // Never include query parameters, credentials or provider response bodies.
     const pathname = path.split("?")[0];
     const operation = `${method} ${pathname}`;
     const permission = permissionOverride ?? (pathname === "/zones" || /^\/zones\/[^/]+$/.test(pathname)
       ? "Zone: Read"
-      : pathname === "/certificates"
+      : pathname === "/certificates" || pathname.includes("/origin_tls_client_auth/")
         ? "SSL and Certificates: Edit"
         : pathname.endsWith("/settings/ssl")
           ? "Zone Settings: Edit"
@@ -101,6 +107,9 @@ export class Cloudflare {
     return data.result;
   }
   async zone(name: string) {
+    const key = JSON.stringify([this.token, name]);
+    const known = zoneIds.get(this.request)?.get(key);
+    if (known) return known;
     const zones = await this.call<
       { id: string; name: string; status: string }[]
     >(
@@ -109,6 +118,7 @@ export class Cloudflare {
     );
     if (zones.length !== 1 || zones[0].name !== name)
       throw coded('E_INVALID_FILE', `Expected one active Cloudflare zone: ${name}`);
+    zoneIds.set(this.request, (zoneIds.get(this.request) ?? new Map()).set(key, zones[0].id));
     return zones[0].id;
   }
   async records(zone: string, host: string) {

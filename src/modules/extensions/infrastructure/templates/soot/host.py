@@ -20,6 +20,7 @@ import urllib.request
 
 
 LOCKS = Path("/var/lock")
+APP_NETWORKS = "/opt/2server/security/app-networks.py"
 
 
 def fail(code):
@@ -381,6 +382,13 @@ def start(q, release, initialize=False):
     os.chown(release / "receipt.json", 0, gid)
     os.chmod(release / "receipt.json", 0o640)
     command(["docker", "compose", "-p", q["container"], "-f", str(release / "compose.json"), "up", "-d", "--no-build"])
+    # Compose drops the networks of isolated Apps that bind to this service; the
+    # start hook attaches them too, so a failure here does not fail the deploy.
+    if os.path.isfile(APP_NETWORKS):
+        try:
+            subprocess.run(["python3", APP_NETWORKS], stdout=subprocess.DEVNULL, timeout=180, check=True)
+        except (OSError, subprocess.SubprocessError):
+            print("warning: a network of an isolated App was not restored; run 2srv doctor", file=sys.stderr)
 
 
 def publish(q):

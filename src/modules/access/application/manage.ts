@@ -1,0 +1,66 @@
+// `server access` with an operator connection: who may read this server.
+import { quote } from '../../../shared/infrastructure/process';
+import { markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
+import { coded } from '../../../shared/domain/codes';
+import type { Config } from '../../config/application/config';
+import { appendHistory,failureCode,historyRecord } from '../../control/application/history';
+import { keptLockHint } from '../../control/application/lock-conflict';
+import { controlOperations } from '../../control/application/operations';
+import { fetchSnapshot,withReservation } from '../../control/application/snapshot';
+import { ownerGuard } from '../../server/application/harden';
+import type { PublicKey } from '../domain/public-key';
+import { installerSource,programFiles } from '../infrastructure/program';
+
+export interface ReadKey { name: string; type: string; fingerprint: string; addedAt: string }
+export type Change = {action: 'add'; name: string; key: PublicKey} | {action: 'remove'; name: string} | {action: 'refresh'};
+
+async function install(c: Config, owner: string, arg: Record<string, unknown>): Promise<Record<string, any>> {
+  const payload = Buffer.from(JSON.stringify(arg)).toString('base64');
+  const output = await controlOperations.remote(c, `set -euo pipefail
+${ownerGuard(owner)}
+python3 -I -B - <<'TWO_ACCESS'
+import base64, json
+ARG = json.loads(base64.b64decode(${quote(payload)}))
+${await installerSource()}
+TWO_ACCESS
+`);
+  let answer: Record<string, any>;
+  try { answer = JSON.parse(output.trim().split('\n').at(-1) ?? ''); }
+  catch { throw coded('E_FAILED', 'The VM returned no readable answer; check that python3 runs on it'); }
+  if (!answer.ok) throw coded(answer.code === 'usage' || answer.code === 'not_found' ? 'E_USAGE' : 'E_FAILED', String(answer.message));
+  return answer;
+}
+
+export async function listAccess(c: Config): Promise<{server: string; keys: ReadKey[]; installed: string | null; outdated: boolean; originIp?: string}> {
+  const snapshot = await fetchSnapshot(c, {verifyOwner: true});
+  const server = snapshot.config.name;
+  const answer = await install(c, server, {action: 'list'});
+  const keys = answer.keys as ReadKey[];
+  return {server, keys, installed: answer.digest, originIp: snapshot.config.originIp,
+    outdated: keys.length > 0 && answer.digest !== (await programFiles()).digest};
+}
+
+// Under the server lock, with one history record, like other changes.
+export async function changeAccess(c: Config, server: string, change: Change): Promise<{hostKey?: string}> {
+  tracked();
+  const {program, doctor, digest} = await programFiles();
+  const record = (error?: unknown) => historyRecord({action: `server access ${change.action}`,
+    resource: 'name' in change ? `access/${change.name}` : 'server', ok: !error, ...(error ? {code: failureCode(error)} : {})});
+  return withReservation(c, `server access ${change.action}`, () => keptLockHint(), async (token, held) => {
+    await markChanging();
+    return settle(async () => {
+      let answer: Record<string, any>;
+      try {
+        answer = await install(c, server, {action: change.action, program, doctor, digest,
+          ...('name' in change ? {name: change.name} : {}), ...(change.action === 'add' ? {key: change.key.line} : {})});
+      } catch (error) {
+        await appendHistory(c, token, record(error));
+        held.saved();
+        throw error;
+      }
+      await appendHistory(c, token, record());
+      held.saved();
+      return {hostKey: typeof answer.hostKey === 'string' ? answer.hostKey : undefined};
+    });
+  });
+}

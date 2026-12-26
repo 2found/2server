@@ -1,6 +1,7 @@
 import { quote } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import { edgeRoot, holdFunction, switchScript } from "./edge";
+import { edgeRetention } from "../../control/infrastructure/retention";
 
 // One page for every held domain: no external asset, English and Vietnamese.
 export const maintenancePage = `<!doctype html>
@@ -117,6 +118,7 @@ if [ -f current/maintenance.json ]; then since=$(jq -r '.since // empty' current
 jq -cn --arg since "$since" --argjson retry ${retryAfterSeconds} --arg marker ${quote(marker)} '{since:$since,retryAfterSeconds:$retry,marker:$marker}' > "$new/maintenance.json"
 ${switchScript(c, release)}
 switched=1
+${edgeRetention()}
 two_state
 `;
 }
@@ -137,6 +139,7 @@ if [ -z "$restored" ]; then two_state; exit 0; fi
 if ! ls "$new"/live/*.caddy >/dev/null 2>&1; then rm -rf "$new/live" "$new"/maintenance/*.caddy "$new/maintenance.json"; fi
 ${switchScript(c, release)}
 switched=1
+${edgeRetention()}
 two_state
 `;
 }

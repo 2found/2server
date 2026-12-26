@@ -157,7 +157,8 @@ deployment records from control state, removes the manifest entry and prints
 a JSON summary. A retry after a partial failure is safe.
 
 Immutable control revisions and edge releases are shared rollback history, so
-purge does not rewrite them. The summary reports `controlRevisionsWithSecrets`
+purge does not rewrite them; later changes
+[remove the old ones](control-state.md#what-is-kept). The summary reports `controlRevisionsWithSecrets`
 and `edgeReleasesWithRoutes`; prune those only after an encrypted off-VM
 `server backup`. Legacy singleton extensions use server-scoped secrets; remove
 them afterwards with `2srv secret delete --key KEY --apply`.

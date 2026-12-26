@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmod,mkdir,rename } from "node:fs/promises";
 import { join } from "node:path";
 import type { Config } from "../../../../config/application/config";
+import { stateText } from '../../../../../shared/infrastructure/operator-state';
 import type { Domain } from "../../../../domains/domain/schema";
 import { domainSchema } from "../../../../domains/domain/schema";
 import { instanceSecret } from '../../../application/instance';
@@ -53,7 +54,7 @@ export async function monitoringAuth(
   const m = monitoringSettings(c);
   if (!m) return {};
   const path = monitoringCredentialPath(state,c);
-  let password: string;
+  let password: string, stored: string | undefined;
   if (m.passwordEnv) {
     const value = instanceSecret(c,m.passwordEnv);
     if (
@@ -66,8 +67,8 @@ export async function monitoringAuth(
         `Monitoring password ${m.passwordEnv} must be 16–72 bytes without newlines`,
       );
     password = value;
-  } else if (await Bun.file(path).exists()) {
-    const saved = await Bun.file(path).json();
+  } else if ((stored = await stateText(path)) !== undefined) {
+    const saved = JSON.parse(stored);
     if (
       typeof saved.password !== "string" ||
       Buffer.byteLength(saved.password) < 16 ||
@@ -75,7 +76,7 @@ export async function monitoringAuth(
       /[\r\n\0]/.test(saved.password)
     )
       throw new Error("Invalid saved monitoring credentials");
-    await chmod(path, 0o600);
+    if (await Bun.file(path).exists()) await chmod(path, 0o600);
     password = saved.password;
   } else {
     if (!create)

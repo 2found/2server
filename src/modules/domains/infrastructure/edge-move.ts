@@ -14,7 +14,7 @@ const outsideInclude = String.raw`FNR==1{block=0} /^[^[:space:]#-]/{block=/^incl
 export function edgeReadScript(container: string): string {
   return `for f in /opt/2server/edge/current/sites/*.caddy; do if [ -f "$f" ]; then basename "$f" .caddy; fi; done | jq -R . | jq -s '{sites: .}'
 if [ -f ${overrideFile} ]; then jq -Rs '{override: .}' ${overrideFile}; fi
-{ docker network ls -q | xargs -r docker network inspect 2>/dev/null || true; } | jq -s '{networks: (add // [] | map({name: .Name, driver: .Driver, project: ((.Labels // {})["com.docker.compose.project"] // "")}))}'
+{ docker network ls -q | xargs -r docker network inspect 2>/dev/null || true; } | jq -s '{networks: (add // [] | map({name: .Name, driver: .Driver, project: ((.Labels // {})["com.docker.compose.project"] // ""), app: ((.Labels // {})["io.2server.app-network"] // "")}))}'
 project=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' ${quote(container)} 2>/dev/null || true)
 if [ -n "$project" ]; then
   docker ps -aq --filter "label=com.docker.compose.project=$project" | xargs -r docker inspect -f '{{.Name}} {{.Config.Image}} {{.Image}}' |

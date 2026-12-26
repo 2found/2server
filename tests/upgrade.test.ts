@@ -126,3 +126,22 @@ test('no network is not held against the release', async () => {
   await until(() => existsSync(join(state, 'log')) && readFileSync(join(state, 'log'), 'utf8').includes('failed'));
   expect([existsSync(join(state, 'failed')), existsSync(join(state, 'notice')), version()]).toEqual([false, false, '1.0.0']);
 });
+
+test('an interrupted command counts as running until its CLI has cleaned up', async () => {
+  const bin = join(dir, 'slow');
+  mkdirSync(bin);
+  // A CLI that needs a moment to clean up after the signal.
+  writeFileSync(join(bin, 'bun'), `#!/bin/sh
+trap 'touch "${dir}/cleaning"; while [ ! -e "${dir}/go" ]; do sleep 0.02; done; exit 1' TERM
+touch "${dir}/ready"
+while :; do sleep 0.02; done
+`);
+  chmodSync(join(bin, 'bun'), 0o755);
+  const p = start(['deploy'], {CI: '1', PATH: `${bin}:${env.PATH}`}), mark = join(state, 'running', String(p.pid));
+  await until(() => existsSync(join(dir, 'ready')));
+  p.kill('SIGTERM');
+  await until(() => existsSync(join(dir, 'cleaning')));
+  expect([existsSync(mark), p.exitCode]).toEqual([true, null]);
+  writeFileSync(join(dir, 'go'), '');
+  expect([await p.exited, existsSync(mark)]).toEqual([1, false]);
+});

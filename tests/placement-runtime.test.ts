@@ -201,6 +201,93 @@ docker network create edge >/dev/null`);
     });
   }, 600_000);
 
+  // One replica of three is made slow or broken: on the master by a marker in its own
+  // volume; on a worker, which mounts none, by a ticket the second to ask gets.
+  const prepared = `mark=$(nc -w 2 ticket 9000 </dev/null 2>/dev/null)
+[ -f /data/slow ] && mark=slow
+[ -f /data/broken ] && mark=broken
+case "$mark" in broken) echo broken replica; exec sleep 3600;; slow) sleep 15;; esac
+mkdir -p /tmp/www && echo ok > /tmp/www/index.html && exec httpd -f -p 8080 -h /tmp/www`;
+  const batch = (more: object = {}): App => appSchema.parse({ name: 'batch', image, port: 8080, healthPath: '/', memoryMb: 64, cpus: 0.25,
+    stopTimeoutSeconds: 10, drainSeconds: 2, progressDeadlineSeconds: 30, command: ['sh', '-c', prepared],
+    volumeMounts: [{ name: 'data', mountPath: '/data' }], replicas: 3, ...more });
+  const volume = (color: string) => `two-${server}-batch-data-${color}-2`;
+  const dropMarker = (color: string) => sh(m, `docker volume inspect ${volume(color)} >/dev/null 2>&1 || exit 0
+docker run --rm -v ${volume(color)}:/data ${image} rm -f /data/slow /data/broken`);
+  const names = (color: string) => ['', '-2', '-3'].map(suffix => `two-${server}-batch-${color}${suffix}`);
+  // Container start times in seconds, by replica.
+  const startedAt = async (h: TestHost, color: string) =>
+    (await sh(h, names(color).map(n => `date -d "$(docker inspect -f '{{.State.StartedAt}}' ${n})" +%s.%N`).join('\n'))).trim().split('\n').map(Number);
+  const switchedAt = async () => Number(await sh(m, 'stat -c %.Y /opt/2server/edge/apps/batch.caddy'));
+  // The route, the serving colour and its containers. The parked colour is not
+  // compared: the next release removes it before it starts anything.
+  const batchState = async (serving: string) => [await sh(m, 'cat /opt/2server/edge/apps/batch.caddy /opt/2server/apps/batch/current'),
+    ...await Promise.all([m, w1].map(h => sh(h, `docker ps -a --format '{{.Names}} {{.State}}' | grep -- -batch-${serving} | sort || true`)))];
+  // Both ways a node starts replicas: the master's own rollout, and a placed one.
+  const rollouts = [
+    { label: 'master alone', slow: 'blue', broken: 'green', app: () => batch(), host: () => m,
+      mark: (color: string, mark: 'slow' | 'broken') => sh(m, `docker volume create --label io.2server.owner=${server} --label io.2server.app=batch ${volume(color)} >/dev/null
+docker run --rm -v ${volume(color)}:/data ${image} touch /data/${mark}`) },
+    { label: 'on a worker', slow: 'green', broken: 'blue', host: () => w1,
+      app: () => batch({ replicas: 1, volumeMounts: [], placement: { master: 1, 'worker-1': 3 } }),
+      mark: (_color: string, mark: 'slow' | 'broken') => sh(w1, `docker rm -f ticket >/dev/null 2>&1 || true
+docker run -d --name ticket --network edge ${image} nc -lk -p 9000 -e sh -c 'mkdir /tmp/1 2>/dev/null && exit; mkdir /tmp/2 2>/dev/null && echo ${mark}' >/dev/null`) },
+  ];
+
+  for (const { label, slow, broken, app: released, host, mark } of rollouts) {
+    test(`${label}: the second and third replica start together, and a slow one gets no traffic until it answers`, async () => {
+      await part(`${label} slow replica`, async () => {
+        await mark(slow, 'slow');
+        await deployApp(c, released());
+        const started = await startedAt(host(), slow);
+        // One after another, a later replica would have started after the slow one answered.
+        expect(Math.max(...started) - Math.min(...started)).toBeLessThan(10);
+        const late = Number(await sh(host(), `docker ps -q --filter name=-batch-${slow} | xargs docker inspect -f '{{.State.StartedAt}}' | sort | tail -1 | xargs -I@ date -d @ +%s.%N`));
+        expect(await switchedAt()).toBeGreaterThan(late + 10);
+        const [route] = await batchState(slow);
+        if (host() === m) for (const name of names(slow)) expect(route).toContain(`${name}:8080`);
+        else expect(route!.match(/10\.213\.0\.2:\d+/g)).toHaveLength(3);
+        for (const name of names(slow)) expect(await sh(host(), `docker exec ${name} wget -qO- http://127.0.0.1:8080/`)).toBe('ok\n');
+        await dropMarker(slow);
+      });
+    }, 600_000);
+
+    test(`${label}: one broken replica of three changes no traffic and leaves no candidate`, async () => {
+      await part(`${label} broken replica`, async () => {
+        await mark(broken, 'broken');
+        const before = await batchState(slow), began = performance.now();
+        const error = await deployApp(c, released()).then(() => undefined, (e: Error & { code?: string }) => e);
+        expect(error?.code).toBe('E_ROLLOUT_UNHEALTHY');
+        // One candidate is reported: the broken one.
+        expect(error!.message.match(/container running/g)).toHaveLength(1);
+        expect(error!.message).toContain('broken replica');
+        // Its own 30 s deadline, not one after another.
+        expect(performance.now() - began).toBeLessThan(75_000);
+        expect(await batchState(slow)).toEqual(before);
+        for (const h of [m, w1]) expect(await sh(h, `docker ps -a --format '{{.Names}}'`)).not.toContain(`-batch-${broken}`);
+        await dropMarker(broken);
+      });
+    }, 600_000);
+  }
+
+  test('the batch App is retired', async () => {
+    await retireApp(c, rollouts[1]!.app());
+    for (const h of [m, w1]) expect(await sh(h, `docker ps -a --format '{{.Names}}'`)).not.toContain('-batch-');
+  }, 600_000);
+
+  test('a worker App on the master stops every old replica before it starts a new one', async () => {
+    await part('worker order', async () => {
+      const job = appSchema.parse({ name: 'order', kind: 'worker', image, port: 8080, memoryMb: 64, cpus: 0.25, stopTimeoutSeconds: 10,
+        replicas: 3, command: ['sleep', '3600'], healthCheck: { command: ['true'], intervalSeconds: 2 } });
+      const at = async (field: string, color: string) => (await sh(m, ['', '-2', '-3'].map(suffix =>
+        `date -d "$(docker inspect -f '{{.State.${field}}}' two-${server}-order-${color}${suffix})" +%s.%N`).join('\n'))).trim().split('\n').map(Number);
+      await deployApp(c, job);
+      await deployApp(c, job);
+      expect(Math.max(...await at('FinishedAt', 'blue'))).toBeLessThan(Math.min(...await at('StartedAt', 'green')));
+      await retireApp(c, job);
+    });
+  }, 600_000);
+
   test('AC6 a worker that dies leaves traffic on the others', async () => {
     await part('dead worker', async () => {
       const stop = await visit('dead');
@@ -273,11 +360,39 @@ docker network create edge >/dev/null`);
       await Bun.sleep(9000);
       expect(await answering()).toEqual({ containers: 2, versions: ['v1'] });
     });
+    // `isolated` while the parked release still has worker replicas takes the placed
+    // rollout and rollback, with the network steps inside them.
+    await part('isolated on the master', async () => {
+      const isolated = app('v6', { placement: { master: 1 }, isolated: true });
+      const alone = async () => {
+        const [version, container, , pong] = (await get()).split(' ');
+        expect(`${version} ${pong ?? ''}`).toBe('v6 '); // the cluster address is closed to it
+        const name = `two-${server}-api-${await current()}`;
+        expect(Object.keys(JSON.parse(await sh(m, `docker inspect -f '{{json .NetworkSettings.Networks}}' ${name}`)))).toEqual([`two-${server}-api-net`]);
+        expect(container).toBeTruthy();
+      };
+      await deployApp(c, isolated);
+      await Bun.sleep(9000);
+      await alone();
+      const prior = await rollbackApp(c, isolated);
+      await Bun.sleep(9000);
+      expect(await answering()).toEqual({ containers: 2, versions: ['v1'] });
+      expect((await rollbackApp(c, prior)).isolated).toBe(true);
+      await Bun.sleep(9000);
+      await alone();
+      // Back to the worker release, where the rest of this test starts from.
+      await rollbackApp(c, isolated);
+      await Bun.sleep(9000);
+      expect(await answering()).toEqual({ containers: 2, versions: ['v1'] });
+    });
     await part('master only', async () => {
       await deployApp(c, app('v5', { placement: { master: 1 } }));
       await Bun.sleep(9000);
       expect(await answering()).toEqual({ containers: 1, versions: ['v5'] });
       expect((await running(w2)).filter(n => n.includes('-api-'))).toEqual([]);
+      // Neither colour has worker replicas any more, so no port stays reserved.
+      await deployApp(c, app('v5', { placement: { master: 1 } }));
+      expect((await sh(m, 'cat /opt/2server/apps/ports.json')).trim()).toBe('{}');
       await installDomains({ ...c, domains: [] }, {});
       await retireApp({ ...c, domains: [] }, app('v5', { placement: { master: 1 } }));
       for (const h of [m, w2]) expect(await sh(h, `docker ps -a --format '{{.Names}}'`)).not.toContain('-api-');

@@ -41,6 +41,9 @@ export const domainSchema = z
     // DNS records are adopted only with an explicit manifest decision.
     adoptDns: z.boolean().default(false),
     requireAuth: z.boolean().default(false),
+    // Authenticated Origin Pulls: the origin refuses a connection that does not
+    // present this server's client certificate, which Cloudflare holds.
+    originPull: z.boolean().optional(),
     certificate: z
       .object({
         scope: z.enum(["hosts", "zone"]).default("hosts"),
@@ -76,6 +79,12 @@ export const domainSchema = z
         code: "custom",
         message: "Proxy cache presets have fixed path boundaries",
       });
+  })
+  // Written only when used: an older CLI refuses the field.
+  .overwrite((d) => {
+    if (d.originPull !== false) return d;
+    const { originPull, ...rest } = d;
+    return rest;
   });
 export type Domain = z.infer<typeof domainSchema>;
 

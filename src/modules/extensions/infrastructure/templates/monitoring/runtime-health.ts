@@ -15,12 +15,13 @@ tmp=$(mktemp /opt/2server/metrics/.runtime.XXXXXX)
 trap 'rm -f "$tmp"' EXIT
 seen="|"
 inspect_format='{"name":{{json .Name}},"state":{{json .State}},"restarts":{{.RestartCount}},"owner":{{json (index .Config.Labels "io.2server.owner")}},"networks":{{json .NetworkSettings.Networks}}}'
-# One record per container: name, owner, running, healthy, restarts, OOM, edge IP.
+# One record per container: name, owner, running, healthy, restarts, OOM, edge IP
+# (an isolated App has its own network instead).
 inspect_fields='[(.name // "" | ltrimstr("/")), (.owner // ""),
   (if .state.Running then 1 else 0 end),
   (if .state.Running and ((.state.Health.Status // "healthy") == "healthy") then 1 else 0 end),
   .restarts, (if .state.OOMKilled then 1 else 0 end),
-  (.networks[$network].IPAddress // "")] | map(tostring) | join("\\u001f")'
+  (.networks[$network].IPAddress // ([.networks | to_entries[] | select(.key | startswith($own_network) and endswith("-net")) | .value.IPAddress][0]) // "")] | map(tostring) | join("\\u001f")'
 # Inspect every container in one Docker call and one jq pass. Each jq or Docker
 # CLI start costs tens of milliseconds of CPU, and several per container every
 # minute made this collector one of the busiest processes on a small host. A
@@ -31,7 +32,7 @@ if names=$(timeout 10 docker ps -a --format '{{.Names}}' 2>/dev/null) && [ -n "$
   while IFS= read -r rec; do
     key="\${rec%%$'\\x1f'*}"
     if [ -n "$key" ]; then inspected["$key"]="$rec"; fi
-  done < <(timeout 20 docker inspect -f "$inspect_format" $names 2>/dev/null | jq -r --arg network '${c.edge.network}' "$inspect_fields" 2>/dev/null || true)
+  done < <(timeout 20 docker inspect -f "$inspect_format" $names 2>/dev/null | jq -r --arg network '${c.edge.network}' --arg own_network 'two-${c.name}-' "$inspect_fields" 2>/dev/null || true)
 fi
 probe() {
   local n="$1" owned="\${2:-yes}" rec="" running=0 healthy=0 restarts=0 oom=0 ip="" code
@@ -41,7 +42,7 @@ probe() {
   if [ -n "\${inspected[$n]+x}" ]; then
     rec="\${inspected[$n]}"
   else
-    rec=$(timeout 5 docker inspect -f "$inspect_format" "$n" 2>/dev/null | jq -r --arg network '${c.edge.network}' "$inspect_fields" 2>/dev/null) || rec=""
+    rec=$(timeout 5 docker inspect -f "$inspect_format" "$n" 2>/dev/null | jq -r --arg network '${c.edge.network}' --arg own_network 'two-${c.name}-' "$inspect_fields" 2>/dev/null) || rec=""
   fi
   if [ -n "$rec" ]; then
     IFS=$'\\x1f' read -r _name owner r_running r_healthy r_restarts r_oom r_ip <<< "$rec"

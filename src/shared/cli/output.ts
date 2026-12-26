@@ -15,6 +15,8 @@ let json = false, server: string | undefined, revision: string | undefined;
 let toStdout: ((line: string) => void) | undefined;
 let data: unknown, emitted = false;
 const captured: string[] = [], warnings: string[] = [];
+// Fields that go beside what a command printed.
+let beside: Record<string, unknown> | undefined;
 const write = (line: string) => (toStdout ?? console.log)(line);
 
 export function setJson(on: boolean): void { json = on; }
@@ -32,6 +34,8 @@ export function report(value: unknown): void {
   data = plain(data) && plain(value) ? {...data, ...value} : value;
 }
 
+export function annotate(fields: Record<string, unknown>): void { beside = {...beside, ...fields}; }
+
 export function reportDefault(value: unknown): void {
   if (data === undefined) data = value;
 }
@@ -40,7 +44,7 @@ export function reportDefault(value: unknown): void {
 // `data.output`. Returns the restore.
 export function captureProse(): () => void {
   const {log, info, warn} = console;
-  data = undefined; emitted = false; captured.length = 0; warnings.length = 0;
+  data = undefined; beside = undefined; emitted = false; captured.length = 0; warnings.length = 0;
   toStdout = line => log(line);
   const prose = (...parts: unknown[]) => { const line = parts.map(String).join(' '); captured.push(line); console.error(line); };
   console.log = prose;
@@ -57,14 +61,16 @@ export function emit(result: CommandResult): void {
     data: result.data ?? null, warnings: [...warnings, ...result.warnings ?? []]}));
 }
 
-function capturedOutput(): unknown {
+function capturedOutput(): {output: unknown} | null {
   const text = captured.join('\n').trim();
   if (!text) return null;
   try { return {output: JSON.parse(text)}; } catch { return {output: text}; }
 }
 // The envelope of a command that printed instead of returning a result.
 export function emitReported(command: string): void {
-  if (json && !emitted) emit({command, data: data ?? capturedOutput(), lines: []});
+  if (!json || emitted) return;
+  const printed = beside ? {output: '', ...capturedOutput(), ...beside} : capturedOutput();
+  emit({command, data: data ?? printed, lines: []});
 }
 
 export function emitError(command: string, error: unknown): ExitCode {

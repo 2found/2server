@@ -10,6 +10,8 @@ import type { Extension } from "../domain/types";
 import { vmSecret } from "../../../shared/infrastructure/vm-secrets";
 import { instanceSecret } from './instance';
 import { openSatellites,removeSatellites } from './satellites';
+import { extensionRetention } from "../../control/infrastructure/retention";
+import { reattachNetworks } from "../../../shared/infrastructure/app-networks";
 
 // Shared lifecycle engine for stateful extensions (persistent data, one
 // container per app): versioned release bundles, ownership checks, compose
@@ -218,17 +220,20 @@ ${rolloutDiagnoseScript(container, composeLog, diagnostic)}
 rollback() {
   if [ "$service_changed" = true ]; then docker rm -f ${quote(container)} >/dev/null 2>&1 || true; fi
   if [ -n "$old" ]; then docker compose -p ${quote(container)} -f "$old/compose.json" up -d --remove-orphans --wait --wait-timeout 150 >/dev/null 2>&1 || true; fi
+  ${reattachNetworks}
 }
 trap 'diagnose; rollback' ERR
 ${migrateServiceAlias(c, ext)}
 # --remove-orphans: a sidecar the new release no longer declares stops with it.
 docker compose -p ${quote(container)} -f ${quote(release + "/compose.json")} up -d --remove-orphans --wait --wait-timeout 150 >/dev/null 2>${quote(composeLog)}
+${reattachNetworks}
 ${hooks.verify?.(c) ?? ""}
 rm -f current.next ${quote(composeLog)} ${quote(diagnostic)}
 ln -s ${quote(release)} current.next
 mv -Tf current.next current
 rm -f retired
 trap - ERR
+${extensionRetention(extensionRoot(ext.name))}
 ${hooks.postInstall?.(c) ?? ""}
 `,
     );
@@ -261,7 +266,8 @@ if [ -f ${extensionRoot(ext.name)}/current/compose.json ]; then
 fi
 mkdir -p ${extensionRoot(ext.name)}
 touch ${extensionRoot(ext.name)}/retired
-# Retain data, secrets, backups and release bundles for recovery.
+# Retain data, secrets, backups and the latest release bundles for recovery.
+${extensionRetention(extensionRoot(ext.name))}
 `,
   );
   // Last: a removal that the master refuses must not have deleted their data.

@@ -323,3 +323,47 @@ docker('real Caddy: on, deploy a domain, off; every method gets 503 and TLS stay
     await run(['docker','network','rm',id]).catch(()=>{});
   }
 }, 180000);
+
+// Curl answers per host: `bad*` gets 502. It logs argv and stdin apart, and how
+// many probes were in flight when each began.
+async function originHost(hosts:string[]) {
+  const c = configSchema.parse({version:1,name:'prod',ssh:{kind:'ssh',host:'192.0.2.10',user:'operator'},edge:{mode:'managed'},
+    domains:[domain('web',hosts),{...domain('admin',['admin.example.com']),requireAuth:true}]});
+  const edge = await host(c), bin = join(edge.dir,'bin'), log = (name:string) => join(edge.dir,name);
+  await mkdir(log('running'));
+  await writeFile(join(bin,'docker'),`#!/bin/bash\ncase "$1 $2" in 'inspect -f') echo 172.18.0.9;; 'network inspect') echo false;; 'run --rm') exec curl "$@";; esac\n`); // a slow machine takes the docker run path
+  await writeFile(join(bin,'curl'),`#!/bin/bash
+url="\${@: -1}"; echo "$*" >> '${log('argv')}'
+auth=''; case "$*" in *'--config -'*) auth="$(cat)"; printf '%s\\n' "$auth" >> '${log('stdin')}';; esac
+mkdir '${log('running')}'/$$; ls '${log('running')}' | wc -l >> '${log('peak')}'; sleep 0.2; rmdir '${log('running')}'/$$
+case "$url" in https://bad*) echo 502;; https://admin*) if [ -n "$auth" ]; then echo 200; else echo 401; fi;; *) echo 200;; esac
+`);
+  const ssh = await readFile(join(bin,'ssh'),'utf8');
+  await writeFile(join(bin,'ssh'),ssh.replace('\n',`\necho call >> '${log('ssh.log')}'\n`));
+  const lines = async (name:string) => existsSync(log(name)) ? (await readFile(log(name),'utf8')).trim().split('\n') : [];
+  return {c,lines};
+}
+const auth = {admin:{username:'admin',password:'hunter2-origin',passwordHash:'unused'}};
+
+shell('the origin check asks every host in one SSH session, four at a time, with the credential on stdin only', async () => {
+  const hosts = ['a','b','c','d','e','f'].map(h => `${h}.example.com`), edge = await originHost(hosts);
+  await verifyOrigin(edge.c,auth);
+  expect(await edge.lines('ssh.log')).toHaveLength(1);
+  const argv = await edge.lines('argv'), header = 'Authorization: Basic ' + Buffer.from('admin:hunter2-origin').toString('base64');
+  // Six open hosts, then the protected one without and with its credential.
+  expect(argv).toHaveLength(8);
+  const peak = Math.max(...(await edge.lines('peak')).map(Number));
+  expect(peak).toBeGreaterThan(1);
+  expect(peak).toBeLessThanOrEqual(4);
+  expect(argv.join('\n')).not.toContain(header.split(' ').at(-1)!);
+  expect(await edge.lines('stdin')).toEqual([`header = "${header}"`]);
+}, 30000);
+
+shell('the first failing host of the manifest is the error, and a missing credential probes nothing', async () => {
+  const edge = await originHost(['a.example.com','bad1.example.com','c.example.com','d.example.com','bad2.example.com']);
+  const error = await verifyOrigin(edge.c,auth).then(() => undefined, (e:Error & {code?:string}) => e);
+  expect(error).toMatchObject({code:'E_FAILED',message:'ssh failed (exit 1):\norigin answered 502, expected 2xx|3xx'});
+  expect(JSON.stringify(error)).not.toContain('hunter2');
+  await expect(verifyOrigin(edge.c)).rejects.toMatchObject({code:'E_MISSING_SECRET'});
+  expect(await edge.lines('ssh.log')).toHaveLength(1);
+}, 30000);

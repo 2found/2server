@@ -11,7 +11,7 @@ import type { ClusterNode } from '../domain/schema';
 import { cleanScript,forgetNodeScript,script } from '../infrastructure/host';
 import { onHost,unsavedKey } from './access';
 import { baselineService,joinHost,network,peer,planJoin,type NodeHost } from './join';
-import { changeCluster,commitCluster,openMaster,type Master } from './master';
+import { changeCluster,commitCluster,openMaster,started,type Master } from './master';
 import { findNode,nodeGuard } from './access';
 import { nodeStatuses } from './nodes';
 import { clusterOperations as ops } from './operations';
@@ -132,9 +132,10 @@ export async function removeNode(o: RemoveOptions): Promise<CommandResult> {
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
-  return changeCluster(o.ssh, 'node remove', async m => {
+  return changeCluster(o.ssh, 'node remove', o.name, async m => {
     const {node, apps, parked} = await planRemove(m, o), c = m.host;
     if (!o.lost) await reach(c, node);
+    started(m);
     await moveApps(apps, async a => {
       await ops.relocateReplicas(c, a, node, undefined, {lost: o.lost});
       progress(`${a.name.padEnd(9)}traffic no longer goes to ${o.name}`);
@@ -182,8 +183,9 @@ export async function replaceNode(o: ReplaceOptions): Promise<CommandResult> {
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
-  return changeCluster(o.ssh, 'node replace', async m => {
+  return changeCluster(o.ssh, 'node replace', o.name, async m => {
     const {old, join, apps, parked} = await planReplace(m, o), c = m.host;
+    started(m);
     const joined = await joinHost(m, join, c.cluster!.nodes);
     progress(`host     ${join.node.endpoint} ready, linked as ${join.node.address}`);
     const nodes = c.cluster!.nodes.map(n => n.name === o.name ? joined.node : n);

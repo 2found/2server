@@ -1,5 +1,8 @@
 import { CliError } from '../../../shared/domain/errors';
 import { type DoctorReport, reportSchema } from '../domain/doctor';
+import { networkLinkCheck } from './doctor-network';
+import { originPullCheck } from './doctor-origin-pull';
+import { retentionChecks } from './doctor-retention';
 import { hardenedChecks, securityAuditScript } from './hardening';
 
 // The one program that looks at a server and decides what is wrong: `2srv doctor`
@@ -539,7 +542,8 @@ def read_apps(ctx):
         elif down(ctx, facts, record):
             problem('app-down', subject, '%s %s' % (name, down(ctx, facts, record)), fix, gone)
         elif facts['port'] and record['health'] != 'starting':
-            address = ((record['networks'] or {}).get(network) or {}).get('IPAddress') or ''
+            nets = record['networks'] or {}  # an isolated App has a network of its own
+            address = (nets.get(network) or nets.get('two-%s-%s-net' % (ctx.server.get('name'), app)) or {}).get('IPAddress') or ''
             asked.append(('http://%s:%s%s' % (address, facts['port'], facts['path']), subject,
                           '%s does not answer %s with 2xx' % (name, facts['path']), fix, [('AppNotReady', {'container': name})]))
     for app, color, spec, node, address, ports in placed_replicas(ctx):
@@ -618,13 +622,18 @@ def probe(now=None):
             'findings': [{key: f[key] for key in REPORTED if key in f} for f in findings], 'unchecked': ctx.missed}
 `;
 
-// Python that defines probe(), context() and the checks; runs nothing.
-export function doctorSource(checks: string[]): string {
+// Python that defines probe(), context() and the checks; runs nothing. `weekly`
+// leaves out what does not fit into the script of the weekly message.
+export function doctorSource(checks: string[], {weekly = false} = {}): string {
   // JSON strings are Python strings: the audit and its --apply list stay single sourced.
   return [
     program(),
-    `AUDIT = ${JSON.stringify(securityAuditScript())}`,
+    // Without its comment lines: the weekly message has a size limit. It writes no file, so no line is data.
+    `AUDIT = ${JSON.stringify(securityAuditScript().replace(/^\s*#.*\n/gm, ''))}`,
     `HARDENED = re.compile(${JSON.stringify(hardenedChecks.source)})`,
+    retentionChecks,
+    originPullCheck,
+    ...(weekly ? [] : [networkLinkCheck]),
     ...checks,
   ].join('\n');
 }

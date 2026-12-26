@@ -6,7 +6,7 @@ import { sameMachine } from '../../server/domain/schema';
 import { masterAddress } from '../domain/placement';
 import { unsavedKey } from './access';
 import { baselineService,joinHost,planJoin,type JoinPlan,type NodeHost } from './join';
-import { changeCluster,commitCluster,openMaster,type Master } from './master';
+import { changeCluster,commitCluster,openMaster,started,type Master } from './master';
 
 export interface AddOptions { ssh: Config['ssh']; name: string; target: NodeHost; endpoint?: string; apply: boolean }
 
@@ -40,9 +40,10 @@ export async function addNode(o: AddOptions): Promise<CommandResult> {
       'Nothing changed. Pass --apply to run it.',
     ]};
   }
-  return changeCluster(o.ssh, 'node add', async m => {
+  return changeCluster(o.ssh, 'node add', o.name, async m => {
     const planned = await plan(m, o);
     const others = (m.host.cluster?.nodes ?? []).filter(n => n.name !== o.name);
+    started(m);
     const joined = await joinHost(m, planned.join, others);
     progress(`host     ${o.name} ready`);
     progress(`link     handshake with the master after ${joined.seconds}s`);

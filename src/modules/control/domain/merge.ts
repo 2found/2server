@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import type { Config } from '../../config/application/config';
+import { trimHistory } from './history';
 
 type SnapshotData = {config: Config; env: Record<string,string>; appSecrets?: Record<string,Record<string,string>>; state: Record<string,string>};
 // Merge resource records, never individual fields inside an app contract. A
@@ -22,9 +23,7 @@ export function mergeControl<T extends SnapshotData>(base:T, next:T, current:T):
   const state = records(base.state,next.state,current.state);
   // History retention is evaluated on the merged set, including records that
   // arrived after this session started.
-  const history = Object.keys(state).filter(path=>path.startsWith('deployments/'));
-  const time = (path:string) => {try {return Date.parse(JSON.parse(state[path]).appliedAt)||0;} catch {return 0;}};
-  for (const path of history.sort((a,b)=>time(b)-time(a)||a.localeCompare(b)).slice(20)) delete state[path];
+  trimHistory(state);
   return {...next,
     config: {...records(bc,nc,cc), apps:Object.values(records(byName(ba),byName(na),byName(ca))), domains:Object.values(records(byName(bd),byName(nd),byName(cd)))} as Config,
     env: records(base.env,next.env,current.env),

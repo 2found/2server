@@ -5,6 +5,7 @@ import { bindWorkload } from '../src/modules/apps/application/bind-workload';
 import { placedApps, placedLogs, placedOperations, relocateReplicas, retirePlaced, rollbackPlaced, rolloutPlaced, usesNodes } from '../src/modules/apps/application/placed';
 import { appResource } from '../src/modules/apps/cli/resource';
 import { appSchema, type App } from '../src/modules/apps/domain/schema';
+import { allocatePortsScript } from '../src/modules/apps/infrastructure/placed-scripts';
 import { upstreamSnippet } from '../src/modules/apps/infrastructure/runtime';
 import { clusterSchema } from '../src/modules/cluster/domain/schema';
 import { configSchema, type Config } from '../src/modules/config/application/config';
@@ -124,6 +125,24 @@ describe('rollout', () => {
     expect(lines).toContain('worker-1  candidate ready, reachable from the master');
     expect(log.mock.calls.at(-1)![0]).toBe('App deployed: api (4 replicas: master 1, worker-1 1, worker-2 2)');
     log.mockRestore();
+  });
+  test('a release without worker replicas gives back the ports its colour held', async () => {
+    state = serving();
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    await rolloutPlaced(config(), app({ placement: { master: 1 } }));
+    log.mockRestore();
+    expect(of('ports')).toHaveLength(1);
+    // The same filter on a real file: only this colour goes, then the App with its last one.
+    const held = { api: { blue: { 'worker-1': [21000] }, green: { 'worker-1': [21001] } }, web: { blue: { 'worker-2': [21002] } } };
+    const after = async (file: object, color: 'blue' | 'green') => {
+      const filter = allocatePortsScript(app(), color, {}).match(/--argjson nodes "\$nodes" '([^']*)'/)![1]!;
+      const p = Bun.spawn(['jq', '-c', '--arg', 'app', 'api', '--arg', 'color', color, '--argjson', 'nodes', '{}', filter], { stdin: new Blob([JSON.stringify(file)]), stdout: 'pipe' });
+      return JSON.parse(await new Response(p.stdout).text());
+    };
+    const once = await after(held, 'green');
+    expect(once).toEqual({ api: { blue: held.api.blue }, web: held.web });
+    expect(await after(once, 'blue')).toEqual({ web: held.web });
+    expect(await after({}, 'blue')).toEqual({});
   });
   test('a node that does not answer changes nothing', async () => {
     answers = call => { if (call.host === 'w2') throw new Error('ssh failed (exit 255)'); return undefined; };
@@ -302,6 +321,8 @@ describe('afterwards', () => {
     answers = call => { if (call.kind !== 'logs') return undefined; if (call.host === 'w2') throw new Error('gone'); return `from ${call.host}\n`; };
     const all = await placedLogs(config(), app(), 10);
     expect(all).toContain('from master\nfrom w1\n== worker-2 ==\nno logs');
+    await placedLogs(config(), app(), 10, undefined, ' --since 60s');
+    expect(of('logs').at(-1)!.script).toContain('docker logs --tail 10 --since 60s ');
     await expect(placedLogs(config(), app(), 10, 'worker-2')).rejects.toMatchObject({ code: 'E_NODE_UNREACHABLE' });
     await expect(placedLogs(config(), app(), 10, 'worker-9')).rejects.toMatchObject({ code: 'E_UNKNOWN_NODE' });
   });

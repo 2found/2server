@@ -12,7 +12,7 @@ import { controlCommand } from '../src/modules/control/cli/command';
 import { secretKeys,selectSecrets } from '../src/modules/control/domain/secrets';
 import { findConnection,saveConnection } from '../src/modules/control/infrastructure/files';
 import { controlLockScript } from '../src/modules/control/infrastructure/lock';
-import { operatorState } from '../src/shared/infrastructure/operator-state';
+import { operatorState,stateText } from '../src/shared/infrastructure/operator-state';
 import { run } from '../src/shared/infrastructure/process';
 
 const original = {...controlOperations};
@@ -89,7 +89,7 @@ describe('VM control state, real atomic filesystem scripts', () => {
       expect(saved.state['certificates/site/pair.json']).toContain('cert-state');
       expect(saved.revision).not.toBe(revision);
       await connectedCommand(['validate',...conn], async args => {
-        expect(await Bun.file(join(operatorState('control-test'),'certificates/site/pair.json')).text()).toContain('cert-state');
+        expect(await stateText(join(operatorState('control-test'),'certificates/site/pair.json'))).toContain('cert-state'); // a read keeps it in memory
         expect((await readConfig(args[1])).originIp).toBe('203.0.113.12');
       });
       expect((await stat(join(vm,'control'))).mode & 0o777).toBe(0o700);
@@ -210,8 +210,8 @@ ageTest('encrypted off-VM recovery round trip, wrong key and populated target re
   await controlCommand(['server','restore','-f',manifest,'--backup',archive,'--backup-identity',key,'--apply']);
   const restored = await snapshot();
   expect(restored.config).toEqual(before.config);
-  expect(restored.env).toEqual(before.env);
-  expect(restored.state).toEqual(before.state);
+  expect(restored.env).toEqual(before.env); expect(restored.state).toMatchObject(before.state); // and one record more:
+  expect(Object.keys(restored.state).filter(path => !(path in before.state)).map(path => JSON.parse(restored.state[path]!))).toMatchObject([{action: 'server restore', ok: true}]);
 });
 
 test('project connection is private, gitignored and discoverable from nested directories', async () => {

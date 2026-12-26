@@ -34,7 +34,7 @@ test('a healthy server has no finding, nothing unchecked and names every check',
   expect(unchecked(report)).toEqual([]);
   expect(found(report)).toEqual([]);
   expect(report).toMatchObject({ server: 'prod', healthy: true, checkedAt: '2026-12-26T00:00:00Z' });
-  expect(report.checked).toEqual(['host-baseline', 'updates', 'reboot', 'os-support', 'disk', 'certificates', 'apps', 'workers', 'backup']);
+  expect(report.checked).toEqual(['host-baseline', 'updates', 'reboot', 'os-support', 'disk', 'certificates', 'apps', 'workers', 'retention', 'lock', 'backup']);
   expect(parseDoctor(`some noise\n${stdout}`)).toEqual(report);
 }, slow);
 
@@ -45,7 +45,7 @@ test('absent parts are not checks', async () => {
   await vm.remove('vm/srv/extensions');
   const { report } = await vm.run();
   expect(unchecked(report)).toEqual([]);
-  expect(report.checked).toEqual(['host-baseline', 'updates', 'reboot', 'os-support', 'disk', 'apps']);
+  expect(report.checked).toEqual(['host-baseline', 'updates', 'reboot', 'os-support', 'disk', 'apps', 'retention', 'lock']);
 }, slow);
 
 test('the baseline names each failing check with a fix that would change it', async () => {
@@ -138,7 +138,7 @@ test('what the audit cannot look at is unchecked, and the other checks still rep
     'updates: pending updates could not be listed (apt-get)',
   ]);
   expect(report.healthy).toBe(false);
-  expect(report.checked).toEqual(['reboot', 'os-support', 'disk', 'certificates', 'apps', 'workers', 'backup']);
+  expect(report.checked).toEqual(['reboot', 'os-support', 'disk', 'certificates', 'apps', 'workers', 'retention', 'lock', 'backup']);
   expect(found(report)).toEqual(['critical disk-space /', 'info updates-stalled unattended-upgrades']);
 }, slow);
 
@@ -155,7 +155,7 @@ test('without docker, wg, openssl or metrics each check says so and none looks h
     'backup: no backup metrics for db',
   ]);
   expect(report).toMatchObject({ healthy: false, findings: [] });
-  expect(report.checked).toEqual(['updates', 'reboot', 'os-support', 'disk']);
+  expect(report.checked).toEqual(['updates', 'reboot', 'os-support', 'disk', 'retention', 'lock']);
 }, slow);
 
 test('a container that cannot be inspected is unchecked, not reported as down', async () => {
@@ -280,6 +280,22 @@ test('a service that does not answer its health path is not ready; a bundle that
   await vm.write('vm/srv/apps/web/blue.json', { name: 'web', kind: 'service', port: vm.port, replicas: 0 });
   await vm.setContainers(vm.containers.filter(c => !['two-prod-web-blue', 'two-prod-db'].includes(c.name)));
   expect(found((await vm.run({ only: ['apps'] })).report)).toEqual([]);
+}, slow);
+
+test('an isolated App is asked on its own network, and a missing link names the command', async () => {
+  const vm = await machine();
+  const own = { NetworkSettings: { Networks: { 'two-prod-web-net': { IPAddress: '127.0.0.1' } }, Ports: {} } };
+  await vm.setContainers(vm.containers.map(c => c.name === 'two-prod-web-blue' ? { ...c, extra: own } : c));
+  const links = (containers: string[]) => vm.write('vm/srv/security/networks.json', { 'two-prod-web-net': { app: 'web', containers } });
+  await links(['two-prod-web-blue']);
+  const healthy = (await vm.run({ only: ['apps', 'network-link'] })).report;
+  expect([found(healthy), healthy.checked]).toEqual([[], ['apps', 'network-link']]);
+  await links(['two-prod-db', 'gone']);
+  const { report } = await vm.run({ only: ['network-link'] });
+  expect(report.findings.map(f => [f.severity, f.subject, f.summary, f.fix])).toEqual([
+    ['critical', 'web (gone)', 'gone, which web connects to, does not exist', '2srv app web restart --apply'],
+    ['critical', 'web (two-prod-db)', 'two-prod-db is not attached to the network of web', '2srv app web restart --apply'],
+  ]);
 }, slow);
 
 test('a release that switches between the two reads is not reported', async () => {

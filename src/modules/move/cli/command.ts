@@ -1,6 +1,7 @@
 import { isIPv4 } from 'node:net';
 import type { CommandResult } from '../../../shared/cli/result';
 import { CliError } from '../../../shared/domain/errors';
+import { guard } from '../../../shared/infrastructure/interrupt';
 import { connectionLost } from '../../../shared/infrastructure/process';
 import { connectedSsh,connectionFlags,hostFile } from '../../cluster/cli/connection';
 import { finishMove } from '../application/finish';
@@ -53,6 +54,8 @@ export async function moveCommand(args: string[]): Promise<CommandResult> {
   // Exact names: a file name may hold a comma, so only a known prefix starts the next item.
   const discard = found['--discard']?.split(/,(?=(?:volume|path|container):)/);
   if (discard?.some(i => !/^(volume|path|container):./.test(i))) throw usage('--discard takes the items move finish lists, such as volume:NAME or path:/DIR');
+  // A move's lock is part of its journal: an interrupted run keeps it on purpose.
+  const drop = apply ? guard({next: () => '2srv server move status, then run the same server move command again to continue; server unlock does not release a move'}) : () => {};
   try {
     if (sub === 'status') return await moveStatus(await connectedSsh(found, usage));
     if (sub === 'rollback') return await rollbackMove(await connectedSsh(found, usage), {apply, discardSince: since});

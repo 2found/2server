@@ -1,4 +1,5 @@
 import { count,resourceContext } from "../../../shared/cli/resource-context";
+import { journalSince,printLog } from "../../../shared/infrastructure/logs";
 import { type Request } from "../../../shared/cli/resource-request";
 import { remote } from "../../../shared/infrastructure/process";
 import { nodeRows } from "../../cluster/domain/placement";
@@ -27,7 +28,7 @@ export async function serverResource(r: Request, c: Config, state: string, origi
     }
     if (verb === "logs") {
       const tail = count(options.tail ?? "100", 1, 10000, "--tail");
-      console.log(await remote(c, `journalctl -b --no-pager -n ${tail}`));
+      printLog(await remote(c, `journalctl -b --no-pager -n ${tail}${journalSince(options.since)}`), options);
       return;
     }
     if (verb === "reload") {

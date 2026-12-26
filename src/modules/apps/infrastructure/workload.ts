@@ -3,6 +3,7 @@ import { quotedMark } from '../../../shared/infrastructure/redact';
 import { type Config } from '../../config/application/config';
 import { type App } from '../domain/schema';
 import { containerHealth,instanceEnv,type Color } from "../domain/workload";
+import { appNetwork } from './isolation';
 
 export function desiredService(c:Config,a:App,color:Color,env:Record<string,string>) {
  const p=a.compose!;
@@ -35,7 +36,7 @@ fi`;
 export function containerRunScript(c:Config,a:App,o:{name:string;color:string;release:string;volumes:string;publish?:string[];envFile?:string;create?:boolean}):string {
   const root=`/opt/2server/apps/${a.name}`,health=a.healthCheck;
   const healthFlags=health?`--health-cmd ${quote(health.command.map(quote).join(' '))} --health-interval ${health.intervalSeconds}s --health-timeout ${health.timeoutSeconds}s --health-start-period ${health.startPeriodSeconds}s --health-retries ${health.failureThreshold}`:'';
-  return `docker ${o.create?'create':'run -d'} --name ${o.name} --restart unless-stopped --init --stop-timeout ${a.stopTimeoutSeconds} --network ${quote(c.edge.network)} ${(o.publish??[]).map(p=>`-p ${quote(p)} `).join('')}\
+  return `docker ${o.create?'create':'run -d'} --name ${o.name} --restart unless-stopped --init --stop-timeout ${a.stopTimeoutSeconds} --network ${quote(appNetwork(c,a))} ${(o.publish??[]).map(p=>`-p ${quote(p)} `).join('')}\
     --label io.2server.owner=${c.name} --label io.2server.app=${a.name} --label io.2server.generation=${o.color} \
     --label io.2server.cloud-metadata=${(a.labels['cloud-metadata']==='allow')?'allow':'deny'} \
     --memory ${a.memoryMb}m --cpus ${a.cpus} --pids-limit 256 --security-opt no-new-privileges:true --cap-drop ALL \

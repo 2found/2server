@@ -20,6 +20,7 @@ operational evidence belong to the repository using 2server.
 | App, Domain and Zone fields, secrets, bindings, migrations, private registries | [Source configuration](source-config.md) |
 | Exit codes, `--json`, error codes, releases from CI | [CLI contract](cli-contract.md) |
 | Concurrent releases and interrupted work | [Locking](locking.md) |
+| A key for an agent or CI that only reads | [Read-only access](read-only-access.md) |
 | Show a maintenance page | [Maintenance](maintenance.md) |
 | **Check** | |
 | What is wrong on a server, how to fix it, update Docker safely, the weekly message | [Doctor](doctor.md) |

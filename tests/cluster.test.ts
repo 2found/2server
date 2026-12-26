@@ -29,6 +29,8 @@ let hosts: Record<string, Host>, snapshot: Snapshot, log: string[], peers: Recor
 let lostFlags: boolean[];
 let handshake: boolean, ages: Record<string, number | undefined>, failApp: string | undefined, dir: string;
 let commits: Snapshot[], records: AppRecord[];
+// History records of node changes that failed before their save.
+let failed: { action: string; ok: boolean }[];
 
 const hostOf = (c: Config) => /root@([0-9.]+)/.exec(sshArgs(c, 'true').join(' '))![1]!;
 const freshHost = (): Host => ({ facts: { os: 'debian-13', osName: 'Debian 13', owner: '', node: '', control: '' }, running: [] });
@@ -59,6 +61,7 @@ function fakes() {
     linkStatus: async () => Object.entries(ages).map(([address, secondsAgo]) => ({ address, publicKey: key(address), secondsAgo })),
     removeLink: async (c: Config) => { log.push(`unlink ${hostOf(c)}`); },
     acquire: async () => { log.push('lock'); return ''; },
+    appendHistory: async (_c: Config, _token: string, record: { action: string; ok: boolean }) => { failed.push(record); },
     release: async () => { log.push('unlock'); },
     fetchSnapshot: async () => structuredClone(snapshot),
     commitSnapshot: async (_c: Config, _base: Snapshot, next: Snapshot) => {
@@ -107,7 +110,7 @@ beforeEach(async () => {
   dir ??= await mkdtemp(join(tmpdir(), '2server-cluster-test-'));
   hosts = { [master]: freshHost(), [one]: freshHost(), [two]: freshHost(), [three]: freshHost() };
   snapshot = { version: 1, revision: crypto.randomUUID(), config: configSchema.parse(base()), env: {}, state: {} };
-  [log, peers, ages, handshake, failApp, commits, records, lostFlags] = [[], {}, {}, true, undefined, [], [], []];
+  [log, peers, ages, handshake, failApp, commits, records, lostFlags, failed] = [[], {}, {}, true, undefined, [], [], [], []];
   fakes();
 });
 afterAll(async () => {
@@ -129,6 +132,16 @@ describe('node add', () => {
     ]);
     expect(log).toEqual([]);
     expect(JSON.stringify(result)).not.toContain('c2VjcmV0');
+  });
+
+  test('the change and a failure after it began each have one history record', async () => {
+    handshake = false;
+    await failure(cli('add', 'worker-1', '--to', await hostFile(one), '--apply'));
+    expect(failed).toEqual([expect.objectContaining({ action: 'node add', resource: 'node/worker-1', ok: false, code: 'E_LINK_DOWN' })]);
+    handshake = true;
+    await cli('add', 'worker-1', '--to', await hostFile(one), '--apply');
+    expect(Object.values(commits[0]!.state).map(text => JSON.parse(text))).toEqual([expect.objectContaining({ action: 'node add', resource: 'node/worker-1', ok: true })]);
+    expect(failed).toHaveLength(1);
   });
 
   test('links the host and commits the cluster last', async () => {
@@ -385,6 +398,8 @@ describe('node replace', () => {
     failApp = 'api';
     await failure(cli('replace', 'worker-1', '--to', await hostFile(three), '--apply'));
     expect(commits).toEqual([]);
+    // The refusal changed nothing and has no record; the failed App start has one.
+    expect(failed).toEqual([expect.objectContaining({ action: 'node replace', ok: false })]);
   });
 });
 

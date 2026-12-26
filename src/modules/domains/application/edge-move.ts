@@ -15,7 +15,7 @@ export interface VmContainer {
 export interface EdgeFacts {
   sites?: string[];                                // Domains published in the managed release
   override?: string;
-  networks?: {name: string; driver: string; project: string}[];
+  networks?: {name: string; driver: string; project: string; app?: string}[];  // `app`: an isolated App's own
   composeChecks?: {dir: string; envFiles?: string[]; unreadable?: boolean; outside?: boolean}[];
   stale?: string[];                                // containers whose image tag has since moved
   logFiles?: string[];                             // files Caddy writes its logs to
@@ -99,7 +99,9 @@ export function existingEdge(c: Config, containers: VmContainer[], facts: EdgeFa
         'Log to stderr (output stderr), reload Caddy, then rerun');
 
   const external: string[] = [];
-  const member = (x: VmContainer): EdgeMember => ({name: x.name, restart: x.restart ?? 'no', networks: (x.networks ?? []).filter(n => !builtin.includes(n))});
+  // The networks of isolated Apps are made again by the Apps themselves.
+  const appNetworks = (facts.networks ?? []).filter(n => n.app).map(n => n.name);
+  const member = (x: VmContainer): EdgeMember => ({name: x.name, restart: x.restart ?? 'no', networks: (x.networks ?? []).filter(n => !builtin.includes(n) && !appNetworks.includes(n))});
   for (const name of unique(running.flatMap(x => member(x).networks))) {
     const network = facts.networks?.find(n => n.name === name);
     if (network && network.project !== project) {

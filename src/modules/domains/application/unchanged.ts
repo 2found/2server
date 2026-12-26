@@ -4,12 +4,15 @@ import { extensionAuth } from "../../extensions/application/deploy";
 import { withExtensionDomains } from "../../extensions/application/registry";
 import type { AuthMap } from "../../extensions/domain/types";
 import type { Domain } from "../domain/schema";
+import { trustsOnlyCurrent,type PullState } from "../domain/origin-pull";
 import { storedCertificate } from "../infrastructure/certificates";
-import { inspectDomains,policiesCurrent,requireCloudflareToken } from "../infrastructure/cloudflare";
+import { Cloudflare,inspectDomains,policiesCurrent,requireCloudflareToken } from "../infrastructure/cloudflare";
 import { readEdgeDigests,verifyOrigin } from "../infrastructure/edge";
 import { resolveOrigin } from "../infrastructure/origin";
+import { loadPull,usable } from "../infrastructure/origin-pull-pki";
 import { renderSite } from "../infrastructure/render";
 import { verifyPublic } from "../infrastructure/verify";
+import { associationsStale } from "./origin-pull";
 import { cloudflareClient } from "./reconcile";
 
 // An app deploy re-applies its domains every time. When every write that phase
@@ -24,6 +27,9 @@ export const unchangedOperations = {
   },
   auth: (c: Config, state: string) => extensionAuth(c, state, false),
   verifyOrigin,
+  readPull: loadPull,
+  associations: (c: Config, plans: Awaited<ReturnType<typeof inspectDomains>>, pulls: Record<string, PullState>) =>
+    associationsStale(new Cloudflare(requireCloudflareToken(c.cloudflare.originTokenEnv)), plans, pulls),
   verifyPublic: (c: Config, auth: AuthMap) => verifyPublic(c, undefined, undefined, undefined, auth),
 };
 const sha256 = (value: string) => createHash("sha256").update(value).digest("hex");
@@ -55,6 +61,13 @@ export async function domainChanges(
       if (!pair) return { reason: `${d.name} certificate needs issuing or renewal` };
       pairs[d.name] = pair;
     }
+    const pulls: Record<string, PullState> = {};
+    for (const d of domains) {
+      const pull = await ops.readPull(state, d.zone);
+      if (d.originPull && (!pull || pull.next || !usable(pull.current, Date.now())))
+        return { reason: `${d.name} origin-pull certificate needs issuing or renewal` };
+      if (pull) pulls[d.name] = pull;
+    }
     const full = withExtensionDomains(c);
     const auth = await ops.auth(full, state);
     const expected: Record<string, string> = {};
@@ -64,13 +77,28 @@ export async function domainChanges(
       expected[`sites/${d.name}.caddy`] = sha256(renderSite(d, auth[d.name]));
       expected[`tls/${d.name}/cert.pem`] = sha256(pair.cert);
       expected[`tls/${d.name}/key.pem`] = sha256(pair.key);
+      if (d.originPull) {
+        expected[`tls/${d.name}/client.pem`] = sha256(pulls[d.name]!.current.cert);
+        expected[`tls/${d.name}/client-key.pem`] = sha256(pulls[d.name]!.current.key);
+      }
     }
-    const edge = await ops.readEdge(c, domains.map((d) => d.name));
+    const edge = await ops.readEdge(c, domains.map((d) => d.name), domains.filter((d) => d.originPull).map((d) => d.name));
     for (const [file, digest] of Object.entries(expected))
       if (edge.digests[file] !== digest) return { reason: `edge ${file} differs` };
     for (const d of domains)
       if (d.hosts.some((h) => !edge.hosts.includes(h))) return { reason: `${d.name} hosts not published on the edge` };
-    for (const p of await ops.inspect(full, domains)) {
+    // A replaced CA stays trusted for a while, then the next apply drops it.
+    for (const d of domains) {
+      const pull = pulls[d.name];
+      if (d.originPull && trustsOnlyCurrent(pull!, Date.now()) && edge.digests[`tls/${d.name}/client-ca.pem`] !== sha256(pull!.current.ca))
+        return { reason: `${d.name} still trusts a replaced origin-pull CA` };
+    }
+    const plans = await ops.inspect(full, domains);
+    if (Object.keys(pulls).length) {
+      const stale = await ops.associations(full, plans, pulls);
+      if (stale) return { reason: stale };
+    }
+    for (const p of plans) {
       if (p.dns.some((r) => r.change)) return { reason: `${p.domain.name} DNS needs an update` };
       if (p.sslChange) return { reason: `${p.domain.zone} SSL mode needs strict` };
       if (!policiesCurrent(p)) return { reason: `${p.domain.name} cache rules need an update` };

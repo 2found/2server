@@ -1,5 +1,6 @@
 import { hostname } from "../../../../../shared/domain/schema";
 import { quote,remote } from "../../../../../shared/infrastructure/process";
+import { reattachNetworks } from "../../../../../shared/infrastructure/app-networks";
 import type { Config } from "../../../../config/application/config";
 import { cloudflareClient } from "../../../../domains/application/reconcile";
 import { retireDomain } from "../../../../domains/application/retire";
@@ -19,6 +20,7 @@ import { runtimeAlertRules,runtimeHealthFiles,runtimeHealthInstall } from "./run
 import { securityAlertRules,securityPostureFiles,securityPostureInstall,securityPostureRemove } from "./security-posture";
 import { monitoringNameFor } from './settings';
 import { alertmanagerConfig,hasAlertReceivers } from "./webhooks";
+import { copiedReleaseRetention,rollbackCopyRetention } from "../../../../control/infrastructure/retention";
 
 import {
 monitoringAuth,
@@ -109,6 +111,7 @@ restore() {
   done
   if [ -f "$backup/compose.json" ]; then
     docker compose -p ${c.instance?extensionProject(c,"monitoring"):"two-server-monitoring"} -f "$root/compose.json" up -d --force-recreate --wait --wait-timeout 120 >/dev/null 2>&1 || echo 'Monitoring rollback failed; inspect retained private rollback directory' >&2
+    ${reattachNetworks}
   fi
 }
 trap restore ERR
@@ -116,6 +119,7 @@ cp "$candidate"/* "$root/"
 mkdir -p /opt/2server/metrics
 chmod 755 /opt/2server/metrics
 docker compose -p ${c.instance?extensionProject(c,"monitoring"):"two-server-monitoring"} -f "$root/compose.json" up -d --force-recreate --wait --wait-timeout 120 >/dev/null
+${reattachNetworks}
 # Retire removed receivers (not their history volumes) after the new stack is ready.
 if [ -f "$backup/compose.json" ]; then
   for service in $(jq -r --slurpfile next "$root/compose.json" '.services | keys[] as $s | select($next[0].services[$s] == null) | $s' "$backup/compose.json"); do
@@ -123,6 +127,9 @@ if [ -f "$backup/compose.json" ]; then
   done
 fi
 trap - ERR
+rm -rf -- "$backup"
+${copiedReleaseRetention(instanceRoot(c,"/opt/2server/monitoring"))}
+${rollbackCopyRetention(instanceRoot(c,"/opt/2server/monitoring"))}
 ${runtimeHealthInstall(c)}
 ${securityPostureInstall(c)}
 ${digestInstall(c)}

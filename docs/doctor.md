@@ -21,7 +21,7 @@ A check can take a minute or two. The server needs Python 3 and sudo, which a
 A healthy server answers with one line:
 
 ```text
-prod is healthy: 11 checks, nothing to fix.
+prod is healthy: 13 checks, nothing to fix.
 ```
 
 A server that needs work lists each finding, the most severe first:
@@ -404,6 +404,22 @@ certificate when less than 30 days remain.
 certificates on its own: a domain that nobody deploys needs a deploy before its
 certificate ends.
 
+### origin-pull-expiry
+
+The client certificate of [authenticated origin pulls](operator-guide.md#authenticated-origin-pulls)
+ends in less than 30 days (`warning`) or less than 7 days (`critical`).
+
+Why it matters: when it ends, your server refuses Cloudflare, and every hostname
+of that Domain goes down.
+
+How to fix it: deploy the file that lists this Domain, or any Domain in the same
+zone. A deploy renews a certificate with less than 60 days left.
+
+```sh
+2srv plan -f DOMAIN_FILE
+2srv deploy -f DOMAIN_FILE --apply
+```
+
 ### app-down
 
 `critical`. A container that should run is missing, stopped, restarting, paused,
@@ -445,6 +461,23 @@ Why it matters: these jobs could stop without a finding.
 
 How to check: run `2srv node status NAME`, with the worker's name. To read the
 log, use `2srv logs app APP --node NAME`.
+
+### network-link
+
+`critical`. A container that belongs on the network of an
+[isolated App](source-config.md#network-isolation) is not attached to it: the web
+server, or a service the App binds to.
+
+Why it matters: the App cannot reach that service, or visitors cannot reach the
+App.
+
+How to fix it:
+
+1. Run the command in the fix line, `2srv app NAME restart --apply`.
+2. When the summary says the container does not exist, deploy the service first.
+
+The server also tries to attach it on every container start and every minute.
+The weekly message does not include this finding: its script has no room for it.
 
 ### node-silent
 
@@ -490,6 +523,45 @@ How to fix it:
   `sudo journalctl -u 'two-*-digest.service' -n 20` shows the earlier run.
 
 A restart of the server clears this finding, also when the message never arrived.
+
+### retention
+
+`info`, and `warning` above ten times the normal number. A directory holds more
+than three times the old revisions or releases that a cleanup keeps (see
+[what is kept](control-state.md#what-is-kept)). Entries younger than one hour are
+not counted.
+
+Why it matters: they use disk space, and they hold old secrets and TLS keys.
+
+How to fix it: right after an upgrade this is normal. Each successful change to
+that App, Domain or server removes up to 50, so deploy and look again. A deploy
+that changes nothing removes nothing. If the number does not fall:
+
+- a container may still mount or name them: `sudo docker ps -a` on the server;
+- Docker may not answer, or the `current` link may be broken;
+- a file in them may not be removable: `sudo lsattr -R` on that directory.
+
+Nothing is cleaned while a [server move](move-master.md) is open, and doctor does
+not report it then.
+
+### lock-held
+
+`warning`. A reservation on the server is more than one hour old. It names what
+is locked, since when, who took it and with which command. Other changes to the
+same thing are refused until it ends.
+
+How to fix it: run `2srv server lock` to see it. Make sure that the command or CI
+job that took it has stopped, then follow
+[crash recovery](locking.md#crash-recovery-and-compatibility). For a
+`server move`, run `2srv server move status` and finish or roll back the move.
+
+### access-outdated
+
+`warning`. The server has [read-only keys](read-only-access.md), and the program
+they run is from another release of the CLI.
+
+How to fix it: with an operator connection, run
+`2srv server access refresh --apply`.
 
 ### app-file
 

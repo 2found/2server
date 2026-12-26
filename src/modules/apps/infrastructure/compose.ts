@@ -1,6 +1,6 @@
 import { chmod,mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
-import { operatorState } from '../../../shared/infrastructure/operator-state';
+import { operatorState,requiredStateText } from '../../../shared/infrastructure/operator-state';
 import { quote,remote } from '../../../shared/infrastructure/process';
 import { type Config } from '../../config/application/config';
 import { upload } from '../../domains/infrastructure/edge';
@@ -8,6 +8,7 @@ import { appSchema,type App } from '../domain/schema';
 import { preDeployScript } from './pre-deploy';
 import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from './rollout';
 import { desiredService,ensureVolume } from './workload';
+import { appRetention } from "../../control/infrastructure/retention";
 
 type Template = {name: string; services: Record<string, any>; networks?: Record<string, any>; volumes?: Record<string, any>; 'x-2server': {owner: string; app: string; current: string; previous: string; specs: Record<string, App>; literal?: true}};
 export const composeOperations = {remote, upload};
@@ -20,7 +21,8 @@ async function saveTemplate(c: Config, a: App, t: Template) {
   await chmod(file,0o600);
 }
 async function template(c: Config, a: App): Promise<Template> {
-  const t = await Bun.file(stateFile(c,a)).json() as Template;
+  const file = stateFile(c,a);
+  const t = JSON.parse(await requiredStateText(file)) as Template;
   if (t['x-2server']?.owner !== c.name || t['x-2server']?.app !== a.name) throw new Error('Compose template ownership mismatch');
   return literalTemplate(t);
 }
@@ -338,6 +340,7 @@ printf '%s' ${quote(old)} > ${root(a)}/previous
 trap - ERR
 rm -f "$backup"
 flock -u 9
+${appRetention(a.name)}
 ${drainInBackground(a.name,a.drainSeconds,`docker stop -t ${a.stopTimeoutSeconds} ${quote(prior)} >/dev/null`)}
 `;
 }

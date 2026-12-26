@@ -18,6 +18,38 @@ export function httpProbe(network: string, target: ProbeTarget, port: number, pa
   return `code_file=${'${TMPDIR:-/tmp}'}/two-probe-$$; if ${hostReachable(network, container)}; then ${limit}curl ${curl} "http://$probe_ip:${port}${path}"; else ${limit}docker run --rm --network ${quote(network)} curlimages/curl:8.12.1 ${curl} ${url}; fi >"$code_file" 2>/dev/null; code=$(<"$code_file"); rm -f "$code_file"; [[ "$code" =~ ^2[0-9][0-9]$ ]]`;
 }
 
+// The first replica of a release starts alone, so an App that migrates at boot
+// does it once and a broken image fails early; the others start this many at a time.
+export const startBatch = 3;
+export function startBatches<T>(items: T[]): T[][] {
+  const batches = items.length ? [items.slice(0, 1)] : [];
+  for (let first = 1; first < items.length; first += startBatch) batches.push(items.slice(first, first + startBatch));
+  return batches;
+}
+// One polling loop over a started batch: no background job, so `set -e` and the
+// ERR trap work as in the rest of the script. Reads the bash arrays `batch`
+// (container names) and `deadline` (the `SECONDS` each one has, counted from its
+// own start). `probe` and `failed` see the container as `$new`; `failed` must
+// not return. A deadline is judged when a round begins, so a slow answer from
+// one container does not cost another its turn.
+export function waitForBatch(probe: string, failed: string): string {
+  return `ready=()
+while :; do
+  now=$SECONDS
+  waiting=false
+  for i in "\${!batch[@]}"; do
+    [ -z "\${ready[i]:-}" ] || continue
+    new=\${batch[i]}
+    [ "$now" -lt "\${deadline[i]}" ] || ${failed}
+    remaining=$((deadline[i] - SECONDS))
+    [ "$remaining" -gt 0 ] || remaining=1
+    if ${probe}; then ready[i]=true; else waiting=true; fi
+  done
+  [ "$waiting" = true ] || break
+  sleep 2
+done`;
+}
+
 // A digest names immutable content: when the VM already holds it (the source
 // flow pulls before reserving), asking the registry again only adds a manifest
 // round trip and a credential-helper token mint under the app lock. Tags and

@@ -71,6 +71,9 @@ config/secrets from the VM. Explicit `--ssh` / `--connection` also work. Indepen
 image-app deployments can overlap; shared infrastructure operations remain exclusive.
 See [locking](locking.md) for resource reservations and snapshot conflict handling.
 
+For an agent or a CI job that only has to look, add a
+[read-only key](read-only-access.md) instead of sharing yours.
+
 Remote steps share one OpenSSH connection per transport. The first step opens a
 master under a private `/tmp/2srv-ssh-<uid>/` directory (0700, owned by you;
 anything else disables reuse); later steps and other CLI processes reuse it, and
@@ -165,6 +168,64 @@ permission, and remind you to check account/zone resource scope and token expiry
 An exported shell variable takes precedence over `.env`; update or unset a stale
 export before retrying. The CLI does not alter token policies automatically.
 
+### Authenticated origin pulls
+
+The firewall admits all of Cloudflare, so another Cloudflare account can point
+its own hostname at your server. With `originPull: true` on a Domain, the server
+also asks each connection for a client certificate that only your zone's
+Cloudflare configuration holds, and refuses the TLS handshake without it.
+
+```yaml
+originPull: true
+```
+
+It is off unless you write it. 2server has not run it against the real
+Cloudflare yet: try it on a hostname you can lose first.
+
+What it needs:
+
+- every hostname of the Domain proxied by Cloudflare (orange cloud). A DNS-only
+  record is refused, because visitors would reach the server without a
+  certificate. For a new hostname 2server creates a proxied record;
+- the zone permission **SSL and Certificates: Edit** on `originTokenEnv`, the
+  same one that issuing certificates needs;
+- SSL mode Full (strict), which 2server already sets.
+
+2server makes one certificate for each server and zone (Cloudflare allows ten per
+zone), uploads it for each hostname, and keeps it with your other certificates in
+the saved state.
+
+Turning it on: Cloudflare gets the certificate and reports it active, and only
+then the server starts to ask for it. 2server then checks the public address and
+checks that a direct request without the certificate is refused. When a step
+fails, the server goes back to the release before, and Cloudflare to what it had.
+Turning it off (remove the field and deploy): the server stops asking first, then
+Cloudflare stops sending. Deleting the Domain cleans up too, and the certificate
+of a zone is removed with the last Domain that uses it.
+
+Renewal: the certificate is valid for one year. A domain apply in the same zone
+renews it when less than 60 days remain. The server trusts the old and the new
+one while Cloudflare switches, and drops the old one at a later apply, at least
+one hour after. Nothing renews it by itself: if nobody deploys, the certificate
+ends and the sites go down. [doctor](doctor.md#origin-pull-expiry) warns 30 days
+before, and so does a monitoring App's weekly message if it includes doctor's
+findings.
+
+Good to know:
+
+- A request whose TLS name (SNI) and `Host` header differ is now refused with
+  `421` on **every** site of that edge, also sites without `originPull`. Caddy
+  turns this on when any site asks for a client certificate.
+- What visitors see does not change: Cloudflare's public certificate (Universal
+  SSL) is separate from this one.
+- A Cloudflare Worker that fetches the origin, and a tool that connects straight
+  to the server's address, may not have the certificate. Cloudflare does not
+  document what a Worker sends.
+- Do not change the zone's per-hostname Authenticated Origin Pulls by hand.
+  2server refuses to replace a certificate it did not make.
+- A `warning: Cloudflare may still send…` or `origin-pull cleanup … did not
+  finish` breaks nothing. The next domain apply finishes the work.
+
 ## Applications
 
 Use [source App files](source-config.md); tags are resolved to immutable
@@ -198,6 +259,9 @@ are accepted. The operator resolves these using its cloud identity; the VM does
 not get a project-wide secret-reader role. App env files are root-only, and the
 Docker administrator can necessarily inspect container environments. Do not
 put secrets in the manifest's ordinary `env` map.
+
+An App can have a Docker network of its own, shared only with the web server and
+the services it binds to: see [network isolation](source-config.md#network-isolation).
 
 After setup, bridge-network workloads cannot reach the VM metadata HTTP API
 unless their App declares `spec.labels.cloud-metadata: allow`. This grants access to the
@@ -407,6 +471,26 @@ Removing a template from a manifest does not uninstall it. Use scoped retirement
 see [template operations](../skills/2server/references/extensions.md).
 Legacy `extensions.monitoring` and `extensions.imageProxy` remain supported.
 
+## Old releases and revisions
+
+Every successful change also removes old copies of earlier releases and of the
+server configuration, so the disk does not fill and old secrets do not stay for
+ever. The current and previous versions, anything a container uses and anything
+younger than one hour stay. There is nothing to configure.
+[What is kept](control-state.md#what-is-kept) lists the numbers, and
+[`doctor`](doctor.md#retention) tells you when a directory is not being cleaned.
+
+## Who changed what
+
+`2srv history [--app NAME]` lists deploys, deletes, rollbacks, scaling, secret
+changes and failed releases, with the user, machine and agent that ran them.
+[History](control-state.md#history) says what is not recorded and why a name is not
+proof.
+
+To release only what someone reviewed, give them the output of `plan` and run
+`deploy` with its id: `--if-plan ID --apply`
+([reviewed plan](cli-contract.md#reviewed-plan)).
+
 ## Availability
 
 [Availability](reliability.md) covers what survives an App crash, a worker loss
@@ -487,7 +571,10 @@ shows desired configuration; `get pod`, `get vm`, `get disk NAME` and `get monit
 inspect observed state. App env values are omitted. Logs are bounded to 100 lines
 per container by default (`--tail 1..10000`).
 
-`replicas` defaults to 1 and accepts 0..32. Each service replica must pass its
+`replicas` defaults to 1 and accepts 0..32. The first replica starts alone;
+once it answers the others start three at a time. Each has its own
+`progressDeadlineSeconds`, counted from its own start, and the first one that
+misses it ends the rollout. Each service replica must pass its
 readiness probe before Caddy receives the complete upstream list. Zero replicas
 serve 503 and preserve the app contract. Scale/reload needs capacity for both
 generations. Worker replicas must support concurrent consumers; a worker rollout
@@ -505,7 +592,7 @@ Retire or reroute domains before deleting an app or image proxy. Domain deletion
 checks ownership, removes DNS and only its cache rules, waits 300 seconds for DNS
 drain, then removes its Caddy site atomically. A failure may leave partial provider
 changes: inspect and retry the same deletion while retaining the manifest entry.
-Certificates and private releases remain available for recovery. Monitoring
+Certificates and the latest private releases remain available for recovery. Monitoring
 removal retires its generated domain too. Template apps and Services retain
 their data on delete; `app NAME delete --purge --apply` removes their owned
 container, root, data, unused images, lock and app secrets after ownership

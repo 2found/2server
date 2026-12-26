@@ -50,6 +50,28 @@ describe('version and help', () => {
   });
 });
 
+describe('help --json', () => {
+  test('lists the whole table, or the commands help was asked for', async () => {
+    const all = JSON.parse((await ask('help', '--json')).out).data;
+    expect(all.output).toContain('Use 2srv');
+    expect(all.commands).toHaveLength(commands.length);
+    for (const flag of ['--help', '-h']) expect(JSON.parse((await ask(flag, '--json')).out).data.commands).toHaveLength(commands.length);
+    const one = JSON.parse((await ask('help', 'node', '--json')).out).data;
+    expect(one.usage).toContain('  2srv node list [--json]');
+    expect(one.commands.map((c: {command: string}) => c.command)).toEqual(['node add', 'node list', 'node status', 'node remove', 'node replace']);
+    expect(one.commands[1]).toEqual({command: 'node list', summary: 'List the master and the workers.', mutates: false, usage: ['2srv node list [--json]']});
+    expect(JSON.parse((await ask('deploy', '-f', 'missing.yaml', '--apply', '--help', '--json')).out).data.commands)
+      .toEqual([expect.objectContaining({command: 'deploy', mutates: true})]);
+    // Nothing is annotated in text.
+    expect((await ask('help')).out).not.toContain('mutates');
+  });
+
+  test('a command that changes something names --apply; app defers to app NAME help', () => {
+    for (const command of commands.filter(c => c.mutates && c.path[0] !== 'app'))
+      expect([command.path, command.usage.some(line => line.includes('--apply'))]).toEqual([command.path, true]);
+  });
+});
+
 describe('typos', () => {
   test('an unknown command, subcommand or resource names the closest ones and exits 2', async () => {
     for (const [args, message] of [

@@ -4,8 +4,11 @@ import { replicaNames } from "../domain/replicas";
 import { type App } from "../domain/schema";
 import { instanceEnv,volumeName } from '../domain/workload';
 import { preDeployScript } from './pre-deploy';
-import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from './rollout';
+import { appLock,drainInBackground,httpProbe,pullUnlessPresent,startBatch,waitForBatch } from './rollout';
 import { candidateReport,containerRunScript,ensureVolume } from './workload';
+import { appRetention } from "../../control/infrastructure/retention";
+import { reattachNetworks } from '../../../shared/infrastructure/app-networks';
+import { appNetwork,linkScript,settleScript,stopAndSettle,unlinkScript } from './isolation';
 export { appLock };
 function runtimeHelpers(c: Config, a: App) {
   return `root=/opt/2server/apps/${a.name}
@@ -26,7 +29,7 @@ export function probe(c: Config, a: App, variable: string, bounded=false) {
   const docker=bounded?'timeout --signal=KILL "$remaining" docker':'docker';
   return a.kind === "worker"
     ? `[ "$(${docker} inspect -f '{{.State.Health.Status}}' "${variable}")" = healthy ]`
-    : httpProbe(c.edge.network, {variable: variable.replace(/^\$/, '')}, a.port, a.healthPath, 3, bounded);
+    : httpProbe(appNetwork(c, a), {variable: variable.replace(/^\$/, '')}, a.port, a.healthPath, 3, bounded);
 }
 // `remote` upstreams are `address:port` on other nodes: the tunnel needs longer
 // to dial, and longer to move a request off a node that went silent.
@@ -70,7 +73,10 @@ fi\nmount_args+=(--mount ${quote(`type=volume,src=${name},dst=${m.mountPath}${m.
     return `if [ "$new" = ${quote(container)} ]; then\n${setup || ':'}\nfi`;
   })).join('\n');
 }
-export function deployScript(c: Config, a: App, release: string): string {
+// `links` is what the release of an isolated App connects to.
+export function deployScript(c: Config, a: App, release: string, links?: string): string {
+  if (a.isolated && !links) throw new Error(`${a.name}: the links of an isolated App are missing`);
+  const isolated = a.isolated && a.replicas;
   const root = `/opt/2server/apps/${a.name}`;
   const snippet = `/opt/2server/edge/apps/${a.name}.caddy`;
   const volumes=mountScript(c,a);
@@ -123,27 +129,26 @@ restore() {
   fi
   for n in "\${new_names[@]}"; do docker rm -f "$n" >/dev/null 2>&1 || true; done
   ${a.kind === "worker" ? 'if [ -n "$old" ]; then start_generation "$old"; fi' : ""}
-  rm -f "$backup"
+  rm -f "$backup"${isolated ? `\n  ${unlinkScript('"$color"')}` : ""}
 }
-trap 'restore' ERR
+trap 'restore' ERR${isolated ? `\n${linkScript(a, links!, '"$color"')}` : ""}
 ${(['blue','green'] as const).map(color=>`if [ "$color" = ${color} ]; then\nprintf '%s' ${quote(Object.entries(instanceEnv(a,color)).map(([k,v])=>`${k}=${v}\n`).join(''))} >> ${root}/releases/${release}/app.env\nfi`).join('\n')}
 ${preDeployScript(c,a,`${root}/releases/${release}/app.env`)}
 ${a.kind === "worker" ? 'if [ -n "$old" ]; then stop_generation "$old"; fi' : ""}
-for new in "\${new_names[@]}"; do
-  mount_args=()
-  ${volumes}
-  ${containerRunScript(c, a, {name: '"$new"', color: '"$color"', release, volumes: '"${mount_args[@]}"'})}
-  if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py; fi
-  ready=false
-  deadline=$((SECONDS + ${a.progressDeadlineSeconds}))
-  while [ "$SECONDS" -lt "$deadline" ]; do
-    remaining=$((deadline - SECONDS))
-    if ${probe(c, a, "$new",true)}; then ready=true; break; fi
-    sleep 2
+for ((first=0,size=1; first<\${#new_names[@]}; first+=size,size=${startBatch})); do
+  batch=("\${new_names[@]:first:size}")
+  deadline=()
+  for i in "\${!batch[@]}"; do
+    new=\${batch[i]}
+    mount_args=()
+    ${volumes}
+    ${containerRunScript(c, a, {name: '"$new"', color: '"$color"', release, volumes: '"${mount_args[@]}"'})}
+    if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py; fi
+    deadline[i]=$((SECONDS + ${a.progressDeadlineSeconds}))
   done
-  [ "$ready" = true ] || { echo 'Candidate failed health check; restoring previous generation' >&2
-    { ${candidateReport('$new')}; } >&2
-    false; }
+${waitForBatch(probe(c, a, "$new", true), `{ echo 'Candidate failed health check; restoring previous generation' >&2
+      { ${candidateReport('$new')}; } >&2
+      false; }`)}
 done
 ${
   a.kind === "service"
@@ -168,11 +173,12 @@ mv "$root/current.next" "$root/current"
 mv "$root/previous.next" "$root/previous"
 trap - ERR
 rm -f "$backup"
+${a.kind === "service" ? "flock -u 9" : ""}${a.isolated ? `\n${settleScript}` : ""}
+${appRetention(a.name)}
 ${
   a.kind === "service"
-    ? `flock -u 9
-if [ -n "$old" ]; then
-${drainInBackground(a.name, a.drainSeconds, 'stop_generation "$old"')}
+    ? `if [ -n "$old" ]; then
+${drainInBackground(a.name, a.drainSeconds, stopAndSettle('stop_generation "$old"', a.isolated))}
 fi`
     : ""
 }
@@ -195,7 +201,12 @@ export function rollbackScript(
   a: App,
   prior: App,
   previous: string,
+  links?: string,
 ): string {
+  if (prior.isolated && !links) throw new Error(`${a.name}: the links of an isolated App are missing`);
+  const isolated = prior.isolated && prior.replicas;
+  // The replaced generation may be the isolated one.
+  const settles = a.isolated || prior.isolated;
   const root = `/opt/2server/apps/${a.name}`,
     snippet = `/opt/2server/edge/apps/${a.name}.caddy`;
   return `set -Eeuo pipefail
@@ -205,8 +216,8 @@ old=$(cat "$root/current")
 color=$(cat "$root/previous")
 case "$old:$color" in blue:green|green:blue) ;; *) exit 1;; esac
 test "$(cat "$root/$color.json")" = ${quote(previous.trim())}
-restore() { trap - ERR; stop_generation "$color" || true; start_generation "$old"; }
-trap 'restore' ERR
+restore() { trap - ERR; stop_generation "$color" || true; start_generation "$old";${isolated ? `\nrm -f "$root/pending"\n${reattachNetworks}\n` : ""} }
+trap 'restore' ERR${isolated ? `\n${linkScript(a, links!, '"$color"')}` : ""}
 ${prior.kind === "worker" ? 'stop_generation "$old"' : ""}
 start_generation "$color"
 for new in $(containers "$color"); do
@@ -236,7 +247,7 @@ flock -u 9`
 }
 trap - ERR
 printf '%s\n' "$color" > "$root/current"
-printf '%s\n' "$old" > "$root/previous"
-${prior.kind === "service" ? drainInBackground(a.name, prior.drainSeconds, 'stop_generation "$old"') : ""}
+printf '%s\n' "$old" > "$root/previous"${settles ? `\n${settleScript}` : ""}
+${prior.kind === "service" ? drainInBackground(a.name, prior.drainSeconds, stopAndSettle('stop_generation "$old"', settles)) : ""}
 `;
 }

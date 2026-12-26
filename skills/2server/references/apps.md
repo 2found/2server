@@ -44,6 +44,13 @@ Preserve app build arguments in a thin app-owned wrapper. For VM-side migrations
 use `spec.preDeploy` as described in [source configuration](source-config.md#pre-deploy-tasks).
 Never put build secrets in image layers or tracked env files.
 
+For an App that must not reach other containers, set `spec.isolated: true`: only
+the web server and the services in `spec.bindings` share its network. Bind every
+service it uses (a host name in env or a secret does not join), and check nothing
+calls it by container name. On an older server run `server bootstrap --apply`
+once first and deploy the monitoring App again. Image Apps on the master only.
+Read `docs/source-config.md#network-isolation`.
+
 Legacy whole-server `deploy server.local.json --apply` deploys every app; use
 `deploy app NAME --image DIGEST --apply` for a selected connected app. `scale app
 NAME --replicas N` persists 0..32 instances; zero serves 503. `get pod` shows
@@ -98,7 +105,9 @@ volumes, registry images or shared secrets as an implicit part of app removal.
 ## Availability checks
 
 Read `docs/reliability.md` for availability work. Set two or more service
-replicas only after budgeting both blue/green generations and extensions. Current
+replicas only after budgeting both blue/green generations and extensions. The
+first replica starts alone, the others three at a time; database migrations belong
+in `preDeploy`, not in the start command. Current
 app deploys render continuous Caddy health checks; rollback uses the saved health
 path. Use a cheap 2xx readiness endpoint, without redirects. `stopTimeoutSeconds`
 (default 60) and `drainSeconds` (70) are configurable. Images must handle SIGTERM;

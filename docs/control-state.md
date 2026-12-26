@@ -96,6 +96,10 @@ and an atomically switched `current` symlink. Each revision holds:
 - `server.json`: the same manifest for inspection.
 - `.env`: an inspection copy of the referenced environment secrets.
 
+A zone with [authenticated origin pulls](operator-guide.md#authenticated-origin-pulls)
+adds `certificates/aop-ID/pair.json` to the portable state: the client certificate,
+its key and the CA the server trusts. The CA's own key is not kept.
+
 The path is fixed and root-owned, independent of SSH username or home directory.
 Operators A and B may log in as different OS users; both must be authorized for
 passwordless sudo. Every access refuses symlinked, incorrectly owned or group/world
@@ -129,11 +133,14 @@ services. Exporting config with `server config --output .2server/server.json`
 includes ordinary app env and secret references, but excludes secret values.
 
 Only a private temporary workspace holds fetched secrets/state during a command;
-it is removed on completion. If saving back to the VM fails after an operation,
-the CLI returns an error and retains a mode-0700 recovery directory whose path is
-reported. Preserve it until the target state is reconciled. A hard-killed process
-may also leave its private temp directory; clean it after confirming no operation
-is active. Never attach those files to an issue or public artifact.
+it is removed on completion and on Ctrl-C, SIGTERM or SIGHUP. A command that
+changes nothing writes no certificate, key or password file at all. If saving back
+to the VM fails after an operation, the CLI returns an error and retains a
+mode-0700 recovery directory whose path is reported. Preserve it until the target
+state is reconciled; 2server never removes it. A hard-killed process may leave
+its temp directory: a later command removes it once that process is gone (one
+left by an older CLI after 24 hours). Never attach those files to an issue or
+public artifact.
 
 Resource reservations protect mutations that can conflict. Independent image-app
 deployments overlap; app secrets reserve their app, while domain reconciliation
@@ -188,9 +195,81 @@ replacement's lock. The original operation must still be stopped before unlockin
 because external work already in flight cannot be revoked this way.
 
 Do not bypass a held lock with local-manifest mode. Old revisions remain private
-recovery points and can contain old secrets;
-prune reviewed unused revisions explicitly after backup. Do not mix local `-f`
-mutations with connected operations after migrating a server.
+recovery points for a while, see [what is kept](#what-is-kept). Do not mix local
+`-f` mutations with connected operations after migrating a server.
+
+## Networks of isolated Apps
+
+For an App with `isolated: true` the VM also holds `apps/NAME/blue.net.json` and
+`green.net.json`, what each generation connects to, and
+`security/networks.json`, the links that should exist now. None of them holds a
+secret. `security/app-networks.py` writes the last one and makes Docker match it:
+during a rollout, after the web server or a service is recreated, on container
+start events and every minute. It also adds the firewall chain `TWO-ISOLATE`,
+which keeps these networks away from ports that other containers publish and from
+the cluster addresses.
+
+## What is kept
+
+A change that succeeds also removes old copies on the VM. No command is needed.
+
+| Directory | Kept |
+| --- | --- |
+| `/opt/2server/control/revisions/` | the 20 newest, and always the current one |
+| `/opt/2server/apps/NAME/releases/` | the releases of both generations and the 5 newest |
+| `/opt/2server/edge/releases/` | the current one, the previous one and the 5 newest |
+| `/opt/2server/extensions/NAME/releases/`, monitoring releases | the current one and the 5 newest |
+
+Never removed: a directory younger than one hour, one that a container (running
+or stopped) mounts or was started from by Compose, and anything whose name is not
+the one 2server gives. While a [server move](move-master.md) is open nothing is
+removed. When Docker does not answer, or a pointer such as `current` is missing
+or broken, that directory is left as it is. One change removes at most 50 entries
+per directory, the oldest first. A cleanup that fails never fails the command;
+[`doctor`](doctor.md#retention) reports a directory that keeps growing. Soot
+keeps its own releases, and database backups and volumes are not touched.
+
+**Old secrets stay readable by root until their copy is removed.** A revision
+holds every secret of its time, an App release holds `app.env`, and an edge
+release holds TLS private keys. After you change a secret, the old value remains
+until 20 newer revisions exist (and at least one hour), and in the App's releases
+until 5 newer ones exist. A server that changes rarely keeps them for months. A
+secret that leaked must be revoked where it was issued; removing files here does
+not do that. Disk snapshots and backups keep their own copies.
+
+To keep an older state for longer, take an [encrypted backup](#encrypted-backup-outside-the-vm)
+before the change.
+
+## History
+
+`2srv history [--app NAME] [--limit 1..50]` lists who changed what, newest first,
+with the result and the App's image. It only reads. Each record is a file
+`deployments/<uuid>.json` in the control state, so it moves and is backed up with
+it.
+
+Recorded: `deploy`, `apply`, `delete` and `rollback`, resource commands such as
+`scale`, `secret set` and `delete`, `server env`, `publish`, `bootstrap` and
+`restore`, `node add`, `replace` and `remove`, `server maintenance` and
+`server move`. A failure is recorded with its error code for a deploy or resource
+command that failed after it had the server lock (also when it had not changed
+anything yet), for a node change past its first step, and for maintenance on a
+connected server.
+
+Not recorded: previews, a command refused before the change (also
+`E_PLAN_CHANGED`), a failed `secret`, `publish` or `restore`, one that was
+killed or interrupted, `E_STATE_SAVE`, `harden`, `provision`, `server unlock`,
+`server move rollback` and `finish`, and commands run with a local manifest.
+So a missing record does not prove that nothing happened.
+
+**Who is self-declared, not proof.** The user and host are what that machine says
+about itself. `agent` is `TWO_SERVER_ACTOR` (lowercase letters, digits, `.`, `_`
+and `-`, at most 64), else `claude-code` or `github-actions` when their markers are
+set. Anyone who can change the server can write any record.
+
+A record holds no secret value. A file deploy also keeps its source file and the
+applied config, as before; plain `env` values are in those, and `history` does not
+print them. The newest 50 records are kept, and fewer when together they would
+pass 2 MiB. CLI 0.3.1 and older read the new records and keep 20 when they save.
 
 ## Encrypted backup outside the VM
 
@@ -252,8 +331,8 @@ age --decrypt --identity /private/recovery.agekey .2server/server.age | jq .conf
 A VM that already has control state refuses the restore with `E_CONFIRM` before
 anything changes. To replace the state of a live server with the backup, name that
 server: `--replace NAME --apply`. Secrets and configuration newer than the backup
-stop applying; the state it had is kept under `/opt/2server/control/revisions/`, and
-the command prints where. A VM of another server, or one that a
+stop applying; the state it had is kept under `/opt/2server/control/revisions/`
+until 20 newer revisions exist, and the command prints where. A VM of another server, or one that a
 [server move](move-master.md) locked, is always refused.
 
 Restore does not restart applications or publish DNS by itself.

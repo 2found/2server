@@ -109,6 +109,24 @@ function clusterAddress(c: Config, bindings: Bindings, key: string, node: string
       : `${ref.extension} cannot be exposed to workers; place this App on the master`});
 }
 
+// The container a binding on the master connects to by name.
+function masterContainer(c: Config, ext: Extension, container: string | undefined): string {
+  const bound = ext.context?.(c);
+  return extensionProject(bound ?? c, container ?? (bound?.instance?.template ?? ext.name));
+}
+// What an isolated App on the master connects to: containers that must join its
+// network, and copies on other nodes. A binding to a secret output (a token) is
+// a binding to that service too.
+export function bindingTargets(c: Config, bindings: Bindings): {containers: string[]; remote: {host: string; port: number}[]} {
+  const containers = new Set<string>(), remote: {host: string; port: number}[] = [];
+  for (const [key, ref] of Object.entries(bindings)) {
+    const { ext, output } = provider(c, ref);
+    if (toSatellite(c, ref)) remote.push(satelliteAddress(c, bindings, key, 'master'));
+    else containers.add(output.type === 'secret' ? ext.logTarget?.(c) ?? extensionProject(c, ext.name) : masterContainer(c, ext, output.container));
+  }
+  return {containers: [...containers], remote};
+}
+
 // `app` names the App in an error; without it the binding's key does.
 export function resolveBindings(c: Config, bindings: Bindings, node = 'master', app?: string): Record<string, string> {
   return Object.fromEntries(Object.entries(bindings).map(([key, ref]) => {
@@ -125,7 +143,7 @@ export function resolveBindings(c: Config, bindings: Bindings, node = 'master', 
     if (output.type === 'secret') return [key, requiredSecret(field(output.envField),ext.context?.(c)??c)];
     // On the master a container name; from a worker the exposed cluster port.
     const {host, port} = node === 'master' && !toSatellite(c, ref)
-      ? {host: extensionProject(ext.context?.(c)??c, output.container ?? (ext.context?.(c).instance?.template??ext.name)), port: output.port}
+      ? {host: masterContainer(c, ext, output.container), port: output.port}
       : clusterAddress(c, bindings, key, node, app);
     let credentials = '', path = '';
     if (output.type === 'connection') {

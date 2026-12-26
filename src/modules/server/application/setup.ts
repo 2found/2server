@@ -4,6 +4,7 @@ import { upload } from "../../domains/infrastructure/edge";
 import { baseCaddyfile,renderEdge } from "../../domains/infrastructure/render";
 import { hardeningScript } from '../infrastructure/hardening';
 import { installMetadataPolicy } from '../infrastructure/security';
+import { reattachNetworks } from '../../../shared/infrastructure/app-networks';
 // The baseline every node gets: Docker, hardening, the shared network and the
 // metadata policy. `guard` runs first and `claim` before the network is made.
 export async function setupHost(c: Config, {guard = '', claim = ''} = {}) {
@@ -51,6 +52,7 @@ exec 9>/var/lock/2server-edge.lock
 flock -w 120 9
 docker run --rm -v /opt/2server/runtime:/etc/caddy:ro -v /opt/2server/edge:/etc/2server:ro caddy:2.10.2-alpine caddy validate --config /etc/caddy/Caddyfile >/dev/null
 docker compose -p two-server-edge -f /opt/2server/runtime/compose.json up -d --wait --wait-timeout 90
+${reattachNetworks}
 docker exec ${quote(c.edge.container)} caddy reload --config /etc/caddy/Caddyfile >/dev/null`,
     );
   } else if (o.adopt !== false) {
@@ -81,6 +83,7 @@ done
 docker run --rm --volumes-from "$ctr" -v /opt/2server/edge:/etc/2server:ro "$image" caddy validate --config "$config" >/dev/null
 jq -n --arg s "$service" --arg image "$image" '{services:{($s):{image:$image,volumes:["/opt/2server/edge:/etc/2server:ro"]}}}' > /opt/2server/edge.override.json
 docker compose -p "$project" -f "$compose" -f /opt/2server/edge.override.json up -d --no-deps "$service"
+${reattachNetworks}
 docker exec "$ctr" caddy reload --config "$config" >/dev/null
 trap - ERR
 rm -f "$backup"

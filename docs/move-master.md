@@ -187,6 +187,8 @@ blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
 
 ## Limits
 
+- [Read-only keys](read-only-access.md) stay with the old VM, which answers them
+  no more. Add them again on the new one with `2srv server access add`.
 - The DNS switch was tested against a simulated Cloudflare API, not yet on a real
   zone. Check the listed records after the move.
 - Volumes with another driver than `local` cannot move yet.

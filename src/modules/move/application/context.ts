@@ -1,10 +1,9 @@
-import { mkdtemp,rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { progress } from '../../../shared/cli/output';
 import { coded } from '../../../shared/domain/codes';
 import { CliError } from '../../../shared/domain/errors';
 import { connectionLost,directHost } from '../../../shared/infrastructure/process';
+import { removeTemp,tempDir } from '../../../shared/infrastructure/temp';
 import type { Config } from '../../config/application/config';
 import { withSnapshotValues } from '../../control/application/session';
 import type { Snapshot,Tombstone } from '../../control/application/snapshot';
@@ -100,11 +99,11 @@ export const marker = (journal: MoveJournal) => journal.id.replaceAll('-', '').s
 
 // Credentials for protected domains live in the snapshot's operator state.
 export async function domainAuth(m: MoveRun, c: Config) {
-  const dir = await mkdtemp(join(tmpdir(), '2server-move-'));
+  const dir = await tempDir('2server-move-');
   try {
     for (const [path, value] of Object.entries(m.snapshot.state)) await privateWrite(join(dir, path), value);
     return await ops.extensionAuth(c, dir, false);
-  } finally { await rm(dir, {recursive: true, force: true}); }
+  } finally { await removeTemp(dir); }
 }
 
 export function tombstone(m: MoveRun, revision: string, at: string, open?: true): Tombstone {

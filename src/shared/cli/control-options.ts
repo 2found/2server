@@ -1,4 +1,5 @@
 import { usageError } from '../../shared/domain/codes';
+import { quote } from '../infrastructure/process';
 export function options(args: string[], allowed: string[]) {
   const result: Record<string, string> = {};
   for (let i = 0; i < args.length; i++) {
@@ -15,6 +16,9 @@ export function options(args: string[], allowed: string[]) {
   return result;
 }
 export const connectionFlags = ['--ssh', '--port', '--identity', '--connection'];
+// The connection flags of the running command, so a suggested command reaches the same VM.
+let used = '';
+export const connectionArgs = () => used;
 export function connectionOptions(args: string[]) {
   const flags = connectionFlags;
   const rest: string[] = [], conn: string[] = [];
@@ -22,5 +26,7 @@ export function connectionOptions(args: string[]) {
     if (flags.includes(args[i])) conn.push(args[i], args[++i]);
     else rest.push(args[i]);
   }
-  return {opts: options(conn, flags), rest};
+  const opts = options(conn, flags);
+  used = conn.map(v => ` ${/^[\w@./:=-]+$/.test(v) ? v : quote(v)}`).join('');
+  return {opts, rest};
 }

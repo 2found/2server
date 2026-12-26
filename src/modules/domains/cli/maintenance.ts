@@ -1,12 +1,14 @@
 // `2srv server maintenance on|off|status`. Takes the whole argv and resolves its
-// own connection and `domains` reservation; it changes no control state.
+// own connection and `domains` reservation; its only control state is the history.
 import { connectionOptions, options } from "../../../shared/cli/control-options";
 import type { CommandResult } from "../../../shared/cli/result";
 import { CliError } from "../../../shared/domain/errors";
+import { markChanging, tracked } from "../../../shared/infrastructure/interrupt";
 import { setSshTransport } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import { readConfig } from "../../config/infrastructure/file";
-import { acquire, fetchSnapshot, lockWaitMs, release } from "../../control/application/snapshot";
+import { appendHistory, failureCode, historyRecord } from "../../control/application/history";
+import { acquire, fetchSnapshot, lockGuard, lockWaitMs, release } from "../../control/application/snapshot";
 import { connection } from "../../control/infrastructure/connection";
 import { findConnection } from "../../control/infrastructure/files";
 import { withExtensionDomains } from "../../extensions/application/registry";
@@ -22,6 +24,7 @@ export const maintenanceCliOperations = {
   readConfig,
   acquire,
   release,
+  record: appendHistory,
   set: setMaintenance,
   clear: clearMaintenance,
   read: readMaintenance,
@@ -66,6 +69,7 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
   const names = o["--domains"]?.split(",").map((n) => n.trim()).filter(Boolean);
   if (names && !names.length) throw usage("--domains takes a comma-separated list of domain names");
   const wanted = action === "on" ? await settings(o) : undefined;
+  tracked();
   let load: () => Promise<Config>;
   if (o["-f"]) {
     if (Object.keys(conn).length) throw usage("Use an SSH connection OR -f server.json");
@@ -128,20 +132,27 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
         : ["Maintenance page is already off there."]);
     }
 
-    const token = await ops.acquire(c, command, ["domains"], lockWaitMs());
+    const asked = crypto.randomUUID(), held = lockGuard(c, asked);
+    const token = await ops.acquire(c, command, ["domains"], lockWaitMs(), asked).catch((error) => { held.drop(); throw error; });
     let before: MaintenanceState | undefined;
     let after: MaintenanceState;
     try {
       // Read again under the reservation: a deploy may have added a domain.
       c = await load();
-      if (action === "on") after = await ops.set(c, { ...wanted!, domains: names ?? "all" });
-      else {
-        before = await ops.read(c);
-        after = await ops.clear(c, names);
-      }
+      if (action !== "on") before = await ops.read(c);
+      await markChanging();
+      // A server that is only a local manifest keeps no history.
+      const record = async (failure?: unknown) => {
+        if (!o["-f"]) await ops.record(c, token, historyRecord({ action: command, resource: "server", ok: !failure, ...(failure ? { code: failureCode(failure) } : {}) }), true);
+      };
+      try { after = action === "on" ? await ops.set(c, { ...wanted!, domains: names ?? "all" }) : await ops.clear(c, names); }
+      catch (error) { await record(error); throw error; }
+      await record();
+      held.saved();
     } finally {
       try { await ops.release(c, token); }
       catch { throw new CliError("E_PARTIAL", "VM lock release failed; run server lock to inspect it", { exit: 5 }); }
+      finally { held.drop(); }
     }
 
     if (action === "on") {

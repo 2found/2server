@@ -46,6 +46,9 @@ commands, storage layout and recovery boundaries.
   that already has state refuses it with `E_CONFIRM`. `--replace NAME` overwrites a
   live server's state: never add it unless the operator asked to replace that server. Restore application data and original legacy Caddy configuration
   before cutover. Never infer full-server recovery from a config restore.
+- An interrupted change keeps its lock. `server lock` shows its `holder` and
+  `running`; `ended` with nothing running means only the unlock is left, after
+  you checked what the server runs.
 - If synchronization fails, retain the reported private recovery directory.
   Do not blindly rerun deployments or remove a lock before proving the prior
   operator/CI request has stopped. Inspect with `server lock`, then recover with
@@ -53,8 +56,8 @@ commands, storage layout and recovery boundaries.
   lock is rejected; the broken lock and its audit are archived privately on the
   VM. Inspection writes no log. Unlock does not cancel work already in flight.
   Both commands accept saved/explicit SSH or `-f server.json`, including before
-  initial publication. Old revisions contain old secrets; review and
-  prune them explicitly after backup. Root access can read VM secrets.
+  initial publication. Old revisions contain old secrets; a successful
+  change removes all but the 20 newest. Root access can read VM secrets.
 
 Provider provisioning, power operations, disk/bucket changes and Terraform state
 retain their separate provider workflow; a stopped/lost VM cannot be the only

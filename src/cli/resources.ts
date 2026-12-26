@@ -28,7 +28,7 @@ export const resourceHelp = `Resource commands (verb-first or resource-first):
   2server resize disk NAME -f server.json --size-gb N [--apply]
   2srv <get|create|update> backup-storage -f server.json [--apply]
   Installed template commands: app NAME help.
-  Logs: --tail 1..10000 (default 100); --node NAME for one node of a placed App. Specs are JSON; pods are NDJSON; monitor is a summary. Secrets are omitted.
+  Logs: --tail 1..10000 (default 100); --since 10m|2h|1d; --grep TEXT; --node NAME for one node of a placed App. Specs are JSON; pods are NDJSON; monitor is a summary. Secrets are omitted.
   Pod create/update/delete reconcile its owning app; see docs/operator-guide.md.`;
 export function parseResource(args: string[]): Request | undefined {
   const request = parseRequest(args);

@@ -1,6 +1,6 @@
 {
   "name": "@2server/cli",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "type": "module",
   "scripts": {
     "start": "bun src/cli.ts",
@@ -41,6 +41,7 @@
     "src/",
     "scripts/bootstrap.sh",
     "scripts/metadata-firewall.py",
+    "scripts/app-networks.py",
     "scripts/release.sh",
     "scripts/gen-extension-types.ts",
     "terraform/gcp/*.tf",
@@ -53,7 +54,8 @@
     ".env.example",
     "CHANGELOG.md",
     "terraform/aws/*.tf",
-    "terraform/gcs-backup/*.tf"
+    "terraform/gcs-backup/*.tf",
+    "!**/__pycache__"
   ],
   "engines": {
     "node": ">=20"

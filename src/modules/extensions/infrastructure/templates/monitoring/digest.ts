@@ -226,7 +226,7 @@ export const compactPython = (source: string) => source.split('\n').filter(line 
 function digestProgram(c: Config, send: boolean): string {
   // JSON strings are Python strings; names are schema-validated.
   const args = [c.instance?.name ?? 'monitoring', digestUnit(c).slice(0, -'digest'.length), root(c)];
-  return `${compactPython(`${doctorSource(extensionDoctorChecks())}${digestSource}`)}\ndigest_main(${args.map(a => JSON.stringify(a)).join(', ')}, send=${send ? 'True' : 'False'})`;
+  return `${compactPython(`${doctorSource(extensionDoctorChecks(), {weekly: true})}${digestSource}`)}\ndigest_main(${args.map(a => JSON.stringify(a)).join(', ')}, send=${send ? 'True' : 'False'})`;
 }
 
 export function digestFiles(c: Config): Record<string, string> {

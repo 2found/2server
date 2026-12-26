@@ -230,3 +230,24 @@ test('source domain plan reads Cloudflare and rejects DNS conflicts without writ
     await expect(planSourceDomains(c,[{...c.domains[0],zone:'other.example',hosts:['other.example']}])).rejects.toThrow('Retire');
   } finally {Cloudflare.prototype.call=original;if(token===undefined)delete process.env.CLOUDFLARE_API_TOKEN;else process.env.CLOUDFLARE_API_TOKEN=token;}
 });
+
+test('source domain plan names the originPull change, its permission, and refuses a DNS-only record', async () => {
+  const {planSourceDomains}=await import('../src/modules/domains/application/reconcile');
+  const original=Cloudflare.prototype.call,token=process.env.CLOUDFLARE_API_TOKEN;
+  process.env.CLOUDFLARE_API_TOKEN='test-only-source-plan';
+  let proxied=true;
+  Cloudflare.prototype.call=async function<T>(method:string,path:string):Promise<T> {
+    if(!proxied && path.includes('/dns_records'))return [{id:'r',name:'example.com',type:'A',content:'192.0.2.10',proxied:false,comment:'2server:test'}] as T;
+    return read(method,path) as T;
+  };
+  try {
+    const off=configSchema.parse(base), on={...off.domains[0]!,originPull:true};
+    expect(JSON.stringify(await planSourceDomains(off,off.domains))).not.toContain('originPull');
+    expect(await planSourceDomains(off,[on])).toMatchObject([{originPull:'require the Cloudflare client certificate',tokenPermission:'SSL and Certificates: Edit'}]);
+    const enabled=configSchema.parse({...base,domains:[on]});
+    expect(await planSourceDomains(enabled,[on])).toMatchObject([{originPull:'keep'}]);
+    expect(await planSourceDomains(enabled,[off.domains[0]!])).toMatchObject([{originPull:'stop requiring the Cloudflare client certificate'}]);
+    proxied=false;
+    await expect(planSourceDomains(off,[{...on,adoptDns:true}])).rejects.toThrow('DNS only');
+  } finally {Cloudflare.prototype.call=original;if(token===undefined)delete process.env.CLOUDFLARE_API_TOKEN;else process.env.CLOUDFLARE_API_TOKEN=token;}
+});

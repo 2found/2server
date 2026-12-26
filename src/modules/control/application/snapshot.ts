@@ -8,7 +8,10 @@ import { configSchema,type Config } from '../../config/application/config';
 import { mergeControl } from '../domain/merge';
 import { envSchema,secretKeys } from "../domain/secrets";
 import { controlGuard,controlLockScript,controlMutex,controlRoot,lockOperator } from '../infrastructure/lock';
+import { controlRetention } from '../infrastructure/retention';
+import { keptLockHint,lockConflict } from './lock-conflict';
 import { controlOperations } from "./operations";
+import { guard,settle } from '../../../shared/infrastructure/interrupt';
 import { registerApps,registerSecrets } from '../../../shared/infrastructure/redact';
 import { isTransportError } from '../../../shared/infrastructure/causes';
 import { coded,usageError } from '../../../shared/domain/codes';
@@ -89,13 +92,6 @@ export function validateSnapshot(raw: string): Snapshot {
 // Never time-expire it while a Cloudflare/deployment request may still be active.
 // Process-local timing only; reservation ownership remains exclusively on the VM.
 const heldLocks = new Map<string,{started:number;operation:string;resources:string[]}>();
-const blockerSchema = z.object({
-  lockId:z.string().regex(/^[a-f0-9]{64}$/),
-  resources:z.array(z.string().max(512).regex(/^[^\x00-\x1f\x7f]+$/)).max(128),
-  createdAt:z.string().datetime({offset:true}),
-});
-const ownerText = z.string().max(256).regex(/^[^\x00-\x1f\x7f]*$/).optional().catch(undefined);
-const ownerSchema = z.object({operation:ownerText, operator:ownerText, host:ownerText, pid:z.number().int().optional().catch(undefined)});
 // TWO_SERVER_LOCK_WAIT: seconds a scoped mutation waits for a conflicting
 // reservation before failing. Unset or 0 keeps the immediate failure.
 export function lockWaitMs(value = process.env.TWO_SERVER_LOCK_WAIT): number {
@@ -110,7 +106,8 @@ export async function acquire(c: Config, operation: string, resources = ['server
   for (;;) {
     let result: {error?:unknown;lock?:unknown};
     try {
-      const output = await controlOperations.remote(c, controlLockScript(c, 'acquire', {token, resources, operator: lockOperator(operation)}));
+      // A signal waits for the answer, so it knows whether there is a lock to give back.
+      const output = await settle(() => controlOperations.remote(c, controlLockScript(c, 'acquire', {token, resources, operator: lockOperator(operation)})), 15_000);
       result = output.trim() ? JSON.parse(output) : {};
       if (output.trim() && (!result || result.error !== 'Resource is locked')) throw new Error('Invalid lock response');
     } catch (error) {
@@ -124,19 +121,13 @@ export async function acquire(c: Config, operation: string, resources = ['server
       controlOperations.lockEvent({event:'acquired',operation,resources,waitMs:Math.round(elapsed)});
       return token;
     }
-    // Strip every unrecognized field; never log reservation tokens or snapshot values.
-    const parsed = blockerSchema.safeParse(result.lock);
-    const blocker = parsed.success ? parsed.data : undefined;
     const exhausted = elapsed >= waitMs;
+    const conflict = lockConflict(result.lock, resources, Math.round(elapsed));
     if (!reported || exhausted) {
-      controlOperations.lockEvent({event:exhausted?'blocked':'waiting',operation,resources,waitMs:Math.round(elapsed),blocker});
+      controlOperations.lockEvent({event:exhausted?'blocked':'waiting',operation,resources,waitMs:Math.round(elapsed),blocker:conflict.blocker});
       reported = true;
     }
-    if (exhausted) {
-      const owner = ownerSchema.safeParse((result.lock as {owner?: unknown} | undefined)?.owner).data;
-      throw new CliError('E_LOCKED', `VM control lock conflict for ${resources.join(', ')} after ${Math.round(elapsed)}ms${blocker ? `; blocking lockId=${blocker.lockId}` : ''}. Run server lock; use server unlock --lock-id ID --apply only after confirming the prior operation stopped`,
-        {exit: 3, retryable: true, details: {...blocker, ...owner}});
-    }
+    if (exhausted) throw conflict.error;
     // Each poll is a remote control step: back off from 250ms to 2s so a long
     // wait does not keep the VM busy answering it.
     await Bun.sleep(Math.min(Math.min(2000, 250 * 2 ** Math.min(attempt++, 3)), waitMs-elapsed));
@@ -154,13 +145,36 @@ export async function release(c: Config, token: string) {
   }
   if(held)controlOperations.lockEvent({event:'released',operation:held.operation,resources:held.resources,heldMs:Math.round(performance.now()-held.started)});
 }
+// Releases whatever `token` holds; one that never got a lock is not an error.
+export async function giveBack(c: Config, token: string) {
+  await controlOperations.remote(c, controlLockScript(c, 'release', {token, ifHeld: true}));
+  heldLocks.delete(token);
+}
+// Tells the signal handler about one reservation. Call `saved` once the work it
+// covers is done, and `drop` when the lock has been released.
+export function lockGuard(c: Config, token: string, hint?: () => string) {
+  let done = false;
+  const drop = guard({release: () => giveBack(c, token), done: () => done, next: hint ?? (() => keptLockHint())});
+  return {saved: () => { done = true; }, drop};
+}
+// Runs `fn` under the VM lock. A signal at any moment finds the guard in place:
+// it is set before the lock is asked for and dropped after it was given back.
+export async function withReservation<T>(c: Config, operation: string, hint: () => string,
+  fn: (token: string, held: {saved: () => void}) => Promise<T>): Promise<T> {
+  const token = crypto.randomUUID(), held = lockGuard(c, token, hint);
+  try {
+    await acquire(c, operation, ['server'], 0, token);
+    try { return await fn(token, held); }
+    finally { await release(c, token); }
+  } finally { held.drop(); }
+}
 // `target` is a Python expression naming the revision, relative to the control root.
-async function readRevision(c: Config, target: string, ownerCheck = '') {
+async function readRevision(c: Config, target: string, ownerCheck = '', verifyOwner = false) {
   let raw: string;
   try { raw = await controlOperations.remote(c, `${controlGuard}
 ${ownerCheck}
 python3 - <<'PY_PRIVATE_SNAPSHOT'
-import os, stat, re
+import os, stat, re, json
 from pathlib import Path
 root = Path('${controlRoot}')
 target = ${target}
@@ -171,7 +185,17 @@ for path in [root, root / 'revisions', root / target, root / target / 'snapshot.
     expected = stat.S_ISREG if path.name == 'snapshot.json' else stat.S_ISDIR
     if not expected(s.st_mode) or s.st_uid != os.geteuid() or s.st_mode & 0o077:
         raise RuntimeError('Control state must be root-only')
-print((root / target / 'snapshot.json').read_text())
+text = (root / target / 'snapshot.json').read_text()
+${verifyOwner ? `# The owner must be the server the snapshot names; a moved one says where it went.
+try:
+    value = json.loads(text)
+    named = None if 'moved' in value else value['config']['name']
+except (ValueError, KeyError, TypeError):
+    named = None
+owner = Path('/opt/2server/edge/owner')
+if isinstance(named, str) and owner.is_file() and owner.read_text().rstrip(chr(10)) != named:
+    raise RuntimeError('Server ownership mismatch')
+` : ''}print(text)
 PY_PRIVATE_SNAPSHOT`); }
   catch (error) {
     if (isTransportError(error)) throw error;
@@ -179,15 +203,21 @@ PY_PRIVATE_SNAPSHOT`); }
   }
   return validateSnapshot(raw);
 }
-export async function fetchSnapshot(c: Config) {
+// `verifyOwner` checks the owner against the name in the snapshot, for a caller
+// that does not know the server's name yet.
+export async function fetchSnapshot(c: Config, {verifyOwner = false} = {}) {
   return readRevision(c, "os.readlink(root / 'current')",
-    c.name ? `if test -f /opt/2server/edge/owner; then test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}; fi` : '');
+    c.name ? `if test -f /opt/2server/edge/owner; then test "$(cat /opt/2server/edge/owner)" = ${quote(c.name)}; fi` : '', verifyOwner);
 }
 // A named revision, without the owner check: a fenced VM's owner is not its name.
 export async function fetchRevision(c: Config, revision: string) {
   return readRevision(c, `'revisions/${id.parse(revision)}'`);
 }
+// A signal waits for a save to end.
 export async function storeSnapshot(c: Config, s: Snapshot, token: string, previous?: string, scoped = false, extraTokens: string[] = []): Promise<boolean> {
+  return settle(() => writeSnapshot(c, s, token, previous, scoped, extraTokens));
+}
+async function writeSnapshot(c: Config, s: Snapshot, token: string, previous: string | undefined, scoped: boolean, extraTokens: string[]): Promise<boolean> {
   // Validate before uploading anything; errors must not print secret values.
   validateSnapshot(JSON.stringify(s));
   const target = `${controlRoot}/revisions/${s.revision}`;
@@ -203,19 +233,31 @@ export async function storeSnapshot(c: Config, s: Snapshot, token: string, previ
 umask 077
 test "$(cat ${controlRoot}/lock/${scoped ? `${id.parse(token)}/` : ''}token)" = ${quote(token)}
 ${extraTokens.map(t=>`test "$(cat ${controlRoot}/lock/${id.parse(t)}/token)" = ${quote(t)}`).join('\n')}
-${previous ? `if test "$(readlink ${controlRoot}/current)" != revisions/${id.parse(previous)}; then echo conflict; exit 0; fi` : `test ! -e ${controlRoot}/current`}
+${previous ? `if test "$(readlink ${controlRoot}/current)" != revisions/${id.parse(previous)}; then
+  # This upload lost the race and holds secrets nobody will read.
+  test "$(readlink ${controlRoot}/current)" = revisions/${s.revision} || rm -rf -- ${target} || true
+  echo conflict; exit 0
+fi` : `test ! -e ${controlRoot}/current`}
 chmod 700 ${target}
 chmod 600 ${target}/snapshot.json ${target}/server.json ${target}/.env
 ln -s revisions/${s.revision} ${controlRoot}/next-${s.revision}
-mv -Tf ${controlRoot}/next-${s.revision} ${controlRoot}/current`));
-  return result.trim() !== 'conflict';
+mv -Tf ${controlRoot}/next-${s.revision} ${controlRoot}/current
+{
+${controlRetention()}
+} 2>&1`));
+  const lines = result.trim().split('\n');
+  if (lines.includes('conflict')) return false;
+  for (const line of lines) if (line.startsWith('warning: ')) console.warn(line);
+  return true;
 }
 export async function commitSnapshot(c:Config, base:Snapshot, next:Snapshot, token:string, scoped:boolean, extraTokens:string[] = []) {
-  for (let attempt=0; attempt<20; attempt++) {
-    const current = await fetchSnapshot(c);
-    const merged = mergeControl(base,next,current);
-    merged.revision = crypto.randomUUID();
-    if (await storeSnapshot(c,merged,token,current.revision,scoped,extraTokens)) return;
-  }
-  throw new Error('Control snapshot remained busy; private recovery required');
+  return settle(async () => {
+    for (let attempt=0; attempt<20; attempt++) {
+      const current = await fetchSnapshot(c);
+      const merged = mergeControl(base,next,current);
+      merged.revision = crypto.randomUUID();
+      if (await storeSnapshot(c,merged,token,current.revision,scoped,extraTokens)) return;
+    }
+    throw new Error('Control snapshot remained busy; private recovery required');
+  });
 }

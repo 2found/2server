@@ -9,6 +9,8 @@ import { domainAuth,domainsOf,openTime,save,tombstone,unlock,withSecrets,type Mo
 import { moveOperations as ops } from './operations';
 import { linkWorkers,startWorkers,workerPeers } from './workers';
 import { withExtensionDomains } from '../../extensions/application/registry';
+import { historyRecord } from '../../control/application/history';
+import { trimHistory,withRecord } from '../../control/domain/history';
 
 type Ssh = Config['ssh'];
 export async function savedConnection(): Promise<{file: string; ssh: Ssh} | undefined> {
@@ -21,7 +23,8 @@ export async function savedConnection(): Promise<{file: string; ssh: Ssh} | unde
 // some other server, or already points at `to`, is left alone.
 export async function pointConnection(to: Ssh, from: Ssh): Promise<void> {
   const saved = await savedConnection();
-  if (saved && sameMachine(saved.ssh, from)) await ops.saveConnection(to, dirname(saved.file));
+  // A read-only connection is the agent's file, not the operator's to rewrite.
+  if (saved && !('access' in saved.ssh) && sameMachine(saved.ssh, from)) await ops.saveConnection(to, dirname(saved.file));
 }
 
 // The commit point. `storeSnapshot` puts control/current on the new VM; from
@@ -68,7 +71,9 @@ async function publish(m: MoveRun, token: string): Promise<string> {
       throw new CliError('E_FAILED', 'The new VM was opened and no longer has control state; inspect it, or go back with server move rollback');
     await ops.writeOrigin(m.newHost, {version: 1, id: m.journal.id, from: stripIdentity(m.oldHost.ssh)});
     if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
-    try { await ops.storeSnapshot(m.newHost, {...m.snapshot, revision: m.journal.id, config: m.target}, token); }
+    const recorded = withRecord(m.snapshot.state, historyRecord({action: 'server move', resource: 'server', ok: true}));
+    trimHistory(recorded);
+    try { await ops.storeSnapshot(m.newHost, {...m.snapshot, revision: m.journal.id, config: m.target, state: recorded}, token); }
     catch (error) {
       // A lost answer is settled by reading the VM.
       if ((await ops.readHost(m.newHost).catch(() => undefined))?.control !== 'live') throw error;

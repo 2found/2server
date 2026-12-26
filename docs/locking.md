@@ -26,6 +26,12 @@ then acquires the reservation, reloads VM configuration/secrets and repeats thos
 checks before rollout. Changed server identity or incompatible bindings fail
 closed; concurrent independent changes survive snapshot merge.
 
+Template and `Service` files do the same with their images before they take
+`server`: tags written in the file are resolved, and digests and template
+defaults are pulled only when absent. A changed server identity fails closed.
+Images a script builds or pulls by itself (PostgreSQL's backup image, `rclone`)
+are still fetched under the lock.
+
 Under its app lock the runtime pulls a digest only when the VM no longer holds
 it (for example, it was pruned after preparation); a digest already present is
 not asked of the registry again. Tags still pull there, preserving registry
@@ -105,7 +111,26 @@ switches the symlink. If the revision changed during upload, only merge/upload/
 commit is retried (at most 20 attempts); migrations and rollout are never rerun.
 A failed final commit retains the private recovery snapshot as before.
 
+A command's [history record](control-state.md#history) is one more file in that
+state, so it is saved with the change and merges by path. `--if-plan` compares the
+plan under the lock, on the state just fetched; a mismatch releases the lock and
+saves nothing.
+
 ## Crash recovery and compatibility
+
+An interrupted CLI (Ctrl-C, SIGTERM, a closed terminal) releases its lock only
+when it had changed nothing yet, or had saved everything. Once changes began it
+keeps the lock, because a script on the VM may still run. A `deploy`, `apply`,
+`delete` or `rollback` of a file, a restore, a publish, a node change and
+`server maintenance` count as changing from their first step that can change
+something. Other `--apply` commands count as changing as soon as they hold the
+lock. A move always keeps its lock: run the same command again.
+
+A refused command says who holds the lock. `ended` means that the same user on
+the same machine started it and that process is gone; check the server, then
+unlock. A reused process id reads as `alive`. `server lock` shows the same, and
+`running` when a rollout of the reserved resources still holds its lock on the
+VM. 2server never breaks a lock by itself.
 
 Reservations persist across operator crashes or SSH loss: external work may
 still be running, so neither TTL expiry nor an operator PID proves safety.
@@ -133,6 +158,11 @@ retire of the *same* app waits for the `flock` up to
 `120 + drainSeconds + stopTimeoutSeconds` seconds, then fails as before. A
 generation that fails to stop is logged to the VM journal under tag `2server`
 and is left running, as before.
+
+The program that keeps the networks of isolated Apps takes one VM `flock`,
+`/run/lock/2server-networks.lock`, so two Apps deploying at once do not lose each
+other's links. It never waits for an App's `flock`: it only asks whether one is
+held, to tell a rollout under way from one that was killed.
 
 ## Timing and contention diagnostics
 

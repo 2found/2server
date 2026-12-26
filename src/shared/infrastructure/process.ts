@@ -3,6 +3,8 @@ import { lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync } from "node:
 import type { Config } from "../../modules/config/application/config";
 import { CliError } from "../domain/errors";
 import { failureCause,type Cause } from "./causes";
+import { redact } from "./redact";
+import { halted,interrupted,stopped,trackChild } from "./interrupt";
 export function quote(value: string): string {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
@@ -20,23 +22,39 @@ export const connectionLost = (error: unknown): boolean =>
 // Options for an error that replaces `error`: only a lost connection is passed on,
 // because any other cause may quote command output.
 export const lostCause = (error: unknown): ErrorOptions => connectionLost(error) ? { cause: error } : {};
+// Children run in their own process group, so a terminal's signal reaches them
+// only through interrupt.ts: a step that must finish is not cut short, and a
+// tool is not asked twice. age may prompt for a passphrase and keeps the terminal.
+function child(args: string[]) {
+  const program = (args[0] === "env" ? args.find((a, i) => i && !a.includes("=")) ?? "env" : args[0]!).split("/").at(-1)!;
+  const detached = program !== "age";
+  return { detached, track: <T extends Parameters<typeof trackChild>[0]>(p: T) => trackChild(p, program, detached) };
+}
 export async function run(
   args: string[],
   input?: string | Uint8Array,
 ): Promise<string> {
-  const p = Bun.spawn(args, {
+  if (stopped()) return halted();
+  const { detached, track } = child(args);
+  const p = track(Bun.spawn(args, {
     stdin: input === undefined ? "ignore" : new Blob([input as BlobPart]),
     stdout: "pipe",
     stderr: "pipe",
-  });
+    detached,
+  }));
   const [out, err, code] = await Promise.all([
     new Response(p.stdout).text(),
     new Response(p.stderr).text(),
     p.exited,
   ]);
+  // A signal sent to every process at once may end the child before this one hears of it.
+  if (p.signalCode || code === 255) await Bun.sleep(50);
+  if (stopped()) return halted();
   // Commands may handle secrets: argv and stdout never reach an error, and
   // stderr only after redaction.
   if (code !== 0) throw commandFailure(args, code, err);
+  // A cleanup that failed does not fail its command, but the operator is told.
+  for (const line of err.split("\n")) if (/^warning: (cleanup of|old files) /.test(line)) console.warn(redact(line));
   return out;
 }
 function commandFailure(args: string[], code: number, stderr: string): CommandError {
@@ -175,6 +193,9 @@ async function reusable(mux: Mux): Promise<string[] | undefined> {
 }
 export async function ssh(c: Config, command: string, input?: string | Uint8Array): Promise<string> {
   const s = target(c);
+  // The way out after a signal uses a fresh connection and waits for nothing the
+  // stopped flow started.
+  if (interrupted()) return run(sshArgs(c, command, KEEPALIVE), input);
   const mux = multiplexer(s);
   if (!mux) return run(sshArgs(c, command, KEEPALIVE), input);
   if (s.kind === "ssh") return run(sshArgs(c, command, mux.options), input);
@@ -200,7 +221,9 @@ export async function remote(c: Config, script: string) {
 // it holds (a kernel lock) ends with this process, even on a crash or lost SSH.
 export async function hold(c: Config, script: string): Promise<{ line: string; alive: () => boolean; end: () => Promise<void> }> {
   const argv = sshArgs(c, `sudo -n bash -c ${quote(script)}`, KEEPALIVE);
-  const p = Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe" });
+  if (stopped()) return halted();
+  const { detached, track } = child(argv);
+  const p = track(Bun.spawn(argv, { stdin: "pipe", stdout: "pipe", stderr: "pipe", detached }));
   // Read from the start, so a long hold cannot fill the pipe.
   const errors = new Response(p.stderr).text().catch(() => "");
   const reader = p.stdout.getReader(), decoder = new TextDecoder();
@@ -211,6 +234,7 @@ export async function hold(c: Config, script: string): Promise<{ line: string; a
     line += decoder.decode(value, { stream: true });
   }
   const end = async () => { try { await p.stdin.end(); } catch { /* already closed */ } await p.exited; };
+  if (stopped()) return halted();
   if (!line.includes("\n")) {
     await end();
     throw commandFailure(argv, p.exitCode ?? 255, (await errors) || "the connection closed before the VM answered");

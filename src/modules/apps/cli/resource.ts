@@ -2,6 +2,7 @@ import { count,resourceContext } from "../../../shared/cli/resource-context";
 import { type Request } from "../../../shared/cli/resource-request";
 import { CliError } from "../../../shared/domain/errors";
 import { quote,remote } from "../../../shared/infrastructure/process";
+import { dockerSince,printLog } from '../../../shared/infrastructure/logs';
 import { configSchema,type Config } from "../../config/application/config";
 import { saveManifest } from "../../config/infrastructure/save";
 import { preflightEdge } from "../../domains/infrastructure/edge";
@@ -29,6 +30,7 @@ const publicApp = (a: Config["apps"][number]) => ({
   memoryMb: a.memoryMb,
   cpus: a.cpus,
   cloudMetadata: a.labels['cloud-metadata']==='allow',
+  ...(a.isolated ? {isolated: true} : {}),
   envKeys: Object.keys(a.env),
   secretKeys: Object.keys(a.secrets),
   runtime: a.compose ? "compose" : "docker",
@@ -56,7 +58,7 @@ export async function appResource(r: Request, c: Config, state: string, original
       if(ext.source)throw usageError('External apps use their source file for provider operations; VM lifecycle commands do not apply');
       if(verb==='logs') {
         const tail=count(options.tail??'100',1,10000,'--tail');
-        console.log(await remote(c,`docker logs --tail ${tail} ${quote(ext.logTarget?.(c)??extensionProject(c,ext.name))} 2>&1`));return;
+        printLog(await remote(c,`docker logs --tail ${tail}${dockerSince(options.since)} ${quote(ext.logTarget?.(c)??extensionProject(c,ext.name))} 2>&1`),options);return;
       }
       if(!['deploy','reload','delete'].includes(verb))throw usageError('Template apps use deploy/restart/delete; use app NAME help for template-specific operations');
       if(options.image)throw usageError('Edit the template App file to change its image');
@@ -124,23 +126,24 @@ export async function appResource(r: Request, c: Config, state: string, original
       if (a.compose) {
         if (options.node && options.node !== 'master') throw new CliError('E_USAGE', `${a.name} is an adopted Compose App; it runs on master only`, {exit: 2});
         const p=a.compose;
-        console.log(await remote(c, `set -euo pipefail
+        printLog(await remote(c, `set -euo pipefail
 color=$(cat /opt/2server/apps/${a.name}/current)
 case "$color" in blue) n=${quote(p.containers.blue)};; green) n=${quote(p.containers.green)};; *) exit 1;; esac
 test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' "$n")" = ${quote(p.project)}
-docker logs --tail ${tail} "$n" 2>&1`));
+docker logs --tail ${tail}${dockerSince(options.since)} "$n" 2>&1`), options);
         return;
       }
       if (a.placement || options.node) {
-        console.log(await placedLogs(c, a, tail, options.node));
+        printLog(await placedLogs(c, a, tail, options.node, dockerSince(options.since)), {...options, headers: true});
         return;
       }
 
-      console.log(
+      printLog(
         await remote(
           c,
-          `set -euo pipefail\ncolor=$(cat /opt/2server/apps/${a.name}/current)\ncase "$color" in blue|green) ;; *) exit 1;; esac\nfor n in $(docker ps -aq --filter label=io.2server.owner=${c.name} --filter label=io.2server.app=${a.name} --filter label=io.2server.generation="$color"); do docker logs --tail ${tail} "$n" 2>&1; done`,
+          `set -euo pipefail\ncolor=$(cat /opt/2server/apps/${a.name}/current)\ncase "$color" in blue|green) ;; *) exit 1;; esac\nfor n in $(docker ps -aq --filter label=io.2server.owner=${c.name} --filter label=io.2server.app=${a.name} --filter label=io.2server.generation="$color"); do docker logs --tail ${tail}${dockerSince(options.since)} "$n" 2>&1; done`,
         ),
+        options,
       );
       return;
     }
@@ -222,17 +225,18 @@ docker logs --tail ${tail} "$n" 2>&1`));
       const tail = count(options.tail ?? "100", 1, 10000, "--tail");
       const adopted=c.apps.find(a=>a.compose && Object.values(a.compose.containers).includes(name!));
       if (adopted?.compose) {
-        console.log(await remote(c, `set -euo pipefail
+        printLog(await remote(c, `set -euo pipefail
 test "$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' ${quote(name!)})" = ${quote(adopted.compose.project)}
-docker logs --tail ${tail} ${quote(name!)} 2>&1`));
+docker logs --tail ${tail}${dockerSince(options.since)} ${quote(name!)} 2>&1`), options);
         return;
       }
 
-      console.log(
+      printLog(
         await remote(
           c,
-          `set -euo pipefail\ntest "$(docker inspect -f '{{index .Config.Labels "io.2server.owner"}}' ${quote(name!)})" = ${quote(c.name)}\ndocker logs --tail ${tail} ${quote(name!)} 2>&1`,
+          `set -euo pipefail\ntest "$(docker inspect -f '{{index .Config.Labels "io.2server.owner"}}' ${quote(name!)})" = ${quote(c.name)}\ndocker logs --tail ${tail}${dockerSince(options.since)} ${quote(name!)} 2>&1`,
         ),
+        options,
       );
       return;
     }

@@ -255,6 +255,12 @@ describe('move', () => {
     expect(output()).toContain('the maintenance page of web ends with the move');
   });
 
+  test('the preview says that read-only keys stay behind', async () => {
+    world.old.readKeys = ['ci', 'agent'];
+    await cli('--to', toFile);
+    expect(output()).toContain('read-only keys are not moved (ci, agent)');
+  });
+
   test('the preview lists every record that stays, with the reason', async () => {
     world.dnsKept = ["shop.example.com: A record to 192.0.2.99 is not 2server's"];
     expect((await cli('--to', toFile)).data.dnsKept).toEqual([{host: 'shop.example.com', reason: "A record to 192.0.2.99 is not 2server's"}]);

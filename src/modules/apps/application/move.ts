@@ -5,7 +5,9 @@ import { replicaNames } from '../domain/replicas';
 import type { App } from '../domain/schema';
 import { volumeName,type Color } from '../domain/workload';
 import { composeMoveScripts,readyLoop,type AdoptedMove } from '../infrastructure/compose-move';
-import { probe } from '../infrastructure/runtime';
+import { appLock,probe } from '../infrastructure/runtime';
+import { linkScript } from '../infrastructure/isolation';
+import { linkRecord } from './isolation';
 import { containerRunScript } from '../infrastructure/workload';
 
 // What the old VM serves right now: the release behind `current`, not the
@@ -40,6 +42,15 @@ ${containerRunScript(c, a, {name: quote(name), color: quote(color), release,
     volumes: volumes.map(v => `--mount ${quote(`type=volume,src=${v.volume},dst=${v.mountPath}${v.readOnly ? ',readonly' : ''}`)}`).join(' ')})}
 fi`;
   }).join('\n');
+  // The network of an isolated App is made again, with its links, under the App lock.
+  const links = a.isolated && names.length ? linkRecord(c, a) : undefined;
+  const created = links ? `(
+${appLock(a)}
+root=${quote(root)}
+${linkScript(a, links, quote(color))}
+${create}
+rm -f "$root/pending"
+)` : create;
   return {
     name: a.name, kind: 'app', start: 'after-open', paths: [root], volumes: [], timers: [],
     images: names.length ? [{ref: a.image, local: false}] : [],
@@ -59,7 +70,7 @@ for n in ${list}; do
   docker start "$n" >/dev/null
 done`,
       start: `test "$(cat ${quote(`${root}/current`)})" = ${quote(color)}
-${create}
+${created}
 if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py; fi
 rm -f ${quote(`${root}/previous`)}`,
       verify: `for new in ${list}; do

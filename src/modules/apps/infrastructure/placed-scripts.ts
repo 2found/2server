@@ -5,7 +5,7 @@ import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { App } from '../domain/schema';
 import type { Color } from '../domain/workload';
-import { appLock, pullUnlessPresent } from './rollout';
+import { appLock, pullUnlessPresent, startBatches, waitForBatch } from './rollout';
 import { mountScript, probe } from './runtime';
 import { candidateReport, containerRunScript } from './workload';
 
@@ -87,25 +87,25 @@ trap 'rm -f "$env_file"' EXIT
 (umask 077; printf '%s' ${quote(worker.env)} > "$env_file"; printf '%s' ${quote(worker.app)} > "$root/${color}.json")` : '';
   const volumes = !worker && a.volumeMounts.length;
   const mounts = volumes ? mountScript(c, {...a, replicas: names.length}) : '';
-  const start = names.map((name, i) => {
+  const run = (name: string, i: number) => {
     const publish = worker?.publish[i];
     return `new=${quote(name)}
 mount_args=()
 ${mounts}
 ${containerRunScript(c, a, {name: '"$new"', color, release, volumes: volumes ? '"${mount_args[@]}"' : '', create: o.create,
   ...(publish ? {publish: [publish]} : {}), ...(worker ? {envFile: '"$env_file"'} : {})})}
-if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py >&2; fi
-${o.create ? '' : `ready=false
-deadline=$((SECONDS + ${a.progressDeadlineSeconds}))
-while [ "$SECONDS" -lt "$deadline" ]; do
-  remaining=$((deadline - SECONDS))
-  if ${probe(c, a, '$new', true)}; then ready=true; break; fi
-  sleep 2
-done
-[ "$ready" = true ] || { ${candidateReport('$new')}; echo unhealthy; exit 0; }`}`;
-  }).join('\n');
+if [ -f /opt/2server/security/metadata-firewall.py ]; then python3 /opt/2server/security/metadata-firewall.py >&2; fi`;
+  };
+  const failed = `{ ${candidateReport('$new')}; echo unhealthy; exit 0; }`;
+  const batches = startBatches(names.map((name, i) => ({name, i}))).map(batch => {
+    const started = batch.map(({name, i}, at) => `${run(name, i)}${o.create ? '' : `\ndeadline[${at}]=$((SECONDS + ${a.progressDeadlineSeconds}))`}`).join('\n');
+    return o.create ? started : `batch=(${words(batch.map(({name}) => name))})
+deadline=()
+${started}
+${waitForBatch(probe(c, a, '$new', true), failed)}`;
+  });
   return `${setup}
-${start}
+${batches.join('\n')}
 echo ready`;
 }
 // Starts a parked generation again; prints `ready` or `unhealthy`.
@@ -176,7 +176,7 @@ export function allocatePortsScript(a: App, color: Color, wanted: Record<string,
   return `${portsLock}
 used=$({ cat ${portsFile}; cat /opt/2server/apps/*/blue.nodes.json /opt/2server/apps/*/green.nodes.json 2>/dev/null || true; } | jq -cs '[.. | numbers] | unique')
 nodes=$(jq -cn --argjson used "$used" --argjson wanted ${quote(JSON.stringify(wanted))} ${quote(pick)})
-${writePorts('.[$app][$color] = $nodes', `--arg app ${a.name} --arg color ${color} --argjson nodes "$nodes"`)}
+${writePorts('if $nodes == {} then del(.[$app][$color]) | if .[$app] == {} then del(.[$app]) else . end else .[$app][$color] = $nodes end', `--arg app ${a.name} --arg color ${color} --argjson nodes "$nodes"`)}
 echo "$nodes"
 `;
 }

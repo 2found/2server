@@ -18,6 +18,8 @@ import { templateApp } from '../src/modules/source/application/templates';
 import { fileCommand,fileOperations } from '../src/modules/source/cli/command';
 import { setSessionState } from '../src/shared/infrastructure/operator-state';
 import { setVmSecrets } from '../src/shared/infrastructure/vm-secrets';
+import { z } from 'zod';
+import { pullTemplateImages,templateImages } from '../src/modules/source/application/template-images';
 const base={version:1,name:'template-test',ssh:{kind:'ssh',host:'unused.example',user:'operator'},edge:{mode:'managed'}};
 const original={...fileOperations},pgOriginal={...postgresCliOperations};
 afterEach(()=>{setSessionState();setVmSecrets();Object.assign(fileOperations,original);Object.assign(postgresCliOperations,pgOriginal);});
@@ -195,4 +197,51 @@ fi
   expect(metrics).toContain('two_container_running{collector="metrics",container="two-template-test-cache"} 1');
   expect(metrics).toContain('two_runtime_metrics_timestamp_seconds{collector="metrics"}');
  }finally{await rm(root,{recursive:true,force:true});}
+});
+
+test('a template file names the images to pull: tags it writes are resolved, defaults only if absent',async()=>{
+ const digest=`example/pinned@sha256:${'c'.repeat(64)}`;
+ const images=templateImages({image:'example/db:18',images:{sidecar:digest},env:{image:'example/not-an-image:1'}},undefined);
+ expect(images).toEqual({written:['example/db:18',digest],defaults:[]});
+ const schema=z.object({image:z.string().default('example/db:17'),proxy:z.object({image:z.string().default('example/proxy:2')}).default({image:'example/proxy:2'}),env:z.record(z.string(),z.string()).default({})});
+ expect(templateImages({env:{image:'example/not-an-image:1'}},schema)).toEqual({written:[],defaults:['example/db:17','example/proxy:2']});
+ const calls:[string,string|undefined][]=[];
+ const digests=await pullTemplateImages(images,async(ref,pull)=>{calls.push([ref,pull]);return pull?ref:`${ref}@sha256:${'d'.repeat(64)}`;});
+ expect(calls).toEqual([['example/db:18',undefined],[digest,'absent']]);
+ expect(digests).toEqual(new Map([['example/db:18',`sha256:${'d'.repeat(64)}`]]));
+ // A failure is reported after every other pull has ended.
+ const ended:string[]=[];
+ await expect(pullTemplateImages({written:['a:1','b:1'],defaults:[]},async ref=>{
+  if(ref==='a:1')throw Error('no such tag');
+  await Bun.sleep(20);ended.push(ref);return `${ref}@sha256:${'d'.repeat(64)}`;
+ })).rejects.toThrow('no such tag');
+ expect(ended).toEqual(['b:1']);
+});
+
+test('a Service file pulls its image in a session without a reservation, and a failed pull opens none that has one',async()=>{
+ const dir=await mkdtemp(join(tmpdir(),'two-prepull-')),{setSessionState}=await import('../src/shared/infrastructure/operator-state');
+ try {
+  const file=join(dir,'cache.yaml');setSessionState(join(dir,'state'));
+  await writeFile(file,Bun.YAML.stringify({apiVersion:'2server.app/v1',kind:'Service',metadata:{name:'cache'},spec:{image:'example/cache:1'}}));
+  for(const scenario of ['success','registry-failed','identity-changed']) {
+   const events:string[]=[];let applied:any,session='';
+   // Only `--apply` takes the server reservation.
+   fileOperations.connectedCommand=async(args,fn)=>{
+    session=args.includes('--apply')?'locked':'read';events.push(session);
+    const server=join(dir,`${session}.json`);
+    await writeFile(server,JSON.stringify(configSchema.parse({...base,name:scenario==='identity-changed'&&session==='locked'?'replacement':base.name})));
+    await fn([...args,'-f',server]);return true;
+   };
+   fileOperations.resolveImage=async(_c,ref)=>{
+    events.push(`pull ${ref} (${session})`);
+    if(scenario==='registry-failed')throw Error('registry unavailable');
+    return `example/cache@sha256:${'b'.repeat(64)}`;
+   };
+   fileOperations.resourceCommand=async args=>{applied=await Bun.file(args[args.indexOf('--spec')+1]!).json();return true;};
+   const done=fileCommand(['deploy','-f',file,'--ssh','operator@host','--apply']);
+   if(scenario==='success') {await done;expect(applied.image).toBe(`example/cache:1@sha256:${'b'.repeat(64)}`);}
+   else {await expect(done).rejects.toThrow(scenario==='registry-failed'?'registry unavailable':'Server identity changed');expect(applied).toBeUndefined();}
+   expect(events).toEqual(['read','pull example/cache:1 (read)',...(scenario==='registry-failed'?[]:['locked'])]);
+  }
+ }finally{setSessionState();await rm(dir,{recursive:true,force:true});}
 });

@@ -1,13 +1,18 @@
 import type { Config } from '../../config/application/config';
 import { remote } from '../../../shared/infrastructure/process';
 import { upload } from '../../domains/infrastructure/edge';
+import { networksProgram } from '../../../shared/infrastructure/app-networks';
 
 export async function metadataPolicyFiles(): Promise<Record<string, string>> {
-  const policy = await Bun.file(new URL('../../../../scripts/metadata-firewall.py', import.meta.url)).text();
+  const script = (name: string) => Bun.file(new URL(`../../../../scripts/${name}`, import.meta.url)).text();
   return {
-    'metadata-firewall.py': policy,
+    'metadata-firewall.py': await script('metadata-firewall.py'),
+    // The networks of isolated Apps, kept by the same hooks.
+    'app-networks.py': await script('app-networks.py'),
+    // A failure of the second never keeps Docker from starting.
     '20-2server-metadata.conf': `[Service]
 ExecStartPre=/usr/bin/python3 /opt/2server/security/metadata-firewall.py --initialize
+ExecStartPre=-/usr/bin/python3 ${networksProgram} --initialize
 `,
     '2server-metadata.service': `[Unit]
 Description=2server workload cloud metadata isolation
@@ -15,8 +20,9 @@ After=docker.service
 Requires=docker.service
 [Service]
 Type=oneshot
+ExecStart=-/usr/bin/python3 ${networksProgram}
 ExecStart=/usr/bin/python3 /opt/2server/security/metadata-firewall.py
-TimeoutStartSec=60
+TimeoutStartSec=180
 `,
     // A started container has a new veth, so an allowed workload restarted
     // outside a 2server deploy (restart policy, autoheal, `docker restart`)
@@ -29,9 +35,14 @@ TimeoutStartSec=60
     // template error exits the stream, which restarted the unit every 5s.
     'metadata-events.sh': `#!/bin/bash
 set -uo pipefail
-/usr/bin/python3 /opt/2server/security/metadata-firewall.py || echo 'metadata policy refresh failed' >&2
-docker events --filter type=container --filter event=start --format '{{.Action}}' | while read -r _; do
+# Links first, so the policy sees the interfaces they add.
+refresh() {
+  /usr/bin/python3 ${networksProgram} || echo 'app network refresh failed' >&2
   /usr/bin/python3 /opt/2server/security/metadata-firewall.py || echo 'metadata policy refresh failed' >&2
+}
+refresh
+docker events --filter type=container --filter event=start --format '{{.Action}}' | while read -r _; do
+  refresh
 done
 `,
     '2server-metadata-events.service': `[Unit]

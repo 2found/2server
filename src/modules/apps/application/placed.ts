@@ -25,6 +25,9 @@ import {
 } from '../infrastructure/placed-scripts';
 import { placedNode } from './bind-workload';
 import { resolveEnv } from './environment';
+import { appRetention } from "../../control/infrastructure/retention";
+import { linkScript, settleScript, stopAndSettle, unlinkScript } from '../infrastructure/isolation';
+import { linkRecord } from './isolation';
 
 export const placedOperations = {
   remote, upload, resolveEnv, progress, nodeGuard,
@@ -78,8 +81,8 @@ export async function usesNodes(c: Config, a: App): Promise<boolean> {
   return last(await placedOperations.remote(c, `if [ -f ${appRoot(a)}/blue.nodes.json ] || [ -f ${appRoot(a)}/green.nodes.json ] || [ -f ${appRoot(a)}/blue.left.json ] || [ -f ${appRoot(a)}/green.left.json ]; then echo nodes; fi`)) === 'nodes';
 }
 
+// Asked for nothing, it still gives back what this colour held.
 async function allocate(c: Config, a: App, color: Color, wanted: Record<string, number>): Promise<Record<string, number[]>> {
-  if (!Object.keys(wanted).length) return {};
   return JSON.parse(last(await placedOperations.remote(c, allocatePortsScript(a, color, wanted))));
 }
 const addresses = (node: ClusterNode, ports: number[]) => ports.map(port => `${node.address}:${port}`);
@@ -171,7 +174,11 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   warn(await bestEffort(parkedOnly, a, prepare), 'stopped containers of an earlier release stay');
 
   const ports = await allocate(c, a, color, Object.fromEntries(wanted.map(node => [node.name, placement[node.name]!])));
-  if (total && a.preDeploy) await step(master(c), a, preDeployScript(c, { ...a, replicas: total }, `${root}/releases/${release}/app.env`));
+  // An isolated App has replicas on the master only. Each step that uses its
+  // network makes it again first: between two steps nothing holds it.
+  const links = total ? linkRecord(c, a) : undefined;
+  const linked = (body: string) => links ? `${linkScript(a, links, color)}\n${body}` : body;
+  if (total && a.preDeploy) await step(master(c), a, linked(preDeployScript(c, { ...a, replicas: total }, `${root}/releases/${release}/app.env`)));
 
   const starting = targets.filter(target => placement[target.name]);
   const oldNames = (target: Target) => names(c, a, old, countOn(serving, target.name));
@@ -182,6 +189,7 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
   const abandon = async (): Promise<string> => {
     const unremoved = await bestEffort(starting, a, target => removeContainers(c, a, color, candidates(target)));
     if (recorded) await bestEffort([master(c)], a, () => writeLeft(color, { ...left, ...started(unremoved) }));
+    if (links) await bestEffort([master(c)], a, () => unlinkScript(color));
     const stopped = await bestEffort(stopping, a, target => startContainers(oldNames(target)));
     warn(stopped, 'the previous version could not be started again');
     return unremoved.length ? `candidates on ${unremoved.join(', ')} could not be removed and may still run (2srv node status shows them; the next deploy there removes them)` : 'candidates removed';
@@ -197,11 +205,12 @@ export async function rolloutPlaced(c: Config, a: App): Promise<void> {
     recorded = true;
     const failures = await startAll(starting, async target => {
       const node = target.node;
-      const answer = await step(target, a, startScript(c, a, {
+      const start = startScript(c, a, {
         color, release, names: candidates(target),
         ...(node ? { worker: { env: envs[node.name]!, app: JSON.stringify({ ...a, placement: undefined, replicas: placement[node.name]! }),
           publish: a.kind === 'service' ? addresses(node, ports[node.name]!).map(address => `${address}:${a.port}`) : [] } } : {}),
-      }));
+      });
+      const answer = await step(target, a, node ? start : linked(start));
       assertReady(target.name, answer);
       if (node) await reachable(c, a, node, ports[node.name]!);
       placedOperations.progress(`${target.name.padEnd(9)} candidate ready${node && a.kind === 'service' ? ', reachable from the master' : ''}`);
@@ -221,7 +230,7 @@ printf '%s\\n' ${release} > "$root/${color}.release"
 ${writeNodes(color, ports)}
 ${writeLeft(color, left)}
 ${makeCurrent(color, old)}`,
-    after: a.kind === 'service' && masterOld.length ? drainInBackground(a.name, a.drainSeconds, stopContainers(masterOld, stopTimeout)) : '',
+    after: [links ? settleScript : '', appRetention(a.name), a.kind === 'service' && masterOld.length ? drainInBackground(a.name, a.drainSeconds, stopAndSettle(stopContainers(masterOld, stopTimeout), a.isolated)) : ''].join('\n'),
   });
   try {
     if (last(await placedOperations.remote(c, script)) !== 'committed') throw new CliError('E_FAILED', `${a.name}: the traffic switch did not run`);
@@ -265,8 +274,12 @@ export async function rollbackPlaced(c: Config, a: App): Promise<App> {
   const starting = targets.filter(target => priorNames(target).length);
   const held = await Promise.all(starting.map(async target => last(await step(target, a, heldScript(priorNames(target)))) === 'held'));
   if (held.includes(false)) throw noPrevious(a.name);
+  const links = countOn(parked, 'master') ? linkRecord(c, prior) : undefined;
+  // The replaced generation may be the isolated one.
+  const settles = !!(prior.isolated || serving.app?.isolated);
   const abandon = async () => {
     warn(await bestEffort(starting, a, target => stopContainers(priorNames(target), prior.stopTimeoutSeconds)), 'the previous version could not be stopped again');
+    if (links) await bestEffort([master(c)], a, () => settleScript);
     warn(await bestEffort(stopping, a, target => startContainers(oldNames(target))), 'the current version could not be started again');
   };
 
@@ -274,15 +287,16 @@ export async function rollbackPlaced(c: Config, a: App): Promise<App> {
     for (const failed of await startAll(stopping, async target => { await step(target, a, stopContainers(oldNames(target), stopTimeout)); }))
       throw new CliError('E_FAILED', `${a.name} on ${failed.node}: the current version did not stop`);
     const failures = await startAll(starting, async target => {
-      assertReady(target.name, await step(target, a, resumeScript(c, prior, priorNames(target))));
+      const resume = resumeScript(c, prior, priorNames(target));
+      assertReady(target.name, await step(target, a, links && !target.node ? `${linkScript(a, links, color)}\n${resume}` : resume));
       if (target.node) await reachable(c, prior, target.node, parked.nodes[target.name]!);
     });
     if (failures.length) throw rolloutError(prior, failures, 'the current version keeps serving');
     const script = switchScript(c, a, {
       current: old, snippet: snippetFor(c, prior, color, masterCount, parked.nodes),
       record: `test "$(cat "$root/previous")" = ${color}\n${makeCurrent(color, old)}`,
-      after: prior.kind === 'service' && oldNames(master(c)).length
-        ? drainInBackground(a.name, prior.drainSeconds, stopContainers(oldNames(master(c)), stopTimeout)) : '',
+      after: [settles ? settleScript : '', prior.kind === 'service' && oldNames(master(c)).length
+        ? drainInBackground(a.name, prior.drainSeconds, stopAndSettle(stopContainers(oldNames(master(c)), stopTimeout), settles)) : ''].join('\n'),
     });
     try {
       if (last(await placedOperations.remote(c, script)) !== 'committed') throw new CliError('E_FAILED', `${a.name}: the traffic switch did not run`);
@@ -431,7 +445,7 @@ export async function retirePlaced(c: Config, a: App): Promise<{ remove: () => P
 }
 
 // Logs of the serving generation, one block per container.
-export async function placedLogs(c: Config, a: App, tail: number, node?: string): Promise<string> {
+export async function placedLogs(c: Config, a: App, tail: number, node?: string, since = ''): Promise<string> {
   if (node && node !== 'master') nodeConfig(c, node);
   const state = await readState(c, a);
   const color = state.current;
@@ -443,7 +457,7 @@ export async function placedLogs(c: Config, a: App, tail: number, node?: string)
   const blocks = await Promise.all(holders.map(async name => {
     const target = name === 'master' ? master(c) : on(c, members(c, [name])[0]!);
     const script = `set -euo pipefail\n${target.guard}\n${names(c, a, color, countOn(serving, name))
-      .map(container => `echo '== ${name} ${container} =='\ndocker logs --tail ${tail} ${container} 2>&1`).join('\n')}`;
+      .map(container => `echo '== ${name} ${container} =='\ndocker logs --tail ${tail}${since} ${container} 2>&1`).join('\n')}`;
     try { return await run(target, script); }
     catch (error) {
       if (node) throw new CliError('E_NODE_UNREACHABLE', `${name} does not answer`, { exit: 4, retryable: true });

@@ -150,6 +150,7 @@ test('generic source CLI transports private plan, dispatches fake third native c
   ext.sourceDeployment={validate:async()=>{calls.push('validate');},plan:async({config})=>{expect(config.instance?.name).toBe('helper');calls.push('plan');return {artifact:{version:1},summary:{safe:true}};},
     apply:async({artifact})=>{expect(artifact).toBe('{"version":1}\n');calls.push('apply');return {status:'initialized',spec:f.doc.spec,summary:{status:'initialized'}};}};
   fileOperations.connectedCommand=async(args,fn)=>{await fn([...args,'-f',server]);return true;};fileOperations.preflightEdge=async()=>'';fileOperations.planSourceDomains=async()=>{};
+  const pulled:string[]=[];fileOperations.resolveImage=async(_c,ref,pull)=>{pulled.push(`${pull} ${ref}`);return ref;};
   fileOperations.deployExtension=async()=>{throw new Error('bypassed capability');};fileOperations.resourceCommand=async()=>{throw new Error('initialization must not publish traffic');};
   try {
     const plan=join(f.dir,'review.json');await fileCommand(['plan','-f',f.input.path,'--ssh','operator@test','--plan-output',plan]);
@@ -157,6 +158,8 @@ test('generic source CLI transports private plan, dispatches fake third native c
     await fileCommand(['deploy','-f',f.input.path,'--ssh','operator@test','--plan-file',plan,'--apply']);
     await chmod(plan,0o644);await expect(fileCommand(['deploy','-f',f.input.path,'--ssh','operator@test','--plan-file',plan,'--apply'])).rejects.toThrow('private');
     expect(calls.filter(c=>c==='apply')).toEqual(['apply']);
+    // A native template's image is on the VM before its reservation; only an apply pulls.
+    expect(pulled.length).toBeGreaterThan(0);expect(new Set(pulled)).toEqual(new Set([`absent ${f.doc.spec.image}`]));
     // A capability whose plan carries no decision still needs the reviewed plan file.
     await expect(fileCommand(['deploy','-f',f.input.path,'--ssh','operator@test','--apply'])).rejects.toThrow('reviewed plan');
   } finally{ext.sourceDeployment=saved;}

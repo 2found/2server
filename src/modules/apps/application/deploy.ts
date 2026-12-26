@@ -8,8 +8,10 @@ import { appSchema,type App } from "../domain/schema";
 import { deployCompose,rollbackCompose } from "../infrastructure/compose";
 import { deployScript,previousScript,rollbackScript } from "../infrastructure/runtime";
 import { resolveEnv } from "./environment";
+import { assertNetworkProgram,linkRecord } from "./isolation";
 import { noPrevious,rollbackPlaced,rolloutPlaced,usesNodes } from "./placed";
 export async function deployApp(c: Config, a: App) {
+  if (a.isolated) await assertNetworkProgram(c);
   if (!a.compose && await usesNodes(c, a)) return rolloutPlaced(c, a);
   // Placed on the master alone: the single-VM script, with the master's count.
   a = onMaster(a);
@@ -34,7 +36,7 @@ export async function deployApp(c: Config, a: App) {
     },
     `/opt/2server/apps/${a.name}/releases/${release}`,
   );
-  await remote(c, deployScript(c, a, release)).catch(error => { throw withProbe(a, error); });
+  await remote(c, deployScript(c, a, release, linkRecord(c, a))).catch(error => { throw withProbe(a, error); });
 }
 // The script on the VM reports that the health check failed, not what it asked.
 export function withProbe(a: Pick<App, "kind" | "port" | "healthPath">, error: unknown): unknown {
@@ -52,6 +54,6 @@ export async function rollbackApp(c: Config, a: App) {
   const previous = await remote(c, previousScript(c, a));
   if (!previous.trim()) throw noPrevious(a.name);
   const prior = appSchema.parse(JSON.parse(previous));
-  await remote(c, rollbackScript(c, a, prior, previous));
+  await remote(c, rollbackScript(c, a, prior, previous, linkRecord(c, prior)));
   return asSource(prior);
 }

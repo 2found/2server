@@ -1,4 +1,5 @@
 import { coded,usageError } from '../../shared/domain/codes';
+import { validSince } from '../infrastructure/logs';
 export const verbs = [
   "adopt",
   "deploy",
@@ -54,6 +55,8 @@ const valueFlags = [
   "--replicas",
   "--image",
   "--tail",
+  "--since",
+  "--grep",
   "--node",
   "--database",
   "--id",
@@ -120,7 +123,7 @@ export function parseResource(args: string[]): Request | undefined {
   if (verb === "deploy" && resource === "app") allowed.add("image");
   if (verb === "delete" && ["app", "extension"].includes(resource)) allowed.add("purge");
   if (verb === "scale" && resource === "app") allowed.add("replicas");
-  if (["logs", "get-log"].includes(verb)) allowed.add("tail");
+  if (["logs", "get-log"].includes(verb)) for (const key of ["tail", "since", "grep"]) allowed.add(key);
   if (["logs", "get-log"].includes(verb) && resource === "app") allowed.add("node");
   if (verb === "restore") {
     allowed.add("id");
@@ -131,6 +134,7 @@ export function parseResource(args: string[]): Request | undefined {
   if (verb === "resize") allowed.add("size-gb");
   for (const key of Object.keys(options))
     if (!allowed.has(key)) throw usageError(`--${key} is not valid for ${verb}`);
+  if (options.since && !validSince(options.since)) throw usageError("--since takes a duration such as 10m, 2h or 1d");
   if (name && !/^[a-z][a-z0-9-]{0,150}$/.test(name))
     throw usageError("Invalid resource name");
   return {

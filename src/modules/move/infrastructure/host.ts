@@ -166,10 +166,17 @@ export async function edgeAnswersMarker(to: Config, hosts: string[], marker: str
   if (!/^[a-f0-9]{8,64}$/.test(marker) || hosts.some(h => !/^(\*\.)?[a-zA-Z0-9][a-zA-Z0-9.-]*$/.test(h)))
     throw new CliError('E_FAILED', 'Invalid host or marker');
   if (!hosts.length) return;
+  // A site that requires a client certificate refuses a probe without it.
+  const pulls = (to.domains ?? []).filter(d => d.originPull);
+  const present = !pulls.length ? '' : `
+  client=()
+  case "$host" in
+${pulls.map(d => `    ${d.hosts.map(quote).join('|')}) client=(--cert /opt/2server/edge/current/tls/${d.name}/client.pem --key /opt/2server/edge/current/tls/${d.name}/client-key.pem) ;;`).join('\n')}
+  esac`;
   // The edge reloads in the background, so each host gets a few seconds to change.
   const out = await locked(to, `for host in ${hosts.map(h => quote(h.replace('*', 'two-probe'))).join(' ')}; do
-  end=$((SECONDS + 20))
-  until reply=$(curl -sk --max-time 5 -o /dev/null -D - --resolve "$host:443:127.0.0.1" "https://$host/" | tr -d '\\r') \\
+  end=$((SECONDS + 20))${present}
+  until reply=$(curl -sk --max-time 5 ${pulls.length ? '${client[@]+"${client[@]}"} ' : ''}-o /dev/null -D - --resolve "$host:443:127.0.0.1" "https://$host/" | tr -d '\\r') \\
     && grep -qE '^HTTP/[0-9.]+ 503' <<< "$reply" && grep -qiE '^x-2server-maintenance: *${marker}$' <<< "$reply"; do
     [ "$SECONDS" -lt "$end" ] || { echo "$host"; exit 0; }
     sleep 0.3

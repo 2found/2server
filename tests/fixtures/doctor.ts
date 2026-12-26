@@ -59,6 +59,7 @@ for name in "$@"; do
   jq -e --arg n "$name" 'any(.[]; .Id == $n)' "$all" >/dev/null || exit 1
   case "$format" in
     '{{.Id}}') echo "$name";;
+    '{{json .NetworkSettings.Networks}}') jq -c --arg n "$name" '.[] | select(.Id == $n) | .NetworkSettings.Networks' "$all";;
     *'"state":{{json .State}}'*) jq -c --arg n "$name" '.[] | select(.Id == $n) | {name: .Name, state: .State, restarts: .RestartCount, owner: (.Config.Labels["io.2server.owner"] // ""), networks: .NetworkSettings.Networks}' "$all";;
     *) env=false; [[ "$format" == *Config.Env* || "$format" == *'json .Config}}'* ]] && env=true
       jq -c --arg n "$name" --argjson env "$env" '.[] | select(.Id == $n) | {name: .Name, running: .State.Running, status: .State.Status, health: (.State.Health.Status // ""), startedAt: .State.StartedAt, restarts: .RestartCount, owner: (.Config.Labels["io.2server.owner"] // ""), networks: .NetworkSettings.Networks} + (if $env then {env: .Config.Env} else {} end)' "$all";;

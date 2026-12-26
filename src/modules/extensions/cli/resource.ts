@@ -1,6 +1,7 @@
 import { count,resourceContext } from "../../../shared/cli/resource-context";
 import { type Request } from "../../../shared/cli/resource-request";
 import { quote,remote } from "../../../shared/infrastructure/process";
+import { dockerSince,printLog } from "../../../shared/infrastructure/logs";
 import { configSchema,type Config } from "../../config/application/config";
 import { saveManifest } from "../../config/infrastructure/save";
 import { assertExtensionUnused } from "../application/bindings";
@@ -80,9 +81,7 @@ export async function extensionResource(r: Request, c: Config, state: string, or
     if (verb === "logs") {
       const tail = count(options.tail ?? "100", 1, 10000, "--tail");
       const ctr = ext.logTarget?.(c) ?? extensionProject(c, ext.name);
-      console.log(
-        await remote(c, `docker logs --tail ${tail} ${quote(ctr)} 2>&1`),
-      );
+      printLog(await remote(c, `docker logs --tail ${tail}${dockerSince(options.since)} ${quote(ctr)} 2>&1`), options);
       return;
     }
     if (verb === "delete") assertExtensionUnused(c, ext.name);

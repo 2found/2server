@@ -2,6 +2,8 @@ import { quote,remote } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import type { Domain } from "../domain/schema";
 import { Cloudflare,cacheRule } from "../infrastructure/cloudflare";
+import { edgeRetention } from "../../control/infrastructure/retention";
+import { reloadEdge } from "../infrastructure/edge";
 
 export async function retireDomain(
   c: Config,
@@ -59,13 +61,14 @@ cp -a current/. "$release/"
 rm -f "$release/sites/${d.name}.caddy" "$release/live/${d.name}.caddy" "$release/maintenance/${d.name}.caddy"
 if [ -f "$release/maintenance.json" ] && ! ls "$release"/live/*.caddy >/dev/null 2>&1; then rm -rf "$release/live" "$release/maintenance" "$release/maintenance.json"; fi
 jq --argjson removed ${quote(JSON.stringify(d.hosts))} '. - $removed' current/domains.json > "$release/domains.json"
-restore() { ln -s "$old" current.restore; mv -Tf current.restore current; docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.configPath)} >/dev/null 2>&1 || true; }
+restore() { ln -s "$old" current.restore; mv -Tf current.restore current; ${reloadEdge(c)} 2>&1 || true; }
 trap 'restore' ERR
 ln -s "$release" current.next
 mv -Tf current.next current
 docker exec ${quote(c.edge.container)} caddy validate --config ${quote(c.edge.configPath)} >/dev/null
-docker exec ${quote(c.edge.container)} caddy reload --config ${quote(c.edge.configPath)} >/dev/null
+${reloadEdge(c)}
 trap - ERR
 printf '%s\\n' "$old" > previous
+${edgeRetention()}
 `;
 }

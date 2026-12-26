@@ -4,6 +4,8 @@ import { assertAppUnreferenced } from "../domain/retirement";
 import type { App } from "../domain/schema";
 import { appLock } from "../infrastructure/runtime";
 import { retirePlaced } from "./placed";
+import { appRetention } from "../../control/infrastructure/retention";
+import { reattachNetworks } from "../../../shared/infrastructure/app-networks";
 
 export async function retireApp(c: Config, a: App) {
   assertAppUnreferenced(c, a);
@@ -40,6 +42,11 @@ for color in blue green; do
   fi
 done
 rm -f /opt/2server/apps/${a.name}/current /opt/2server/apps/${a.name}/previous
+# With no container left, the network of an isolated App goes too.
+rm -f /opt/2server/apps/${a.name}/pending /opt/2server/apps/${a.name}/blue.net.json /opt/2server/apps/${a.name}/green.net.json
+${reattachNetworks}
+# No later deploy of this App would clean up its releases.
+${appRetention(a.name)}
 `,
   );
   await placed?.remove();

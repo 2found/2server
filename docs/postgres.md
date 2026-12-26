@@ -27,7 +27,9 @@ Only private files contain passwords; Compose/build arguments do not. SCRAM
 protects password authentication. Database ports are not published, unless
 `expose.cluster` publishes one on the encrypted [cluster address](cluster.md);
 apps on the master use the existing Docker network. This release does not enable PostgreSQL
-TLS or isolate apps from each other on that shared network.
+TLS. Apps share that network unless they set
+[`isolated: true`](source-config.md#network-isolation); an isolated App reaches this database
+only through `bindings`, and every other container on the shared network still reaches it.
 
 Initialization is for fresh data only. Changing secret files does not change
 existing PostgreSQL passwords. Rotate the database role through authenticated

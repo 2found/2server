@@ -1,6 +1,7 @@
 import { quote } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import type { App } from '../domain/schema';
+import { appNetwork } from './isolation';
 
 // Run once per applied release (not per replica), under the app's rollout lock.
 // The candidate image supplies the program; secrets stay in a private VM file.
@@ -16,7 +17,7 @@ export function preDeployScript(c: Config, a: App, envFile: string): string {
   trap 'docker rm -f ${quote(container)} >/dev/null 2>&1 || true' EXIT
   echo 'Running preDeploy: ${a.name}'
   if timeout --signal=TERM --kill-after=5 ${a.preDeploy.timeoutSeconds} docker run --rm --init \
-    --name ${quote(container)} --network ${quote(c.edge.network)} \
+    --name ${quote(container)} --network ${quote(appNetwork(c, a))} \
     --label io.2server.owner=${c.name} --label io.2server.app=${a.name} --label io.2server.task=preDeploy \
     --label io.2server.cloud-metadata=${(a.labels['cloud-metadata']==='allow')?'allow':'deny'} \
     --memory ${a.memoryMb}m --cpus ${a.cpus} --pids-limit 256 \

@@ -2,7 +2,9 @@ import { expect,test } from 'bun:test';
 import { chmod,mkdir,mkdtemp,rm,symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { appLock,drainInBackground,httpProbe,pullUnlessPresent } from '../src/modules/apps/infrastructure/rollout';
+import { appLock,drainInBackground,httpProbe,pullUnlessPresent,waitForBatch } from '../src/modules/apps/infrastructure/rollout';
+import { startScript } from '../src/modules/apps/infrastructure/placed-scripts';
+import { appSchema } from '../src/modules/apps/domain/schema';
 import { run } from '../src/shared/infrastructure/process';
 import { originProbeScript } from '../src/modules/domains/infrastructure/edge';
 import { configSchema } from '../src/modules/config/application/config';
@@ -137,3 +139,58 @@ test('the edge origin check also curls from the host, with the credential on std
     }finally{await rm(dir,{recursive:true,force:true});}
   }
 });
+
+// Five replicas against stub Docker and curl: replica N answers at 10.0.0.N after
+// `answersAt[N]` probes, or never when that is 0.
+async function startFive(answersAt:Record<number,number>,deadlineSeconds:number) {
+  const c=configSchema.parse({version:1,name:'test',ssh:{kind:'ssh',host:'unused',user:'operator'},edge:{mode:'managed'}});
+  const a={...appSchema.parse({name:'api',image:`example/api@sha256:${'a'.repeat(64)}`,port:8080,replicas:5,memoryMb:64,cpus:0.25}),progressDeadlineSeconds:deadlineSeconds};
+  const names=[1,2,3,4,5].map(i=>`api-${i}`),dir=await mkdtemp(join(tmpdir(),'two-batch-'));
+  try{
+    const env=await stubs(dir);
+    await Bun.write(join(dir,'bin/docker'),`#!/bin/bash
+case "$1 $2" in
+ 'inspect -f') last="\${@: -1}"; case "$*" in *IPAddress*) echo "10.0.0.\${last#api-}";; *) echo 'container running';; esac;;
+ 'network inspect') echo false;;
+ run*) while [ "$1" != --name ]; do shift; done; echo "run $2" >> '${dir}/calls';;
+ logs*) echo 'replica log';;
+esac
+`);
+    await Bun.write(join(dir,'bin/curl'),`#!/bin/bash
+url="\${@: -1}"; n="\${url#http://10.0.0.}"; n="\${n%%:*}"; echo "probe $n" >> '${dir}/calls'
+case $n in ${Object.entries(answersAt).map(([n,after])=>`${n}) [ ${after} -gt 0 ] && [ "$(grep -c "^probe $n\$" '${dir}/calls')" -ge ${after} ] && echo 200 || echo 000;;`).join(' ')} *) echo 200;; esac
+`);
+    const script=`set -Eeuo pipefail\nroot=${dir}\n${startScript(c,a,{color:'green',release:'r1',names})}`;
+    const p=Bun.spawn(['bash','-s'],{env,stdin:new Blob([script]),stdout:'pipe',stderr:'pipe'});
+    const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
+    return {out:out.trim(),err,code,calls:(await Bun.file(join(dir,'calls')).text()).trim().split('\n')};
+  }finally{await rm(dir,{recursive:true,force:true});}
+}
+
+test('the first replica starts alone, the others three at a time, and each batch waits for its slowest',async()=>{
+  const {out,code,calls}=await startFive({2:2},30);
+  expect([out,code]).toEqual(['ready',0]);
+  // A replica that answered is not probed again while its batch waits.
+  expect(calls).toEqual(['run api-1','probe 1','run api-2','run api-3','run api-4','probe 2','probe 3','probe 4','probe 2','run api-5','probe 5']);
+},15_000);
+
+test('one replica that never answers is reported once and no further batch starts',async()=>{
+  const {out,calls}=await startFive({2:0},1);
+  expect(out.split('\n').at(-1)).toBe('unhealthy');
+  expect(out.match(/container running/g)).toHaveLength(1);
+  expect(calls.filter(line=>line.startsWith('run '))).toEqual(['run api-1','run api-2','run api-3','run api-4']);
+  // A first replica that fails stops the release before any other starts.
+  expect((await startFive({1:0},1)).calls.filter(line=>line.startsWith('run '))).toEqual(['run api-1']);
+},15_000);
+
+test('each replica of a batch has its own deadline, and a missed one reaches the ERR trap once',async()=>{
+  const script=`set -Eeuo pipefail
+trap 'echo trap >&2; exit 7' ERR
+batch=(early late)
+deadline=($((SECONDS + 1)) $((SECONDS + 60)))
+${waitForBatch('false','{ echo "failed $new" >&2; false; }')}
+echo ready`;
+  const p=Bun.spawn(['bash','-s'],{stdin:new Blob([script]),stdout:'pipe',stderr:'pipe'});
+  const [out,err,code]=await Promise.all([new Response(p.stdout).text(),new Response(p.stderr).text(),p.exited]);
+  expect([out,err,code]).toEqual(['','failed early\ntrap\n',7]);
+},15_000);

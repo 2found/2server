@@ -5,6 +5,7 @@ X509Certificate,
 } from "node:crypto";
 import { chmod,mkdir,rename,rm } from "node:fs/promises";
 import { join } from "node:path";
+import { stateText } from "../../../shared/infrastructure/operator-state";
 import { run } from "../../../shared/infrastructure/process";
 import type { Domain } from "../domain/schema";
 import { Cloudflare } from "./cloudflare";
@@ -43,8 +44,9 @@ export function certificateHosts(d: Domain): string[] {
 // issue a new one (missing, other hosts, shorter validity, or renewal due).
 export async function storedCertificate(d: Domain, state: string) {
   const file = join(state, "certificates", d.name, "pair.json");
-  if (!(await Bun.file(file).exists())) return undefined;
-  const pair = await Bun.file(file).json();
+  const text = await stateText(file);
+  if (text === undefined) return undefined;
+  const pair = JSON.parse(text);
   return (pair.requestedValidity ?? 365) >= (d.certificate?.validityDays ?? 365) &&
     validPair(pair.cert, pair.key, certificateHosts(d))
     ? (pair as { cert: string; key: string })

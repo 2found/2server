@@ -10,12 +10,15 @@ import { resolveOrigin } from "../modules/domains/infrastructure/origin";
 import { verifyPublic } from "../modules/domains/infrastructure/verify";
 import { maintenanceCommand } from "../modules/domains/cli/maintenance";
 import { doctorCommand } from "../modules/server/cli/doctor";
+import { accessCommand } from "../modules/access/cli/manage";
+import { readOnlyCommand } from "../modules/access/cli/read-only";
 import { deployExtensions,extensionAuth } from "../modules/extensions/application/deploy";
 import { withExtensionDomains } from "../modules/extensions/application/registry";
 import { extensionSummaries } from "../modules/extensions/application/contributions";
 import { setup } from "../modules/server/application/setup";
 import { fileCommand,fileHelp } from "../modules/source/cli/command";
-import { emit,progress,report,setServer } from "../shared/cli/output";
+import { schemaCommand } from "../modules/source/cli/schema";
+import { annotate,emit,progress,report,setServer } from "../shared/cli/output";
 import { operatorState } from "../shared/infrastructure/operator-state";
 import { remote } from "../shared/infrastructure/process";
 
@@ -26,9 +29,10 @@ import { connectedCommand,mutatesControl } from "../modules/control/application/
 import { moveCommand } from "../modules/move/cli/command";
 import { nodeCommand } from "../modules/cluster/cli/command";
 import { controlCommand,controlHelp } from "../modules/control/cli/command";
+import { historyCommand } from "../modules/control/cli/history";
 import { coded,usageError } from '../shared/domain/codes';
 
-import { commandLabel,unconnected } from "./commands";
+import { commandLabel,listed,unconnected } from "./commands";
 import { upgradeCommand } from "./upgrade";
 
 export { commandLabel };
@@ -36,18 +40,22 @@ export { commandLabel };
 export async function main(args: string[]) {
   const [command, file, ...flags] = args;
   if (!command || command === "help" || command === "--help") {
+    if(file!=='legacy') annotate({commands: listed()});
     if(file==='legacy') console.log(fileHelp+'\n'+controlHelp+'\n'+resourceHelp);
     else console.log(`2server — infrastructure and deployment by 2found
 Use 2srv (2server is a compatibility alias).
   init server NAME -o server.local.json
   init app NAME [--template TEMPLATE] -o FILE
   validate -f FILE | plan -f FILE | deploy -f FILE [--apply]
+  schema [KIND | --template NAME]  # JSON Schema of the source files; offline
   doctor [-f APP_FILE]  # what is wrong on the server and how to fix it; read-only
+  history [--app NAME] [--limit N]  # who changed what; read-only
   apply -f platform/zone.yaml [--apply]  # zone policy only; no app rollout
   ${appHelp}
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
   server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
   server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
+  server access add NAME --public-key FILE [--apply]  # a read-only key for an agent or CI; also list|remove|refresh
   server maintenance on|off|status [--domains a,b] [--apply]  # 503 page while Apps keep running
   node add|list|status|remove|replace [NAME] [--to FILE] [--apply]  # worker VMs over an encrypted link
   connect --ssh user@host | --connection FILE
@@ -60,8 +68,12 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
     return;
   }
   if (command === "upgrade") { emit(await upgradeCommand(args.slice(1))); return; }
+  // A `access: read` connection has its own few commands.
+  if (await readOnlyCommand(args, main)) return;
   // Before the sessions below: doctor never fetches the control state.
   if (unconnected(args)[0] === "doctor") { emit(await doctorCommand(args)); return; }
+  if (unconnected(args)[0] === "schema") { emit(schemaCommand(args)); return; }
+  if (unconnected(args)[0] === "history") { emit(await historyCommand(args)); return; }
   if (await appCommand(args,main)) return;
   if (await fileCommand(args)) return;
   if (command === "server" && file === "maintenance") {
@@ -70,6 +82,7 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
     emit(result);
     return;
   }
+  if (command === "server" && file === "access") { emit(await accessCommand(args.slice(2))); return; }
   if (command === "server" && file === "move") { emit(await moveCommand(args.slice(2))); return; }
   if (command === "node") { emit(await nodeCommand(args.slice(1))); return; }
   if (await controlCommand(args)) return;
@@ -182,6 +195,7 @@ Use help legacy for compatibility/provider commands. Remote changes require --ap
           })),
           ssl: p.sslChange ? "set zone Full (strict)" : "keep strict",
           cache: p.domain.cache,
+          ...(p.domain.originPull ? {originPull: "require the Cloudflare client certificate", tokenPermission: "SSL and Certificates: Edit"} : {}),
         }));
     report(summary);
     console.log(JSON.stringify(summary, null, 2));

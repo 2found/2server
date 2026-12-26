@@ -1,18 +1,24 @@
 import { connectionOptions,options } from "../../../shared/cli/control-options";
+import { readState } from '../../access/application/read';
 import { CliError } from '../../../shared/domain/errors';
+import { markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
 import { type Config } from '../../config/application/config';
 import { readConfig } from '../../config/infrastructure/file';
 import { hardenServer } from '../../server/application/harden';
 import { controlOperations } from "../application/operations";
-import { acquire,fetchSnapshot,release,storeSnapshot,validateSnapshot } from '../application/snapshot';
+import { keptLockHint,lockFacts } from '../application/lock-conflict';
+import { historyRecord } from '../application/history';
+import { fetchSnapshot,storeSnapshot,validateSnapshot,withReservation } from '../application/snapshot';
+import { trimHistory,withRecord } from '../domain/history';
 import { selectSecrets } from "../domain/secrets";
 import { connection } from "../infrastructure/connection";
 import { findConnection,saveConnection } from "../infrastructure/files";
 import { controlGuard,controlLockScript,controlRoot,lockOperator } from '../infrastructure/lock';
+import { retained } from '../infrastructure/retention';
 import { captureState,envFile } from "../infrastructure/portable-state";
 import { registerSecrets } from '../../../shared/infrastructure/redact';
-import { vmReason } from '../../../shared/infrastructure/process';
+import { quote,vmReason } from '../../../shared/infrastructure/process';
 import { isTransportError } from '../../../shared/infrastructure/causes';
 import { coded,usageError } from '../../../shared/domain/codes';
 import { report } from '../../../shared/cli/output';
@@ -42,6 +48,13 @@ async function vmState(c: Config): Promise<{owner: string; revision?: string}> {
 if test -f /opt/2server/edge/owner; then head -n 1 /opt/2server/edge/owner; else echo; fi
 if test -e ${controlRoot}/current || test -L ${controlRoot}/current; then readlink ${controlRoot}/current; fi`)).split('\n').map(line => line.trim());
   return {owner, ...(current ? {revision: current.replace(/^revisions\//, '')} : {})};
+}
+
+// The state of a first publish or a restore, with the record of it.
+function published(state: Record<string, string>, action: string): Record<string, string> {
+  const next = withRecord(state, historyRecord({action, resource: 'server', ok: true}));
+  trimHistory(next);
+  return next;
 }
 
 export async function controlCommand(args: string[]): Promise<boolean> {
@@ -99,6 +112,7 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     }
     if (result.code === 'E_MOVE_INCOMPLETE') throw new CliError('E_MOVE_INCOMPLETE', 'This lock belongs to an unfinished server move; it ends when the move finishes or is rolled back', {exit: 3, hint: '2srv server move status'});
     if (result.error) throw new Error(result.error);
+    if (action === 'inspect') result = result.locks ? {...result, locks: result.locks.map(lockFacts)} : lockFacts(result);
     report(result);
     console.log(JSON.stringify(result, null, 2));
     if (args[1] === 'unlock' && !o['--apply']) console.log('Dry run. After confirming the prior operator/CI operation stopped, use server unlock --lock-id ID --apply.');
@@ -109,13 +123,17 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     const {opts, rest} = connectionOptions(args.slice(1));
     if (rest.length) throw usageError('Unexpected connect argument');
     const ssh = await connection(opts);
-    const snapshot = await fetchSnapshot({ssh} as Config);
+    // A read-only key cannot fetch the state; the read program says which server it is.
+    const name = 'access' in ssh ? (await readState(ssh)).server : (await fetchSnapshot({ssh} as Config)).config.name;
     await saveConnection(ssh);
-    report({server: snapshot.config.name, saved: '.2server/connection.yaml'});
-    console.log(`Connected ${snapshot.config.name}; SSH saved in .2server/connection.yaml (gitignored). Configuration and secrets remain on the VM.`);
+    report({server: name, saved: '.2server/connection.yaml', ...('access' in ssh ? {access: 'read'} : {})});
+    if ('access' in ssh) console.log(`Connected ${name} read-only (doctor, get, describe, logs, history); saved in .2server/connection.yaml (gitignored).`);
+    else console.log(`Connected ${name}; SSH saved in .2server/connection.yaml (gitignored). Configuration and secrets remain on the VM.`);
     return true;
   }
   if (args[0] === 'server' && args[1] === 'restore') {
+    // Everything up to markChanging only reads.
+    tracked();
     const opts = options(args.slice(2), ['-f', '--backup', '--backup-identity', '--replace', '--apply']);
     if (!opts['-f'] || !opts['--backup'] || !opts['--backup-identity']) throw usageError('Restore requires -f replacement.json, --backup and --backup-identity');
     const c = await readConfig(opts['-f']);
@@ -134,18 +152,22 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     if (live.owner && live.owner !== c.name) throw new Error(`The VM in ${opts['-f']} belongs to another server, or a server move locked it; nothing was changed`);
     if (live.revision && opts['--replace'] !== c.name) throw coded('E_CONFIRM', `The VM in ${opts['-f']} already has the state of ${c.name}; a restore replaces its secrets, certificates and configuration; nothing was changed`,
       {hint: `${left.map(line => `${line} `).join('')}To use this server as it is: 2srv connect. To replace its state: 2srv server restore -f ${opts['-f']} --backup ${opts['--backup']} --backup-identity ${opts['--backup-identity']} --replace ${c.name} --apply`});
-    const token = await acquire(c, 'server restore');
-    try {
+    await withReservation(c, 'server restore', () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
       const changed = () => coded('E_SERVER_CHANGED', `The state of ${c.name} changed during the restore; it was not replaced`, {retryable: true});
       if ((await vmState(c)).revision !== live.revision) throw changed();
-      if (!await storeSnapshot(c, {...snapshot, revision: crypto.randomUUID(), config: c, env: snapshot.env}, token, live.revision)) throw changed();
+      await markChanging();
+      await settle(async () => {
+        if (!await storeSnapshot(c, {...snapshot, revision: crypto.randomUUID(), config: c, env: snapshot.env, state: published(snapshot.state, 'server restore')}, token, live.revision)) throw changed();
+        held.saved();
+      });
       report({server: c.name, applied: true, replacedRevision: live.revision ?? null, missing});
-      if (live.revision) console.log(`The state it had is kept on the VM: ${controlRoot}/revisions/${live.revision}`);
+      if (live.revision) console.log(`The state it had is kept on the VM until ${retained.control} newer revisions exist: ${controlRoot}/revisions/${live.revision}`);
       console.log([`Restored control state for ${c.name}. Review/setup apps and restore database/volume backups separately.`, ...left].join('\n'));
-    } finally { await release(c, token); }
+    });
     return true;
   }
   if (args[0] !== 'server' || !['publish', 'bootstrap'].includes(args[1])) return false;
+  tracked();
   const bootstrap = args[1] === 'bootstrap';
   const opts = options(args.slice(2), ['-f', '--env-file', '--apply']);
   if (!opts['-f']) throw usageError(`server ${args[1]} requires -f manifest.json`);
@@ -159,14 +181,17 @@ export async function controlCommand(args: string[]): Promise<boolean> {
     console.log(`${bootstrap ? 'Set up Docker and Caddy, harden SSH (key login only), kernel settings, fail2ban and security updates, publish' : 'Publish'} ${c.name} configuration, ${Object.keys(env).length} referenced secrets and ${Object.keys(state).length} state files to the VM${bootstrap ? ', then save .2server/connection.yaml' : ''}; pass --apply. Offline intent only; SSH/provider access is not checked.`);
     return true;
   }
-  const token = await acquire(c, `server ${args[1]}`);
-  try {
+  await withReservation(c, `server ${args[1]}`, () => keptLockHint(` -f ${quote(opts['-f']!)}`), async (token, held) => {
     // Never overwrite a server that is already managed, and refuse before changing Docker or Caddy.
     if ((await vmState(c)).revision) throw new Error(`VM already has control state; use connect for this server, not ${args[1]}. ${bootstrap ? 'No setup performed' : 'Nothing was changed'}.`);
+    await markChanging();
     if (bootstrap) await controlOperations.setup(c);
-    await storeSnapshot(c, {version: 1, revision: crypto.randomUUID(), config: c, env, state}, token);
+    await settle(async () => {
+      await storeSnapshot(c, {version: 1, revision: crypto.randomUUID(), config: c, env, state: published(state, `server ${args[1]}`)}, token);
+      held.saved();
+    });
     console.log(`Published ${c.name} to ${controlRoot}/current. Pass the SSH connection from any machine.`);
-  } finally { await release(c, token); }
+  });
   if (bootstrap) {
     try { await controlOperations.saveConnection(c.ssh); }
     catch { throw new Error('VM bootstrap succeeded, but saving the local connection failed; use connect --connection FILE with the manifest SSH object. Do not bootstrap again.'); }

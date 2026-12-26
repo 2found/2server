@@ -1,11 +1,13 @@
 import type { Snapshot } from "./snapshot";
-import { chmod,mkdir,mkdtemp,rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { writeFileSync } from 'node:fs';
+import { chmod,mkdir,rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { connectionOptions,options } from "../../../shared/cli/control-options";
+import { connectionArgs,connectionOptions,options } from "../../../shared/cli/control-options";
 import { resourceOperation } from '../../../shared/cli/resource-request';
 import { setSessionState } from '../../../shared/infrastructure/operator-state';
 import { setSshTransport } from '../../../shared/infrastructure/process';
+import { guard,halted,interrupted,markChanging,recoveryFile,settle,tracked,untrackTemp } from '../../../shared/infrastructure/interrupt';
+import { removeTemp,sweepTemps,tempDir } from '../../../shared/infrastructure/temp';
 import { setVmSecrets } from "../../../shared/infrastructure/vm-secrets";
 import { type Config } from '../../config/application/config';
 import { readConfig } from '../../config/infrastructure/file';
@@ -15,11 +17,15 @@ import { connection } from "../infrastructure/connection";
 import { findConnection,privateWrite } from "../infrastructure/files";
 import { captureState,envFile } from "../infrastructure/portable-state";
 import { controlOperations } from "./operations";
+import { failureCode,historyRecord,imageOf } from './history';
+import { historyTarget,withRecord } from '../domain/history';
 import { appResources,controlResources } from './scope';
-import { acquire,commitSnapshot,fetchSnapshot,lockWaitMs,release } from "./snapshot";
+import { keptLockHint } from './lock-conflict';
+import { acquire,commitSnapshot,fetchSnapshot,giveBack,lockWaitMs,release } from "./snapshot";
 import { registerSecrets } from '../../../shared/infrastructure/redact';
 import { report,setRevision,setServer } from '../../../shared/cli/output';
 import { coded,usageError } from '../../../shared/domain/codes';
+import { CliError } from '../../../shared/domain/errors';
 import { readData } from '../../../shared/infrastructure/serialization';
 // Classify the operation, not just --apply: read commands may accept that flag
 // for compatibility, but must never create revisions or operation history.
@@ -31,6 +37,20 @@ export function mutatesControl(args: string[], config?: Config): boolean {
   if (args[0] === 'app-action' && (args[2] === 'help' || (config && extensionFor(config,args[1])?.commands?.[args[2]]?.readOnly))) return false;
   if (args[0] === 'secret') return ['set', 'delete'].includes(args[1]);
   return ['app-action', 'file-action', 'setup', 'domains', 'deploy', 'rollback', 'extensions'].includes(args[0]);
+}
+
+const named = (value?: string) => value && /^[a-z][a-z0-9-]{0,47}$/.test(value) ? value : undefined;
+const kinds: Record<string, string> = {app: 'App', domain: 'Domain', extension: 'Extension', pod: 'Pod'};
+// What a lock and its log lines call this command: command words and resource
+// names, never other arguments or values.
+function publicLabel(rest: string[]): string {
+  if (rest[0] === 'file-action') return 'deploy -f';
+  if (rest[0] === 'app-action') return ['app', named(rest[1]), named(rest[2])].filter(Boolean).join(' ');
+  if (rest[0] === 'server' || rest[0] === 'secret') return `${rest[0]} ${rest[1]}`;
+  const found = resourceOperation(rest);
+  if (!found) return rest[0]!;
+  const name = named(rest[2]), kind = kinds[found.resource];
+  return name && kind ? `${found.verb} ${kind}/${name}` : `${found.verb} ${found.resource}`;
 }
 
 // The VM's values win over this machine's environment; an absent one is unset,
@@ -59,7 +79,17 @@ export async function withSnapshotValues<T>(snapshot: Snapshot, fn: () => T | Pr
   }
 }
 
-export async function connectedCommand(args: string[], execute: (args: string[], session?: {prepareDomains: () => Promise<void>}) => Promise<void>, sessionOptions: {resources?: string[]} = {}): Promise<boolean> {
+// A plan that no longer matches is refused before any effect: nothing to save.
+const refused = (error: unknown) => error instanceof CliError && error.code === 'E_PLAN_CHANGED';
+
+export interface SessionSteps {
+  prepareDomains: () => Promise<void>;
+  // Adds fields to the history record of this command.
+  record?: (fields: Record<string, unknown>) => void;
+}
+// `operation` names the command in its lock and history. With `marksChanges`, `execute` calls
+// markChanging itself before its first effect; otherwise all of it counts.
+export async function connectedCommand(args: string[], execute: (args: string[], session?: SessionSteps) => Promise<void>, sessionOptions: {resources?: string[]; operation?: string; marksChanges?: boolean} = {}): Promise<boolean> {
   if (!args.includes('--ssh') && !args.includes('--connection')) {
     // Explicit legacy manifests and provider workflows retain their existing meaning.
     if (args.includes('-f') || args.includes('--file') || args[0] === 'provision' || args[1]?.endsWith('.json')) return false;
@@ -77,13 +107,14 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   const reads = operation?.resource === 'vm' && ['get','describe'].includes(operation.verb);
   if (!reads && rest.slice(0,2).some(v => ['vm', 'vms', 'disk', 'disks', 'backup-storage', 'provision'].includes(v)))
     throw usageError('Provider/VM/disk lifecycle uses the original provider manifest and Terraform state');
-  const initial = await fetchSnapshot({ssh} as Config);
+  tracked();
+  sweepTemps();
+  const initial = await fetchSnapshot({ssh} as Config, {verifyOwner: true});
   const name = initial.config.name;
   setServer(name);
   const transport = {name, ssh} as Config;
   const mutate = mutatesControl(rest,initial.config);
-  // Record only command identity, never arbitrary arguments or secret values.
-  const label = operation ? `${operation.verb} ${operation.resource}` : rest[0] === 'server' || rest[0] === 'secret' ? `${rest[0]} ${rest[1]}` : rest[0];
+  const label = sessionOptions.operation ?? publicLabel(rest);
   const scopeFor = (c:Config) => {
     if (!sessionOptions.resources) return controlResources(rest,c);
     const names = sessionOptions.resources.filter(r=>r.startsWith('app:')).map(r=>r.slice(4));
@@ -96,13 +127,35 @@ export async function connectedCommand(args: string[], execute: (args: string[],
   // A scoped operation may wait for a brief conflicting reservation (a server
   // operation, another app's rollout) when the operator opts in. A server
   // operation would refuse the moved revision after any wait, so it never waits.
-  const token = mutate ? await acquire(transport, label, resources, scoped ? lockWaitMs() : 0) : undefined;
+  const token = mutate ? crypto.randomUUID() : undefined;
   let domainToken: string | undefined;
+  // Every token a lock was asked with: a signal may come before the answer.
+  const asked = token ? [token] : [];
   let temp: string | undefined;
-  let preserve = false;
+  let preserve = false, done = false;
+  let abandon: (() => string) | undefined;
   let restoreEnv: (() => void) | undefined;
+  // One history record per change, saved with its result, failed or not. A command
+  // refused before its own work began saves nothing and has none.
+  const extra: Record<string, unknown> = {};
+  const entry = (failure?: unknown, saved?: Config) => {
+    const target = historyTarget(rest, label);
+    const image = !failure && saved ? imageOf(saved, target.resource) : undefined;
+    return historyRecord({...target, ok: !failure, ...(failure ? {code: failureCode(failure)} : {}),
+      ...(image ? {resolvedImage: image} : {}), ...extra});
+  };
+  const at = connectionArgs();
+  const drop = token ? guard({
+    release: async () => { for (const held of [...asked].reverse()) await giveBack(transport, held); },
+    done: () => done,
+    next: () => `${keptLockHint(at)}${preserve ? `. Private recovery retained at ${temp}` : ''}`,
+    abandon: () => abandon?.(),
+  }) : () => {};
+  if (token) try { await acquire(transport, label, resources, scoped ? lockWaitMs() : 0, token); }
+  catch (error) { drop(); throw error; }
   try {
-    let snapshot = await fetchSnapshot(transport);
+    // A read holds no lock the snapshot could have changed under: one fetch is enough.
+    let snapshot = token ? await fetchSnapshot(transport) : initial;
     setRevision(snapshot.revision);
     if(rest[0]==='file-action')console.log(`VM revision: ${snapshot.revision}`);
     if (token && !scoped && snapshot.revision !== initial.revision) throw coded('E_SERVER_CHANGED','Server changed while acquiring lock; rerun to review the new revision',{retryable:true});
@@ -162,7 +215,12 @@ export async function connectedCommand(args: string[], execute: (args: string[],
       }
       if(mutate && token) {
         if(app) appSecrets[app]=values;
-        await commitSnapshot(transport,snapshot,{...snapshot,revision:crypto.randomUUID(),env:app?snapshot.env:values,appSecrets},token,scoped);
+        await markChanging();
+        await settle(async () => {
+          await commitSnapshot(transport,snapshot,{...snapshot,revision:crypto.randomUUID(),env:app?snapshot.env:values,appSecrets,
+            state:withRecord(snapshot.state,entry())},token,scoped);
+          done = true;
+        });
       }
       report({scope:app??'server',action,applied:!!o['--apply']});
       console.log(`${action}: ${app??'server'} secrets${o['--apply']?' saved':''}; values hidden.${o['--apply']?'':' Pass --apply to save.'}`);
@@ -197,14 +255,15 @@ export async function connectedCommand(args: string[], execute: (args: string[],
     if (Object.keys(overrides).some(k => !keys.includes(k))) throw usageError('--env-file contains keys not referenced by this manifest/spec');
     const env = selectSecrets(secretConfig, {...snapshot.env, ...overrides});
     restoreEnv = setSecretEnv(keys, env);
-    temp = await mkdtemp(join(tmpdir(), '2server-session-'));
+    temp = await tempDir('2server-session-');
     await chmod(temp, 0o700);
     const state = join(temp, 'state');
     await mkdir(state, {mode: 0o700});
-    for (const [path, value] of Object.entries(snapshot.state)) await privateWrite(join(state, path), value);
+    // Only a change needs certificates and passwords as files; a read is answered from memory.
+    if (mutate) for (const [path, value] of Object.entries(snapshot.state)) await privateWrite(join(state, path), value);
     const manifest = join(temp, 'server.json');
     await privateWrite(manifest, JSON.stringify(c));
-    setSessionState(state);
+    setSessionState(state, mutate ? undefined : snapshot.state);
     setSshTransport(ssh);
     let failure: unknown;
     try {
@@ -212,14 +271,19 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         if (envPos < 0 || rest.slice(2).some(v => v !== '--apply')) throw usageError('server env requires --env-file and optional --apply');
         console.log(rest.includes('--apply') ? 'Referenced server secrets updated.' : 'Secret update validated; pass --apply to save.');
       } else {
+        if (rest.includes('--apply') && !sessionOptions.marksChanges) await markChanging();
         const legacy = ['validate','plan','setup','domains','deploy','rollback','extensions','verify','status'].includes(rest[0]) && (rest.length === 1 || rest[1]?.startsWith('--'));
         await execute(legacy ? [rest[0], manifest, ...rest.slice(1)] : [...rest, '-f', manifest], {
+          record: fields => { Object.assign(extra, fields); },
           prepareDomains: async () => {
             if (!token || !scoped || domainToken) return;
             // Publish the healthy rollout before waiting for domain work. Keep
             // the app reservation through the domain phase and final commit.
             await commitSnapshot(transport,snapshot,{...snapshot,config:await readConfig(manifest),appSecrets,state:await captureState(state)},token,true);
-            domainToken = await acquire(transport,'source domains',['domains'],120_000);
+            const next = crypto.randomUUID();
+            asked.push(next);
+            await acquire(transport,`${label}: domains`,['domains'],120_000,next);
+            domainToken = next;
             snapshot = await fetchSnapshot(transport);
             appSecrets = structuredClone(snapshot.appSecrets??{});
             importedAppSecrets = structuredClone(appSecrets);
@@ -232,7 +296,7 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         });
       }
     } catch (e) { failure = e; }
-    if (mutate && token) {
+    if (mutate && token && !refused(failure)) {
       const updated = await readConfig(manifest);
       // A failed apply can still have issued certificates. Preserve those while
       // retaining the last successful desired config and secret set.
@@ -241,27 +305,43 @@ export async function connectedCommand(args: string[], execute: (args: string[],
         config: {...updated, ssh: snapshot.config.ssh},
         env: failure ? snapshot.env : {...snapshot.env,...env},
         appSecrets: failure ? importedAppSecrets : appSecrets,
-        state: await captureState(state),
+        state: withRecord(await captureState(state), entry(failure, updated)),
       };
-      try { await commitSnapshot(transport, snapshot, next, token, scoped, domainToken?[domainToken]:[]); }
-      catch {
-        preserve = true;
-        await privateWrite(join(temp, 'recovery-snapshot.json'), JSON.stringify(next));
-        throw coded('E_STATE_SAVE',`VM state save failed; operation may have applied. Private recovery retained at ${temp}; inspect before retrying.`);
-      }
+      await markChanging();
+      // A second signal during the save leaves the state here instead.
+      abandon = () => {
+        writeFileSync(join(temp!, recoveryFile), JSON.stringify(next), {mode: 0o600});
+        return `The state may not be saved; private recovery retained at ${temp}`;
+      };
+      await settle(async () => {
+        try { await commitSnapshot(transport, snapshot, next, token, scoped, domainToken?[domainToken]:[]); }
+        catch {
+          preserve = true;
+          await privateWrite(join(temp!, recoveryFile), JSON.stringify(next));
+          throw coded('E_STATE_SAVE',`VM state save failed; operation may have applied. Private recovery retained at ${temp}; inspect before retrying.`);
+        }
+        done = true;
+      });
+      abandon = undefined;
     }
     if (failure) throw failure;
     return true;
   } finally {
+    // After a signal the handler alone ends this session.
+    if (interrupted()) await halted();
+    done = true;
     setVmSecrets();
     setSessionState();
     setSshTransport();
     restoreEnv?.();
-    if (temp && !preserve) await rm(temp, {recursive: true, force: true});
+    if (temp) { if (preserve) untrackTemp(temp); else await removeTemp(temp); }
     let releaseFailed = false;
-    for (const held of [domainToken,token]) {
-      if (held) try { await release(transport,held); } catch { releaseFailed = true; }
-    }
+    await settle(async () => {
+      for (const held of [domainToken,token]) {
+        if (held) try { await release(transport,held); } catch { releaseFailed = true; }
+      }
+    }, 15_000);
+    drop();
     if (releaseFailed) throw coded('E_PARTIAL',`VM lock release failed; inspect /opt/2server/control/lock before retrying.${preserve ? ` Private recovery retained at ${temp}.` : ''}`);
   }
 }

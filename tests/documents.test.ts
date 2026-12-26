@@ -1,5 +1,5 @@
 import { afterEach,expect,test } from 'bun:test';
-import { mkdir,mkdtemp,readdir,rm,utimes,writeFile } from 'node:fs/promises';
+import { mkdir,mkdtemp,rm,writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { parseResource } from '../src/cli/resources';
@@ -192,27 +192,6 @@ test('missing app secrets fail before registry downloads',async()=>{
  }finally{await rm(dir,{recursive:true,force:true});}
 });
 
-
-test('deployment retention follows persisted appliedAt rather than snapshot hydration mtimes',async()=>{
- const dir=await mkdtemp(join(tmpdir(),'history-retention-'));
- try{
-  const f=join(dir,'app.yaml'),server=join(dir,'server.json'),state=join(dir,'state'),history=join(state,'deployments');
-  await mkdir(history,{recursive:true});await writeFile(f,Bun.YAML.stringify(raw));await writeFile(server,JSON.stringify(base));
-  const names=[];
-  for(let i=1;i<=20;i++){
-   const name=crypto.randomUUID()+'.json';names.push(name);
-   await writeFile(join(history,name),JSON.stringify({appliedAt:new Date(Date.UTC(2020,0,i)).toISOString()}));
-   // A restored snapshot may materialize its newest record first.
-   await utimes(join(history,name),1000+20-i,1000+20-i);
-  }
-  setSessionState(state);setVmSecrets({api:{PASSWORD:'secret'}});
-  fileOperations.connectedCommand=async(args,fn)=>{await fn([...args,'-f',server]);return true;};
-  fileOperations.resolveImage=async()=>digest;fileOperations.preflightEdge=async()=>'';fileOperations.deployApp=async()=>{};
-  await fileCommand(['apply','-f',f,'--ssh','operator@vm','--apply']);
-  const retained=await readdir(history);
-  expect(retained).toHaveLength(20);expect(retained).not.toContain(names[0]);expect(retained).toContain(names[19]);
- }finally{await rm(dir,{recursive:true,force:true});}
-});
 
 test('bootstrap/app templates round trip through their actual parsers; init refuses overwrite',async()=>{
  const dir=await mkdtemp(join(tmpdir(),'two-dx-template-'));

@@ -53,27 +53,6 @@ That design is blocked on two Soot-side pieces:
 
 Until both exist, Discord receivers remain the delivery path.
 
-## Authenticated origin pulls
-
-The origin trusts Cloudflare by IP range in the provider firewall. Any
-Cloudflare zone, including one an attacker controls, can reach those ranges.
-
-Per-zone authenticated origin pulls would close that gap. It needs three
-changes:
-
-- a zone-scoped client certificate uploaded and enabled through the Cloudflare
-  API;
-- Caddy `client_auth` that requires and verifies the certificate per site;
-- an ordered rollout: enable Cloudflare first, then require the certificate at
-  the origin, with rollback in the reverse order.
-
-Acceptance needs the following evidence:
-
-- the token permission is documented;
-- a direct-to-origin request without the certificate is refused;
-- foreign zones are rejected;
-- recovery works after a partial provider failure.
-
 ## Provider-neutral hosts
 
 Any Debian or Ubuntu VM reachable by SSH can run 2server Apps today. Host
@@ -104,3 +83,11 @@ adverse-case tests and provider-specific staging evidence. Multi-cloud schedulin
 a general plugin loader and autonomous database repair remain outside the
 current scope. Operator evidence and deployment-specific decisions belong in
 the consuming repository.
+
+## Done
+
+- **Authenticated origin pulls**, opt-in per Domain
+  ([how it works](operator-guide.md#authenticated-origin-pulls)). Tested against
+  the real Caddy 2.10.2 and a fake Cloudflare. It has **not** run against the real
+  Cloudflare. Before relying on it, try it on a hostname you can lose, then check
+  enable, a direct request without the certificate, renewal and disable there.

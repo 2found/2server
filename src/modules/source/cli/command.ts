@@ -1,10 +1,11 @@
 import { defaultNetwork,masterAddress } from '../../cluster/domain/placement';
-import { lstat,mkdir,mkdtemp,open,readdir,rm,writeFile } from 'node:fs/promises';
+import { lstat,mkdir,open,writeFile } from 'node:fs/promises';
 import { constants } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { dirname,join,resolve } from 'node:path';
 import { resourceCommand } from '../../../cli/resources';
+import { markChanging } from '../../../shared/infrastructure/interrupt';
 import { operatorState } from '../../../shared/infrastructure/operator-state';
+import { removeTemp,tempDir } from '../../../shared/infrastructure/temp';
 import { readData } from '../../../shared/infrastructure/serialization';
 import { vmSecret } from '../../../shared/infrastructure/vm-secrets';
 import { bindWorkload } from '../../apps/application/bind-workload';
@@ -34,8 +35,11 @@ import { parseDocument } from '../application/documents';
 import type { Document } from '../domain/document';
 import type { PlanDecision } from '../../extensions/domain/types';
 import { appTemplate,extensionTemplate,serverTemplate,serviceTemplate,templateApp } from '../application/templates';
+import { pullTemplateImages,templateImages } from '../application/template-images';
 import { assertBindings,authoritativeApp } from "../domain/app";
 import { changes,domainActions } from '../domain/changes';
+import { canonical,isPlanId } from '../domain/plan-id';
+import { planApproval } from '../application/plan-approval';
 import { serviceSchema } from '../../extensions/domain/service';
 import { reconcileZone } from '../../zones/application/reconcile';
 import { isJson,report,sessionRevision } from '../../../shared/cli/output';
@@ -51,6 +55,7 @@ export const fileHelp=`Source configuration (YAML or JSON):
   2srv <plan|apply|deploy|delete|get|rollback> -f FILE [--connection FILE|--ssh user@host] [--apply]
   delete -f FILE --purge [--apply]  # template App/Service: removes owned data, also after a plain delete
   apply/deploy: [--image repository:tag|repository@sha256:...] [--migrations-applied]
+  apply/deploy/delete --apply --if-plan ID  # only the change that the plan with this id showed
   native template App / kind: SootSource: deploy -f FILE --apply  # plans and applies in one step
     it asks before replacing edits made on the instance; --replace-edits answers yes (CI)
     offline review: plan --plan-output PRIVATE_FILE; deploy --plan-file PRIVATE_FILE --apply
@@ -67,7 +72,7 @@ function parseArgs(args:string[]) {
  const result:Record<string,string>={};
  for(let i=1;i<args.length;i++) {
   const flag=args[i]==='--file'?'-f':args[i];
-  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits'].includes(flag)) throw usageError(`unknown option ${flag}`,`Run 2srv ${args[0]} --help`);
+  if(!['-f','--image','--connection','--ssh','--port','--identity','--apply','--migrations-applied','--plan-output','--plan-file','--purge','--replace-edits','--if-plan'].includes(flag)) throw usageError(`unknown option ${flag}`,`Run 2srv ${args[0]} --help`);
   if(flag in result) throw usageError(`${flag} is given twice`);
   if(['--apply','--migrations-applied','--purge','--replace-edits'].includes(flag)) result[flag]='true';
   else { const value=args[++i]; if(!value||value.startsWith('-')) throw usageError(`Missing ${flag}`);result[flag]=value; }
@@ -100,17 +105,26 @@ function redacted(value:unknown):unknown {
  if(value&&typeof value==='object')return Object.fromEntries(Object.entries(value).map(([k,v])=>[k,k==='env'||k==='environment'?Object.fromEntries(Object.keys(v as object).map(key=>[key,'<value hidden>'])):redacted(v)]));
  return value;
 }
+// Not prompt(): it blocks the process, and a signal would wait for the answer.
+function askLine(question:string):Promise<string|null> {
+ process.stdout.write(`${question} `);
+ return new Promise(resolve=>{
+  const done=(answer:string|null)=>{process.stdin.off('data',read).off('end',end).pause();resolve(answer);};
+  const read=(data:Buffer)=>done(data.toString().split('\n')[0]!),end=()=>done(null);
+  process.stdin.once('data',read).once('end',end).resume();
+ });
+}
 // One-step deploy: plan and apply in the same locked session. A plan that
 // replaces nothing on the instance is approved as-is; one that would discard
 // edits made on the instance needs --replace-edits or the operator typing the
 // name at an interactive terminal. Plan files remain the offline review path.
 export async function decidePlan(planned:{artifact:unknown;decision?:PlanDecision},label:string,o:Record<string,string>,
-  ask:(question:string)=>string|null=question=>!isJson()&&process.stdin.isTTY&&process.stdout.isTTY?prompt(question):null):Promise<unknown> {
+  ask:(question:string)=>string|null|Promise<string|null>=question=>!isJson()&&process.stdin.isTTY&&process.stdout.isTTY?askLine(question):null):Promise<unknown> {
  const d=planned.decision;
  if(!d)throw coded('E_CONFIRM','This deployment needs a reviewed plan: plan --plan-output PRIVATE_FILE, review it, then deploy --plan-file PRIVATE_FILE --apply');
  console.log(`${d.kind==='replace'?'Review':'Plan'}: ${d.message}.`);
  if(d.kind==='replace'&&!o['--replace-edits']) {
-  const answer=ask(`Type ${label} to replace them (anything else cancels):`);
+  const answer=await ask(`Type ${label} to replace them (anything else cancels):`);
   if(answer===null)throw coded('E_CONFIRM',`${d.message}. Re-run with --replace-edits to replace them, or review a plan file (plan --plan-output)`);
   if(answer.trim()!==label)throw coded('E_CONFIRM','Not confirmed; nothing was changed');
  }
@@ -144,7 +158,7 @@ async function sootSourceCommand(command:string,o:Record<string,string>,path:str
  const connection=o['--connection']?resolve(o['--connection']):o['--ssh']??await findConnection();
  if(!connection)throw coded('E_NOT_CONNECTED','No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
  if(!conn.length)conn.push('--connection',connection);
- const dir=await mkdtemp(join(tmpdir(),'2server-document-'));
+ const dir=await tempDir('2server-document-');
  try {
   const pending=join(dir,'spec.json');await writeFile(pending,JSON.stringify(doc),{mode:0o600});
   const mutate=!!o['--apply'];
@@ -166,10 +180,11 @@ async function sootSourceCommand(command:string,o:Record<string,string>,path:str
    let artifact:unknown;
    if(o['--plan-file'])artifact=await readPlanFile(o['--plan-file']);
    else {const planned=await bound.plan({...input,config:c});console.log(JSON.stringify(planned.summary,null,2));artifact=await decidePlan(planned,id,o);}
+   await markChanging();
    const result=await bound.apply({...input,config:c,artifact});console.log(JSON.stringify(result.summary,null,2));
    if(result.status!=='applied')throw new Error(`SootSource deployment ${result.status}; inspect the runtime receipt before retrying`);
-  });
- } finally {await rm(dir,{recursive:true,force:true});}
+  },{marksChanges:true,operation:`${command} SootSource/${doc.spec.source??doc.metadata.name}`});
+ } finally {await removeTemp(dir);}
  return true;
 }
 export async function fileCommand(args:string[]):Promise<boolean> {
@@ -208,6 +223,14 @@ export async function fileCommand(args:string[]):Promise<boolean> {
  const doc=parseDocument(await readData(path));
  const configFiles=await loadConfigFiles(path,doc);
  const native=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name)?.sourceDeployment:undefined;
+ const ifPlan=o['--if-plan'];
+ if(ifPlan!==undefined) {
+  if(!['apply','deploy','delete'].includes(args[0])||!o['--apply'])throw usageError('--if-plan applies to deploy, apply or delete -f FILE with --apply');
+  if(!isPlanId(ifPlan))throw usageError('--if-plan takes the plan id that plan printed, or at least its first 12 characters');
+  // Where the change is not two desired documents there is nothing to compare, so refuse.
+  if(doc.kind==='SootSource'||(args[0]!=='delete'&&native))throw usageError('This deployment has no plan id; review a plan file with plan --plan-output, then deploy --plan-file');
+  if(doc.kind==='Extension'&&extensionForCliName(doc.template??doc.metadata.name)?.source)throw usageError('This template deploys through its provider and has no plan id; --if-plan cannot be checked');
+ }
  if(doc.kind==='SootSource')return sootSourceCommand(args[0],o,path,doc);
  if((o['--plan-output']||o['--plan-file'])&&!native)throw usageError('Reviewed plan files require a native source-deployment capability');
  if(o['--plan-output']&&(!['plan','apply','deploy'].includes(args[0])||o['--apply']||o['--plan-file']))throw usageError('--plan-output requires a read-only source plan');
@@ -234,6 +257,7 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   if(!source.operations.includes(args[0]))throw usageError(`This template supports ${source.operations.join('/')} from its source file; retirement requires its provider workflow`);
   const mutate=['apply','deploy'].includes(args[0])&&!!o['--apply'];
   const run=async(config?:Config)=>{
+    if(mutate)await markChanging();
     const result=await source.run({operation:args[0],spec:doc.spec,instance:doc.metadata.name,template:doc.template??doc.metadata.name,apply:mutate,config});
     console.log(JSON.stringify(result,null,2));
     if(!mutate&&args[0]!=='get')console.log(source.planMessage);
@@ -257,10 +281,12 @@ export async function fileCommand(args:string[]):Promise<boolean> {
  const connection=o['--connection']?resolve(o['--connection']):o['--ssh']??await findConnection();
  if(!connection)throw coded('E_NOT_CONNECTED','No connection found; run 2srv connect --ssh user@host, or pass --connection FILE');
  if(!conn.length)conn.push('--connection',connection);
- const dir=await mkdtemp(join(tmpdir(),'2server-document-'));
+ const dir=await tempDir('2server-document-');
  try {
   const pending=join(dir,'spec.json');await writeFile(pending,JSON.stringify(doc),{mode:0o600});
   const mutate=['apply','deploy','delete','rollback'].includes(args[0])&&!!o['--apply'];
+  // Called right before each first effect: until then an interrupted run changed nothing.
+  const begin=async()=>{if(mutate)await markChanging();};
   // Docker resolves each pull's returned digest; the shared layer cache does
   // not need a control lock, including plans that resolve mutable tags.
   const resources = doc.kind==='App' && ['apply','deploy','rollback'].includes(args[0])
@@ -285,10 +311,15 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    if(provisional.preDeploy)await fileOperations.resolveEnv({name:provisional.name,env:{},secrets:provisional.preDeploy.secrets??{}},c);
    // Check cross-resource collisions before any registry download.
    configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),provisional]});
-   await fileOperations.planSourceDomains(c,doc.domains);
+   dns=await fileOperations.planSourceDomains(c,doc.domains);
    return provisional;
   };
+  // The domains of this file as the server has them, apart from other resources'.
+  const byName=(a:{name:string},b:{name:string})=>a.name.localeCompare(b.name);
+  const configured=(c:Config,wanted:{name:string}[])=>c.domains.filter(d=>wanted.some(w=>w.name===d.name)).sort(byName);
   let prepared: {image:string;server:string} | undefined;
+  // What Cloudflare would be asked to change, as the plan printed it.
+  let dns: unknown;
   if(mutate && doc.kind==='App' && ['apply','deploy'].includes(args[0])) {
    const requested=o['--image']??doc.spec.image;imageReference.parse(requested);
    await fileOperations.connectedCommand(['file-action','--spec',pending,...conn],async internal=>{
@@ -297,9 +328,19 @@ export async function fileCommand(args:string[]):Promise<boolean> {
     prepared={image:await fileOperations.resolveImage(c,requested,true),server:c.name};
    },{resources});
   }
+  let pulled: {server:string;digests:Map<string,string>} | undefined;
+  if(mutate && ['apply','deploy'].includes(args[0]) && (doc.kind==='Extension'||doc.kind==='Service')) {
+   const images=templateImages(doc.spec,doc.kind==='Service'?serviceSchema:extensionForCliName(doc.template??doc.metadata.name)?.schema);
+   if(images.written.length||images.defaults.length) await fileOperations.connectedCommand(['file-action','--spec',pending,...conn],async internal=>{
+    const c=await readConfig(internal.at(-1)!);
+    pulled={server:c.name,digests:await pullTemplateImages(images,(ref,pull)=>fileOperations.resolveImage(c,ref,pull))};
+   });
+  }
   let deployed='';
   await fileOperations.connectedCommand(['file-action','--spec',pending,...conn,...(mutate?['--apply']:[])],async (internal,session)=>{
    const manifest=internal.at(-1)!;let c=await readConfig(manifest);
+   // The server as a delete or rollback left it, for the history record.
+   let left:Config|undefined;
    console.log(`Config: ${path}\nConnection: ${connection}\nServer: ${c.name}\nResource: ${doc.kind==='Extension'&&doc.template?'App':doc.kind}/${doc.metadata.name}`);
    const named=doc.kind==='Extension'&&!!doc.template;
    const resource=named?'app':doc.kind==='Service'?'extension':doc.kind.toLowerCase();const extDoc=doc.kind==='Extension'?extensionForCliName(doc.template??doc.metadata.name):undefined;const name=named?doc.metadata.name:extDoc?.name??doc.metadata.name;
@@ -307,14 +348,23 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    const label=`${named?'App':doc.kind}/${doc.metadata.name}`;
    if(['plan','apply','deploy'].includes(args[0]))report({revision:sessionRevision(),resource:label,changes:[],domains:[],restarts:[]});
    else if(args[0]!=='get')report({resource:label,applied:mutate});
+   const approve=planApproval({server:c.name,resource:label,apply:mutate,given:ifPlan,
+    // The options that are part of the id: without them the preview has another one.
+    preview:args[0]==='delete'?`delete -f ${o['-f']}${o['--purge']?' --purge':''}`:`plan -f ${o['-f']}${o['--image']?` --image ${o['--image']}`:''}`});
+   if(mutate)session?.record?.({configPath:path,...(doc.kind==='App'&&args[0]!=='delete'&&args[0]!=='rollback'?{requestedImage:o['--image']??doc.spec.image}:{})});
    if(doc.kind==='Zone'){
     if(['delete','rollback'].includes(args[0]))throw usageError('Zone policies are retained; disable owned rules in the Zone file and apply. Explicit retirement stays in Cloudflare.');
     if(args[0]==='get'){const found={zone:doc.spec.zone,configured:c.cloudflare.zones?.[doc.spec.zone]??null};report(found);console.log(JSON.stringify(found,null,2));return;}
     {const {zone,...wanted}=doc.spec;report({changes:changes(c.cloudflare.zones?.[zone],wanted,'spec')});}
-    await fileOperations.reconcileZone(c,doc.spec,mutate);
+    await begin();
+    const {zone:zoneName,...policy}=doc.spec;
+    await fileOperations.reconcileZone(c,doc.spec,mutate,async live=>{
+     // Cloudflare's answer counts by what it would change, not by its rule count.
+     const actions=(part?:{changes:{name?:string;action:string}[]})=>part?.changes.map(({name,action})=>({name,action}))??null;
+     await approve({before:c.cloudflare.zones?.[zoneName]??null,after:policy,domains:{zone:zoneName,plan:live.plan,cacheRules:actions(live.cacheRules),rateLimit:actions(live.rateLimit),wafRules:actions(live.wafRules)}});
+    });
     if(mutate){
-     const {zone,...policy}=doc.spec;
-     c=configSchema.parse({...c,cloudflare:{...c.cloudflare,zones:{...c.cloudflare.zones,[zone]:policy}}});
+     c=configSchema.parse({...c,cloudflare:{...c.cloudflare,zones:{...c.cloudflare.zones,[zoneName]:policy}}});
      await Bun.write(manifest,JSON.stringify(c));
      deployed=`Deployed ${label}.`;
     }
@@ -327,6 +377,13 @@ export async function fileCommand(args:string[]):Promise<boolean> {
    if(['get','delete','rollback'].includes(args[0])) {
     if(args[0]==='rollback'&&doc.kind!=='App')throw usageError('Stateful extensions require their restore/update workflow');
     const before=await Bun.file(manifest).text();
+    if(args[0]==='delete') {
+     const wanted='domains' in doc?doc.domains:[];
+     const installed=named?c.extensionApps[name]:doc.kind==='Service'?c.extensions.services[name]:doc.kind==='App'?c.apps.find(a=>a.name===name)
+      :doc.kind==='Domain'?c.domains.find(d=>d.name===name):(c.extensions as Record<string,unknown>)[name];
+     // A purge also removes data, found through the file when the entry is gone.
+     await approve({before:installed??null,after:o['--purge']?{purge:true,document:doc,configFiles:configFiles??null}:null,domains:{before:configured(c,wanted)}});
+    }
     if(o['--purge']&&!(named?c.extensionApps[name]:c.extensions.services[name])) {
      // A plain delete stops the workload and drops its manifest entry but keeps
      // its root, data and secrets, so the source file names what to purge. The
@@ -335,180 +392,200 @@ export async function fileCommand(args:string[]):Promise<boolean> {
       :{...c,extensions:{...c.extensions,services:{...c.extensions.services,[name]:doc.spec}}});
      await Bun.write(manifest,JSON.stringify(c));
     }
+    await begin();
     try {await fileOperations.resourceCommand([args[0],resource,doc.metadata.name,'-f',manifest,...(o['--purge']?['--purge']:[]),...(mutate?['--apply']:[])]);}
     catch(e){await Bun.write(manifest,before);throw e;}
-    if(!mutate)await Bun.write(manifest,before);
-    return;
-   }
-   checkDependencies(c);
-   if(doc.kind==='App') {
-    const requested=o['--image']??doc.spec.image;imageReference.parse(requested);
-    const old=c.apps.find(a=>a.name===name);
-    if(prepared && prepared.server!==c.name)throw coded('E_SERVER_CHANGED','Server identity changed during image preparation; reconnect explicitly');
-    const provisional=await prepareApp(c);
-    const image=prepared?.image??await fileOperations.resolveImage(c,requested);
-    const next=composed(()=>appSchema.parse({...provisional,image}));
-    const updated=composed(()=>configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),next]}));
-    report({changes:changes(old,next,'spec'),domains:domainActions(c.domains,doc.domains),image,previous:old?.image??null});
-    console.log(JSON.stringify({requestedImage:requested,resolvedImage:image,before:redacted(old??null),after:redacted(next),domains:doc.domains},null,2));
-    if(!mutate){console.log('Plan only; pass --apply to deploy. Registry image layers may have been pulled.');return;}
-    confirmComposeMigrations(!!o['--migrations-applied']);
-    try {await fileOperations.preflightEdge(withExtensionDomains(updated),false);await fileOperations.deployApp(updated,next);}
-    finally {confirmComposeMigrations(false);}
-    await Bun.write(manifest,JSON.stringify(updated)); c=updated;
-    // Only for the answer: the rollout succeeded, so a failed read must not fail it.
-    if(isJson())report({generation:await fileOperations.currentGeneration(c,name).catch(()=>null)});
-    // Unchanged domains are only verified: no `domains` reservation, so another
-    // app's deploy never waits behind this one's routine re-apply.
-    const unchanged=doc.domains.length?await fileOperations.domainChanges(c,doc.domains,operatorState(c.name)):undefined;
-    if(unchanged&&'auth' in unchanged&&await fileOperations.verifyUnchanged(c,doc.domains,unchanged.auth)) {
-     console.log('Domains unchanged; verified origin and public routes without the domains lock');
-    } else {
-     if(unchanged)console.log(`Domains: ${'reason' in unchanged?unchanged.reason:'verification failed'}; reconciling under the domains lock`);
-     if(doc.domains.length) {await session?.prepareDomains();c=await readConfig(manifest);}
-     for(const domain of doc.domains) {
-      const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
-      await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
-      c=await readConfig(manifest);
-     }
-    }
+    if(!mutate){await Bun.write(manifest,before);return;}
+    left=await readConfig(manifest);
    } else {
-    const spec:Record<string,any>=doc.kind==='Domain'?{...doc.spec,name}:structuredClone(doc.spec);
-    // `expose` sits beside `spec` in the file; a Service entry holds both together.
-    if(doc.kind==='Service'&&doc.expose)spec.expose=doc.expose;
-    const published=doc.kind==='Extension'&&doc.template?{...(doc.expose?{expose:doc.expose}:{})}:{};
-    if(doc.kind==='Domain')await fileOperations.planSourceDomains(c,[domainSchema.parse({...doc.spec,name})]);
-    if(doc.kind==='Extension') {
-      // Named apps resolve their own VM namespace; legacy inputs retain global scope.
-      const refs=doc.secrets;
-      const required=new Set([...secretKeys([spec,doc.webhooks]),...(configFiles??[]).flatMap(f=>configFileRefs(f.content))]);
-      for(const key of required)if(!refs[key])throw coded('E_INVALID_FILE',`Declare secrets.${key} in the extension file`);
-      for(const [key,ref] of Object.entries(refs)) {
-        if(!required.has(key))throw coded('E_INVALID_FILE',`Unused extension secret declaration ${key}`);
-        if(!named&&key!==ref.key)throw coded('E_INVALID_FILE','Extension secret reference key must match its Env field');
-        if(!(named?vmSecret(name,ref.key):process.env[ref.key]))throw coded('E_MISSING_SECRET',`Missing VM secret ${ref.key}; use 2srv secret set ${named?`--app ${name} `:''}--env-file FILE --apply`);
-      }
-    }
-    if(doc.kind==='Extension'&&doc.template) {
-      const preview=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}});
-      const generated=extensionFor(preview,name)?.domains?.(preview)??[];
-      // Generated template domains are extension-owned, so inspect separately
-      // from configSchema's user-domain collision check during reconciliation.
-      await fileOperations.planSourceDomains(c,doc.domains);
-      if(generated.length) {
-        const {cloudflareClient,inspectDomains}=await import('../../domains/application/reconcile');
-        const {resolveOrigin}=await import('../../domains/infrastructure/origin');
-        await resolveOrigin(preview);
-        console.log(JSON.stringify((await inspectDomains(cloudflareClient(preview),{...preview,domains:generated})).map(p=>({domain:p.domain.name,hosts:p.domain.hosts,ssl:p.sslChange?'set zone Full (strict)':'keep strict'})),null,2));
-      }
-    }
-    if(doc.kind==='Extension'||doc.kind==='Service') {
-      const pin=async(ref:string)=>ref.includes('@sha256:')?ref:`${ref}@${(await fileOperations.resolveImage(c,ref)).split('@')[1]}`;
-      if(typeof spec.image==='string')spec.image=await pin(spec.image);
-      // Each tag resolves through its own registry pull on the VM; resolve them
-      // together, since this runs inside the operation's control reservation.
-      const images=(spec as Record<string,unknown>).images;if(images&&typeof images==='object')await Promise.all(Object.entries(images).map(async([key,value])=>{if(typeof value==='string')(images as Record<string,string>)[key]=await pin(value);}));
-    }
-    const existing=doc.kind==='Extension'?(named?c.extensionApps[name]?.spec:(c.extensions as Record<string,unknown>)[name]):doc.kind==='Service'?c.extensions.services[name]:c.domains.find(d=>d.name===name);
-    if((doc.kind==='Extension'||doc.kind==='Service')&&existing) {
-      const locked=doc.kind==='Service'?['dataPath']:(extDoc?.immutable??[]);
-      for(const field of locked)if((existing as Record<string,unknown>)[field]!==(spec as Record<string,unknown>)[field])throw coded('E_INVALID_FILE',`Changing ${field} requires explicit stateful data migration; refusing implicit replacement`);
-    }
-    if(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template)) {
-      const entry=doc.kind==='Service'?c.extensions.services[name]:c.extensionApps[name], was=entry?.expose?.cluster, now=doc.expose?.cluster;
-      if(was!==now)console.log(`${name}: ${now?`publish port ${now} on the cluster address ${masterAddress(c.cluster?.cidr??defaultNetwork.cidr)} (not on the internet)`:'stop publishing on the cluster address'}${entry?`\nRestarts ${name} once.`:''}`);
-    }
-    // Both sides as the server stores them, so a default is not a change.
-    const entry=named?c.extensionApps[name]:undefined;
-    const next=named?composed(()=>configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}})):undefined;
-    {
-     const domain=doc.kind==='Domain'?domainSchema.parse(spec):undefined;
-     const changed=next?changes(entry,next.extensionApps[name],'')
-       :changes(existing,doc.kind==='Service'?serviceSchema.parse(spec):domain??extDoc!.schema.parse(spec),'spec');
-     const image=(value:unknown)=>(value as {image?:unknown}|undefined)?.image??null;
-     report({changes:changed,
-       domains:domainActions(c.domains,domain?[domain]:'domains' in doc?doc.domains:[]),
-       restarts:existing&&changed.length&&doc.kind!=='Domain'?[doc.metadata.name]:[],
-       ...(doc.kind==='Domain'?{}:{image:image(spec),previous:image(existing)})});
-    }
-    console.log(JSON.stringify({before:redacted(existing??null),after:redacted(spec),...(named&&(configFiles||c.extensionApps[name]?.configFiles)?{configFiles:{before:configFileSummary(c.extensionApps[name]?.configFiles)??null,after:configFileSummary(configFiles)??null}}:{})},null,2));
-    if(doc.kind==='Extension'&&doc.template) {
-      if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw usageError('Cannot change an installed app template');
-      const updated=next!;
-      const capability=extensionFor(updated,name)?.sourceDeployment;
-      if(capability) {
-        const input={path,document:doc,config:updated};
-        if(!mutate){
-          const result=await capability.plan(input);
-          if(o['--plan-output']){
-            const target=resolve(o['--plan-output']);await mkdir(dirname(target),{recursive:true,mode:0o700});
-            await writeFile(target,JSON.stringify(result.artifact,null,2)+'\n',{mode:0o600,flag:'wx'});
-          }
-          console.log(JSON.stringify(result.summary,null,2));
-          if(result.decision)console.log(`${result.decision.message}.\nDeploy: 2srv deploy -f ${path} --apply${result.decision.kind==='replace'?' (asks before replacing; --replace-edits in CI)':''}`);
-          return;
-        }
-        let artifact:unknown;
-        if(o['--plan-file'])artifact=await readPlanFile(o['--plan-file']);
-        else {const planned=await capability.plan(input);console.log(JSON.stringify(planned.summary,null,2));artifact=await decidePlan(planned,name,o);}
-        await fileOperations.preflightEdge(withExtensionDomains(updated),false);
-        const result=await capability.apply({...input,artifact});console.log(JSON.stringify(result.summary,null,2));
-        if(result.status==='rejected'||result.status==='pending')throw new Error(`Native source deployment ${result.status}; inspect runtime receipt before retrying`);
-        const applied=configSchema.parse({...updated,extensionApps:{...updated.extensionApps,[name]:{...updated.extensionApps[name],spec:result.spec}}});
-        await Bun.write(manifest,JSON.stringify(applied));c=applied;
-        if(result.status==='initialized')return;
-        try {
-          if(doc.domains.length){await session?.prepareDomains();c=await readConfig(manifest);}
-          for(const domain of doc.domains) {
-            const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
-            await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
-            c=await readConfig(manifest);
-          }
-          await capability.verify?.({...input,config:c});
-        }catch(e){throw coded('E_PARTIAL',`Native runtime deployment acknowledged; domain/TLS/API phase unresolved (${redact(String((e as Error)?.message??e))}). Inspect release status and private recovery before retrying.`);}
-        return;
-      }
-      for(const line of await movedSatellites(c,updated,name))console.warn(line);
-      if(!mutate){
-        for(const line of await extensionFor(updated,name)?.stateful?.plan?.(updated,entry?.spec)??[])console.log(line);
-        console.log('Plan only; pass --apply to deploy this app template.');return;
-      }
-      try {await fileOperations.deployExtension(updated,name,operatorState(c.name));}
-      catch(e) {
-        // It runs on the master, so the server has to know what it runs.
-        if(e instanceof SatelliteFailure)await Bun.write(manifest,JSON.stringify(updated));
-        throw e;
-      }
-      await Bun.write(manifest,JSON.stringify(updated));c=updated;
+    checkDependencies(c);
+    if(doc.kind==='App') {
+     const requested=o['--image']??doc.spec.image;imageReference.parse(requested);
+     const old=c.apps.find(a=>a.name===name);
+     if(prepared && prepared.server!==c.name)throw coded('E_SERVER_CHANGED','Server identity changed during image preparation; reconnect explicitly');
+     const provisional=await prepareApp(c);
+     const image=prepared?.image??await fileOperations.resolveImage(c,requested);
+     const next=composed(()=>appSchema.parse({...provisional,image}));
+     const updated=composed(()=>configSchema.parse({...c,apps:[...c.apps.filter(a=>a.name!==name),next]}));
+     report({changes:changes(old,next,'spec'),domains:domainActions(c.domains,doc.domains),image,previous:old?.image??null});
+     if(!old?.isolated!==!next.isolated)console.log(old?`network: ${old.isolated?'isolated → shared':'shared → isolated'}`:'network: isolated');
+     console.log(JSON.stringify({requestedImage:requested,resolvedImage:image,before:redacted(old??null),after:redacted(next),domains:doc.domains},null,2));
+     const domainsBefore=configured(c,doc.domains);
+     await approve({before:old??null,after:next,domains:{before:domainsBefore,after:[...doc.domains].sort(byName),dns}});
+     if(!mutate){console.log('Plan only; pass --apply to deploy. Registry image layers may have been pulled.');return;}
+     confirmComposeMigrations(!!o['--migrations-applied']);
+     try {await fileOperations.preflightEdge(withExtensionDomains(updated),false);await begin();await fileOperations.deployApp(updated,next);}
+     finally {confirmComposeMigrations(false);}
+     await Bun.write(manifest,JSON.stringify(updated)); c=updated;
+     // Only for the answer: the rollout succeeded, so a failed read must not fail it.
+     if(isJson())report({generation:await fileOperations.currentGeneration(c,name).catch(()=>null)});
+     // Unchanged domains are only verified: no `domains` reservation, so another
+     // app's deploy never waits behind this one's routine re-apply.
+     const unchanged=doc.domains.length?await fileOperations.domainChanges(c,doc.domains,operatorState(c.name)):undefined;
+     if(unchanged&&'auth' in unchanged&&await fileOperations.verifyUnchanged(c,doc.domains,unchanged.auth)) {
+      console.log('Domains unchanged; verified origin and public routes without the domains lock');
+     } else {
+      if(unchanged)console.log(`Domains: ${'reason' in unchanged?unchanged.reason:'verification failed'}; reconciling under the domains lock`);
+      if(doc.domains.length) {await session?.prepareDomains();c=await readConfig(manifest);}
+      // Another command may have changed a domain of this file before the lock was ours.
+      if(ifPlan!==undefined&&canonical(configured(c,doc.domains))!==canonical(domainsBefore))
+       throw coded('E_PARTIAL',`${label} was released, but its domains changed on the server after the plan; they were not applied`,{hint:`Run plan -f ${o['-f']} again, review it, then deploy it`});
       for(const domain of doc.domains) {
-        const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
-        await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
-        c=await readConfig(manifest);
+       const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
+       await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
+       c=await readConfig(manifest);
       }
+     }
     } else {
-    const f=join(dir,'resource.json');await Bun.write(f,JSON.stringify(spec));
-    const before=await Bun.file(manifest).text();
-    if(doc.kind==='Extension'&&extDoc?.acceptsWebhooks)await Bun.write(manifest,JSON.stringify({...c,extensions:{...c.extensions,webhooks:doc.webhooks,alertWebhookEnv:undefined}}));
-    try {await fileOperations.resourceCommand([existing?'update':'create',resource,doc.metadata.name,'-f',manifest,'--spec',f,...(mutate?['--apply']:[])]);}
-    catch(e){await Bun.write(manifest,before);throw e;}
-    if(!mutate)await Bun.write(manifest,before);
+     if(pulled && pulled.server!==c.name)throw coded('E_SERVER_CHANGED','Server identity changed during image preparation; reconnect explicitly');
+     const spec:Record<string,any>=doc.kind==='Domain'?{...doc.spec,name}:structuredClone(doc.spec);
+     // `expose` sits beside `spec` in the file; a Service entry holds both together.
+     if(doc.kind==='Service'&&doc.expose)spec.expose=doc.expose;
+     const published=doc.kind==='Extension'&&doc.template?{...(doc.expose?{expose:doc.expose}:{})}:{};
+     if(doc.kind==='Domain')dns=await fileOperations.planSourceDomains(c,[domainSchema.parse({...doc.spec,name})]);
+     if(doc.kind==='Extension') {
+       // Named apps resolve their own VM namespace; legacy inputs retain global scope.
+       const refs=doc.secrets;
+       const required=new Set([...secretKeys([spec,doc.webhooks]),...(configFiles??[]).flatMap(f=>configFileRefs(f.content))]);
+       for(const key of required)if(!refs[key])throw coded('E_INVALID_FILE',`Declare secrets.${key} in the extension file`);
+       for(const [key,ref] of Object.entries(refs)) {
+         if(!required.has(key))throw coded('E_INVALID_FILE',`Unused extension secret declaration ${key}`);
+         if(!named&&key!==ref.key)throw coded('E_INVALID_FILE','Extension secret reference key must match its Env field');
+         if(!(named?vmSecret(name,ref.key):process.env[ref.key]))throw coded('E_MISSING_SECRET',`Missing VM secret ${ref.key}; use 2srv secret set ${named?`--app ${name} `:''}--env-file FILE --apply`);
+       }
+     }
+     if(doc.kind==='Extension'&&doc.template) {
+       const preview=configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}});
+       const generated=extensionFor(preview,name)?.domains?.(preview)??[];
+       // Generated template domains are extension-owned, so inspect separately
+       // from configSchema's user-domain collision check during reconciliation.
+       dns=await fileOperations.planSourceDomains(c,doc.domains);
+       if(generated.length) {
+         const {cloudflareClient,inspectDomains}=await import('../../domains/application/reconcile');
+         const {resolveOrigin}=await import('../../domains/infrastructure/origin');
+         await resolveOrigin(preview);
+         const own=(await inspectDomains(cloudflareClient(preview),{...preview,domains:generated})).map(p=>({domain:p.domain.name,hosts:p.domain.hosts,ssl:p.sslChange?'set zone Full (strict)':'keep strict'}));
+         dns={file:dns,generated:own};
+         console.log(JSON.stringify(own,null,2));
+       }
+     }
+     if(doc.kind==='Extension'||doc.kind==='Service') {
+       const pin=async(ref:string)=>ref.includes('@sha256:')?ref:`${ref}@${pulled?.digests.get(ref)??(await begin(),await fileOperations.resolveImage(c,ref)).split('@')[1]}`;
+       if(typeof spec.image==='string')spec.image=await pin(spec.image);
+       // A change already has its digests. A plan asks here, one registry pull per
+       // tag on the VM, all at once.
+       const images=(spec as Record<string,unknown>).images;if(images&&typeof images==='object')await Promise.all(Object.entries(images).map(async([key,value])=>{if(typeof value==='string')(images as Record<string,string>)[key]=await pin(value);}));
+     }
+     const existing=doc.kind==='Extension'?(named?c.extensionApps[name]?.spec:(c.extensions as Record<string,unknown>)[name]):doc.kind==='Service'?c.extensions.services[name]:c.domains.find(d=>d.name===name);
+     if((doc.kind==='Extension'||doc.kind==='Service')&&existing) {
+       const locked=doc.kind==='Service'?['dataPath']:(extDoc?.immutable??[]);
+       for(const field of locked)if((existing as Record<string,unknown>)[field]!==(spec as Record<string,unknown>)[field])throw coded('E_INVALID_FILE',`Changing ${field} requires explicit stateful data migration; refusing implicit replacement`);
+     }
+     if(doc.kind==='Service'||(doc.kind==='Extension'&&doc.template)) {
+       const entry=doc.kind==='Service'?c.extensions.services[name]:c.extensionApps[name], was=entry?.expose?.cluster, now=doc.expose?.cluster;
+       if(was!==now)console.log(`${name}: ${now?`publish port ${now} on the cluster address ${masterAddress(c.cluster?.cidr??defaultNetwork.cidr)} (not on the internet)`:'stop publishing on the cluster address'}${entry?`\nRestarts ${name} once.`:''}`);
+     }
+     // Both sides as the server stores them, so a default is not a change.
+     const entry=named?c.extensionApps[name]:undefined;
+     const next=named?composed(()=>configSchema.parse({...c,extensionApps:{...c.extensionApps,[name]:{template:doc.template,spec,secrets:doc.secrets,webhooks:doc.webhooks,...(configFiles?{configFiles}:{}),...published}}})):undefined;
+     {
+      const domain=doc.kind==='Domain'?domainSchema.parse(spec):undefined;
+      const changed=next?changes(entry,next.extensionApps[name],'')
+        :changes(existing,doc.kind==='Service'?serviceSchema.parse(spec):domain??extDoc!.schema.parse(spec),'spec');
+      const image=(value:unknown)=>(value as {image?:unknown}|undefined)?.image??null;
+      report({changes:changed,
+        domains:domainActions(c.domains,domain?[domain]:'domains' in doc?doc.domains:[]),
+        restarts:existing&&changed.length&&doc.kind!=='Domain'?[doc.metadata.name]:[],
+        ...(doc.kind==='Domain'?{}:{image:image(spec),previous:image(existing)})});
+     }
+     console.log(JSON.stringify({before:redacted(existing??null),after:redacted(spec),...(named&&(configFiles||c.extensionApps[name]?.configFiles)?{configFiles:{before:configFileSummary(c.extensionApps[name]?.configFiles)??null,after:configFileSummary(configFiles)??null}}:{})},null,2));
+     if(!native) {
+      const wanted='domains' in doc?[...doc.domains].sort(byName):[];
+      let before:unknown=(named?entry:existing)??null;
+      let after:unknown=next?next.extensionApps[name]:doc.kind==='Service'?serviceSchema.parse(spec):doc.kind==='Domain'?domainSchema.parse(spec):extDoc!.schema.parse(spec);
+      // A singleton that takes webhooks replaces the server's list with the file's.
+      if(doc.kind==='Extension'&&!named&&extDoc?.acceptsWebhooks) {
+       before={spec:before,webhooks:c.extensions.webhooks,alertWebhookEnv:c.extensions.alertWebhookEnv??null};
+       after={spec:after,webhooks:doc.webhooks,alertWebhookEnv:null};
+      }
+      await approve({before,after,domains:{before:configured(c,wanted),after:wanted,dns}});
+     }
+     if(doc.kind==='Extension'&&doc.template) {
+       if(c.extensionApps[name]&&c.extensionApps[name].template!==doc.template)throw usageError('Cannot change an installed app template');
+       const updated=next!;
+       const capability=extensionFor(updated,name)?.sourceDeployment;
+       if(capability) {
+         const input={path,document:doc,config:updated};
+         if(!mutate){
+           const result=await capability.plan(input);
+           if(o['--plan-output']){
+             const target=resolve(o['--plan-output']);await mkdir(dirname(target),{recursive:true,mode:0o700});
+             await writeFile(target,JSON.stringify(result.artifact,null,2)+'\n',{mode:0o600,flag:'wx'});
+           }
+           console.log(JSON.stringify(result.summary,null,2));
+           if(result.decision)console.log(`${result.decision.message}.\nDeploy: 2srv deploy -f ${path} --apply${result.decision.kind==='replace'?' (asks before replacing; --replace-edits in CI)':''}`);
+           return;
+         }
+         let artifact:unknown;
+         if(o['--plan-file'])artifact=await readPlanFile(o['--plan-file']);
+         else {const planned=await capability.plan(input);console.log(JSON.stringify(planned.summary,null,2));artifact=await decidePlan(planned,name,o);}
+         await fileOperations.preflightEdge(withExtensionDomains(updated),false);
+         await begin();
+         const result=await capability.apply({...input,artifact});console.log(JSON.stringify(result.summary,null,2));
+         if(result.status==='rejected'||result.status==='pending')throw new Error(`Native source deployment ${result.status}; inspect runtime receipt before retrying`);
+         const applied=configSchema.parse({...updated,extensionApps:{...updated.extensionApps,[name]:{...updated.extensionApps[name],spec:result.spec}}});
+         await Bun.write(manifest,JSON.stringify(applied));c=applied;
+         if(result.status==='initialized')return;
+         try {
+           if(doc.domains.length){await session?.prepareDomains();c=await readConfig(manifest);}
+           for(const domain of doc.domains) {
+             const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
+             await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
+             c=await readConfig(manifest);
+           }
+           await capability.verify?.({...input,config:c});
+         }catch(e){throw coded('E_PARTIAL',`Native runtime deployment acknowledged; domain/TLS/API phase unresolved (${redact(String((e as Error)?.message??e))}). Inspect release status and private recovery before retrying.`);}
+         return;
+       }
+       for(const line of await movedSatellites(c,updated,name))console.warn(line);
+       if(!mutate){
+         for(const line of await extensionFor(updated,name)?.stateful?.plan?.(updated,entry?.spec)??[])console.log(line);
+         console.log('Plan only; pass --apply to deploy this app template.');return;
+       }
+       await begin();
+       try {await fileOperations.deployExtension(updated,name,operatorState(c.name));}
+       catch(e) {
+         // It runs on the master, so the server has to know what it runs.
+         if(e instanceof SatelliteFailure)await Bun.write(manifest,JSON.stringify(updated));
+         throw e;
+       }
+       await Bun.write(manifest,JSON.stringify(updated));c=updated;
+       for(const domain of doc.domains) {
+         const f=join(dir,'domain.json');await Bun.write(f,JSON.stringify(domain));
+         await fileOperations.resourceCommand([c.domains.some(d=>d.name===domain.name)?'update':'create','domain',domain.name,'-f',manifest,'--spec',f,'--apply']);
+         c=await readConfig(manifest);
+       }
+     } else {
+     const f=join(dir,'resource.json');await Bun.write(f,JSON.stringify(spec));
+     const before=await Bun.file(manifest).text();
+     if(doc.kind==='Extension'&&extDoc?.acceptsWebhooks)await Bun.write(manifest,JSON.stringify({...c,extensions:{...c.extensions,webhooks:doc.webhooks,alertWebhookEnv:undefined}}));
+     await begin();
+     try {await fileOperations.resourceCommand([existing?'update':'create',resource,doc.metadata.name,'-f',manifest,'--spec',f,...(mutate?['--apply']:[])]);}
+     catch(e){await Bun.write(manifest,before);throw e;}
+     if(!mutate)await Bun.write(manifest,before);
+     }
     }
    }
    if(mutate) {
-    const running=doc.kind==='App'?c.apps.find(a=>a.name===name)?.image:undefined;
-    deployed=`Deployed ${label}${running?`: ${running}`:'.'}`;
-    const history=join(operatorState(c.name),'deployments');await mkdir(history,{recursive:true,mode:0o700});
-    await writeFile(join(history,crypto.randomUUID()+'.json'),JSON.stringify({appliedConfig:doc.kind==='App'?c.apps.find(a=>a.name===name):doc.spec,document:doc,appliedAt:new Date().toISOString(),configPath:path,requestedImage:doc.kind==='App'?(o['--image']??doc.spec.image):undefined,resolvedImage:doc.kind==='App'?c.apps.find(a=>a.name===name)?.image:undefined}),{mode:0o600});
-    const records=await Promise.all((await readdir(history)).map(async f=>{
-      const record=await Bun.file(join(history,f)).json();
-      const time=Date.parse(record.appliedAt);
-      return {f,time:Number.isFinite(time)?time:0};
-    }));
-    for(const r of records.sort((a,b)=>b.time-a.time).slice(20))await rm(join(history,r.f));
+    const applied=doc.kind==='App'?(left??c).apps.find(a=>a.name===name):undefined;
+    // A delete or rollback has already said what it did.
+    if(!left)deployed=`Deployed ${label}${applied?`: ${applied.image}`:'.'}`;
+    // Nothing is applied after a delete, and a purge leaves no copy of the file.
+    session?.record?.({...(args[0]==='delete'?{}:{appliedConfig:doc.kind==='App'?applied:doc.spec}),...(o['--purge']?{}:{document:doc}),...(applied?{resolvedImage:applied.image}:{})});
    }
-  },{resources});
+  },{resources,marksChanges:true,operation:`${args[0]} ${doc.kind==='Extension'&&doc.template?'App':doc.kind}/${doc.metadata.name}`});
   // Only when the server has saved it.
   if(deployed)console.log(deployed);
- } finally {await rm(dir,{recursive:true,force:true});}
+ } finally {await removeTemp(dir);}
  return true;
 }
