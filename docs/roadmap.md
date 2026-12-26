@@ -74,26 +74,36 @@ Three gaps still favor GCP or AWS:
 Acceptance needs a fresh-VM bootstrap, backup and restore drill on at least one
 non-GCP, non-AWS host.
 
-## Network access per App
+## Egress policy per App, to replace `isolated`
 
-Low priority. `isolated: true` opens a path only through `bindings`, and a binding
-also gives the App the credentials of that service. An App that keeps its own
-`DATABASE_URL` in a secret therefore cannot be isolated today. A list of what an
-App may reach would close that gap:
+`isolated: true` closes everything that is not in `bindings`. Two problems showed
+when it was used on running sites:
+
+- An App that calls another container by a name in its image, such as a proxy line
+  in a Caddyfile, breaks after a deploy that looks healthy: readiness and the home
+  page answer, only the pages behind that call fail. Nothing warns before.
+- A binding also gives the App the credentials of the service, so an App that keeps
+  its own `DATABASE_URL` in a secret has no way to reach its database.
+
+The replacement says what an App may connect to:
 
 ```yaml
 spec:
-  access:
+  egress:
     - {service: db}               # the port of the service by default
     - {app: api, port: 8080}
 ```
 
-Without `access` nothing changes. With it, the App has its own network and reaches
-only what is listed, `[]` for nothing; the other side cannot connect back.
-`bindings` keep opening their own service. Filtering by internet host name stays
-out: addresses change.
+- Without `egress` everything is open. With it, new connections from the App to
+  other containers pass only when listed; `[]` allows none. Incoming connections,
+  answers and the internet are not affected. `bindings` keep opening their own
+  service.
+- `plan` lists the containers the App calls today, from its environment, the files
+  of its image and the connections seen on the server, and names each one the
+  policy would close. A mode that only reports comes before one that blocks.
+- `isolated` stays valid until Apps that use it have a way to move.
 
-Docker separates containers by network, not by port, so ports need firewall rules:
+Docker separates containers by network, not by port, so this needs firewall rules:
 
 - **Use an nftables table of our own, family `bridge`**, that drops new connections.
   In a trial on Docker 29.10.2 (TCP over IPv4, not yet on a real server) it held with
