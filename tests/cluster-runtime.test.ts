@@ -66,7 +66,8 @@ integration('worker nodes on real hosts', () => {
   // Over several requests: how many containers answer, and that each reached Redis.
   const containers = async () => {
     const seen = new Set<string>();
-    for (let i = 0; i < 12; i++) {
+    // Caddy picks a replica at random: 12 answers miss one of three in 2% of the counts.
+    for (let i = 0; i < 40; i++) {
       const [container, redis] = (await get()).split(' ');
       expect(redis).toContain('+PONG');
       seen.add(container!);
