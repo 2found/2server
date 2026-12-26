@@ -19,7 +19,8 @@ Examples are templates, never deployment targets.
 
 Check `2srv help` and the selected manifest. The CLI needs Bun >= 1.3 and Node
 >= 20. If missing, explain `npm install -g @2server/cli`; install or upgrade only
-when that is in scope. Do not silently use a source checkout instead of the
+when that is in scope. An npm global install updates itself between commands and
+says so on stderr: pass that line on to the operator. Do not silently use a source checkout instead of the
 operator's installed release.
 
 Skill references are relative to this `SKILL.md`. When a reference names

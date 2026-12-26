@@ -25,7 +25,8 @@ What a script, CI job or agent can rely on. `2server` is a compatibility alias o
 ## `--json`
 
 `--json` works with every command. Stdout then carries exactly one JSON object;
-progress and prose go to stderr. Without `--json` the text on stdout is unchanged.
+progress and prose go to stderr, also the line that says the CLI
+[updated itself](operator-guide.md#updating-the-cli). Without `--json` the text on stdout is unchanged.
 A command that would ask a question does not ask under `--json`.
 
 ```json
@@ -47,6 +48,7 @@ command may succeed later without a change.
 | an applied App deploy or rollback | adds `generation`, the colour now serving, `image`, `previous` |
 | `get`, `describe` | the objects the text output prints |
 | `doctor` | `{server, checkedAt, healthy, checked: [], findings: [{id, severity, subject, summary, fix, firingSince?}], unchecked: [{id, reason}]}` |
+| `upgrade` | `{previous, version}`; `--check`: `{current, latest, automatic}`; `--auto`: `{automatic}` |
 | `node …`, `server move …`, `server maintenance …` | the state of the node, move or maintenance page |
 | commands of a template (`app NAME …`) and others that print | `{output}`: their text, parsed when it is JSON |
 

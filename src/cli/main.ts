@@ -29,6 +29,7 @@ import { controlCommand,controlHelp } from "../modules/control/cli/command";
 import { coded,usageError } from '../shared/domain/codes';
 
 import { commandLabel,unconnected } from "./commands";
+import { upgradeCommand } from "./upgrade";
 
 export { commandLabel };
 
@@ -51,12 +52,14 @@ Use 2srv (2server is a compatibility alias).
   node add|list|status|remove|replace [NAME] [--to FILE] [--apply]  # worker VMs over an encrypted link
   connect --ssh user@host | --connection FILE
   provision <gcp|aws> TFVARS [--output FILE] [--ssh-user USER] [--apply]
+  upgrade [--check] | upgrade --auto on|off  # this CLI; it updates itself unless off
 
 App commands come from the installed template: app NAME help.
 COMMAND --help shows one command. --json prints one JSON object. --version.
 Use help legacy for compatibility/provider commands. Remote changes require --apply.`);
     return;
   }
+  if (command === "upgrade") { emit(await upgradeCommand(args.slice(1))); return; }
   // Before the sessions below: doctor never fetches the control state.
   if (unconnected(args)[0] === "doctor") { emit(await doctorCommand(args)); return; }
   if (await appCommand(args,main)) return;

@@ -71,7 +71,9 @@ npm install -g @2server/cli
 2srv --version
 ```
 
-`2server` is a compatibility alias of `2srv`.
+`2server` is a compatibility alias of `2srv`. The CLI
+[updates itself](docs/operator-guide.md#updating-the-cli) between commands; to
+stop that, run `2srv upgrade --auto off`.
 
 ### 2. Set up the VM
 

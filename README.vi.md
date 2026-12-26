@@ -70,7 +70,9 @@ npm install -g @2server/cli
 2srv --version
 ```
 
-`2server` là alias để tương thích, chạy như `2srv`.
+`2server` là alias để tương thích, chạy như `2srv`. CLI
+[tự cập nhật](docs/operator-guide.md#updating-the-cli) giữa các lần chạy lệnh;
+muốn tắt thì chạy `2srv upgrade --auto off`.
 
 ### 2. Cài VM
 

@@ -1,0 +1,12 @@
+export const root: string;
+export const prefix: string | undefined;
+export const dir: string;
+export const retry: number;
+export function file(name: string): string;
+export function read(name: string): string;
+export function others(): number[];
+export function lock(): boolean;
+export function unlock(): void;
+export function automatic(): boolean;
+export function lookAgainIn(ms: number): void;
+export function enter(args: string[]): () => void;

@@ -86,6 +86,8 @@ export const commands: Command[] = [
   command('extensions', 'Configure the extensions of a manifest (legacy).', true, '2srv extensions server.json [--apply]'),
   command('verify', 'Check the public HTTPS of a manifest (legacy).', false, '2srv verify server.json'),
   command('status', 'List the containers of a manifest (legacy).', false, '2srv status server.json'),
+  command('upgrade', 'Install the latest release of this CLI.', false, '2srv upgrade', '2srv upgrade --check [--json]', '2srv upgrade --auto on|off',
+    'An npm global install also updates itself between commands, unless --auto is off or CI is set. No server is contacted.'),
   command('help', 'Show this help.', false, '2srv help [COMMAND]'),
 ];
 

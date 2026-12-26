@@ -14,8 +14,9 @@ connection files or control backups.
 
 ## Supported versions
 
-Fixes go into the latest release on npm. Older versions get no patches: upgrade
-with `npm install -g @2server/cli`.
+Fixes go into the latest release on npm. Older versions get no patches. A global
+npm install updates itself; `2srv upgrade` does it now, and
+[Updating the CLI](docs/operator-guide.md#updating-the-cli) says how to turn it off.
 
 ## What 2server does not protect against
 

@@ -36,6 +36,7 @@ src/
   cli.ts                         # stable Bun/npm executable, error reporting
   cli/
     entry.ts                     # result, error and exit code leave here
+    upgrade.ts                   # 2srv upgrade and the background update
     main.ts                      # command composition and legacy entry points
     commands.ts                  # command table: help, typos, docs check
     resources.ts                 # resource routing and local operation lock
@@ -94,6 +95,17 @@ key. `server/cli/doctor.ts` adds the findings that need no VM, the advisories of
 saved on the VM by the monitoring deploy and run by a timer, so it changes only
 when monitoring is deployed again. What each finding means is in
 [doctor](doctor.md).
+
+## Updates of the CLI
+
+`bin/updates.cjs` is loaded by the launcher around every command and by
+`cli/upgrade.ts`, which owns `2srv upgrade`. npm replaces the package directory in
+place and commands load files late, so a launcher records its pid in
+`~/.local/state/2server-cli/running/` and then looks for the update lock, while an
+update takes the lock and then looks for pids. Keep that order: it is what stops
+both from passing each other. The launcher starts `upgrade --background` as a
+detached one-shot process after a command; there is no daemon. Only a package
+under `PREFIX/lib/node_modules` does any of this.
 
 ## Layers inside a module
 

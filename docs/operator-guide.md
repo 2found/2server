@@ -414,6 +414,34 @@ and a master loss, with health checks, drain settings, durability, alerts and
 capacity. This is not host-level HA: stateful services, Caddy and monitoring still
 share the master.
 
+## Updating the CLI
+
+A CLI installed with `npm install -g` updates itself. After a command ends, at
+most every 6 hours, it asks npm for the latest release and installs it in the
+background. The next command prints one line on stderr with both versions and a
+link to the changes; read it, because a release can ask you to deploy something
+again.
+
+```sh
+2srv upgrade              # update now
+2srv upgrade --check      # only look
+2srv upgrade --auto off   # stop automatic updates; on starts them again
+```
+
+- An update never changes files under a running command. It waits for the
+  commands of your user on this machine, and a command you start during the
+  install waits for it.
+- A release that does not start is replaced by the version you had. You are told
+  once, and that release is not tried again automatically.
+- Nothing is updated with `CI` set, from a source checkout or `bun link`, as a
+  dependency of a project, or by another package manager. If npm needs `sudo` for
+  global packages, you get the command to run instead.
+- Several operators and CI jobs can still have different versions. Pin the
+  version in CI, and raise it when you change server settings that need a newer one.
+
+It contacts only the npm registry of your npm settings, never a server. Its state
+and the log of the last update are in `~/.local/state/2server-cli/`.
+
 ## Advanced and legacy operations
 
 Use `bun src/cli.ts` directly, or run `bun link` in this checkout to install the

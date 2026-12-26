@@ -15,6 +15,7 @@ operational evidence belong to the repository using 2server.
 | First release, second release, rollback, backup | [Quick start](quick-start.md) |
 | Provision a VM, host hardening, adopt an existing Compose app | [Operator guide](operator-guide.md) |
 | Create a Cloudflare token with the right permissions | [Cloudflare tokens](cloudflare-tokens.md) |
+| Update the CLI, turn automatic updates off | [Updating the CLI](operator-guide.md#updating-the-cli) |
 | **Release** | |
 | App, Domain and Zone fields, secrets, bindings, migrations, private registries | [Source configuration](source-config.md) |
 | Exit codes, `--json`, error codes, releases from CI | [CLI contract](cli-contract.md) |

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+- **The CLI updates itself.** A CLI installed with `npm install -g` installs a new
+  release in the background between commands, and the next command says so with a
+  link to the changes. It never changes files under a running command, and a
+  release that does not start is replaced by the version you had. CI, source
+  checkouts and project dependencies are left alone. Turn it off with
+  `2srv upgrade --auto off`.
+  [Updating the CLI](docs/operator-guide.md#updating-the-cli)
+- **`2srv upgrade`** installs the latest release now; `--check` only looks.
+
 ## 0.3.1
 
 `2srv doctor` says what is wrong on a server and how to fix it, and monitoring can
