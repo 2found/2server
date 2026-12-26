@@ -150,6 +150,11 @@ export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[])
     h.readKeys = keys.map(k => k.name).filter(name => !refused.some(r => r.name === name));
     return refused;
   },
+  forgetReadKeys: (c: Config, names: string[]) => {
+    const h = at(c);
+    violate(h !== world.old, 'read keys revoked on the new VM');
+    h.readKeys = h.readKeys?.filter(name => !names.includes(name));
+  },
   removeReadKeys: (c: Config) => { const h = at(c); violate(h === world.old || h.control === 'live', 'removed the read keys of a serving VM'); delete h.readKeys; },
   moveInventory: (from: Config) => {
     violate(world.old.running.size < allNames.length, 'inventory read from stopped units');

@@ -3,7 +3,7 @@
 import { connectionOptions, options } from "../../../shared/cli/control-options";
 import type { CommandResult } from "../../../shared/cli/result";
 import { CliError } from "../../../shared/domain/errors";
-import { markChanging, tracked } from "../../../shared/infrastructure/interrupt";
+import { markChanging, settle, tracked } from "../../../shared/infrastructure/interrupt";
 import { setSshTransport } from "../../../shared/infrastructure/process";
 import type { Config } from "../../config/application/config";
 import { readConfig } from "../../config/infrastructure/file";
@@ -145,13 +145,14 @@ export async function maintenanceCommand(args: string[]): Promise<CommandResult>
       if (action !== "on") before = await ops.read(c);
       await markChanging();
       // A server that is only a local manifest keeps no history.
-      const record = async (failure?: unknown) => {
+      // Saved and marked in one step, so a signal adds no second record.
+      const record = (failure?: unknown) => settle(async () => {
         if (!o["-f"]) await ops.record(c, token, entry(failure ? failureCode(failure) : undefined), true);
-      };
+        held.saved();
+      });
       try { after = action === "on" ? await ops.set(c, { ...wanted!, domains: names ?? "all" }) : await ops.clear(c, names); }
       catch (error) { await record(error); throw error; }
       await record();
-      held.saved();
     } finally {
       try { await ops.release(c, token); }
       catch { throw new CliError("E_PARTIAL", "VM lock release failed; run server lock to inspect it", { exit: 5 }); }

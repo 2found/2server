@@ -1,6 +1,7 @@
 // Read-only keys follow the server: checked before anything stops, installed on
 // the new VM once its state is in place, and removed when a move is given up.
 import { connectionLost,CommandError,quote } from '../../../shared/infrastructure/process';
+import type { MovedKey } from '../../access/application/manage';
 import type { MoveBlocker } from '../../extensions/domain/move';
 import type { MoveJournal } from '../domain/journal';
 import { messageOf,save,warn,type MoveRun } from './context';
@@ -24,7 +25,7 @@ export async function keyInstallBlockers(m: MoveRun): Promise<MoveBlocker[]> {
 // recorded. A VM that refuses does not stop a server that already serves: the
 // journal keeps what is needed to add the key by hand.
 export async function moveReadKeys(m: MoveRun): Promise<void> {
-  let keys: Awaited<ReturnType<typeof ops.exportReadKeys>> = [];
+  let keys: MovedKey[] = [];
   let refused: {name: string; reason: string}[];
   try {
     keys = await ops.exportReadKeys(m.from);
@@ -39,6 +40,37 @@ export async function moveReadKeys(m: MoveRun): Promise<void> {
   for (const k of failed) warn(m, `read key ${k.name} was not installed on the new VM: ${k.reason}`);
   m.journal.readKeys = {installed: keys.map(k => k.name).filter(name => !failed.some(f => f.name === name)), failed};
   await save(m);
+}
+
+// A rollback brings the old VM back with the keys it had. One revoked on the new VM
+// since must not work again, so it is noted before the new VM's keys go.
+export async function noteRevoked(m: MoveRun): Promise<void> {
+  const moved = m.journal.readKeys;
+  if (!moved?.installed.length || moved.revoked) return;
+  let before: MovedKey[], now: MovedKey[];
+  try { [before, now] = await Promise.all([ops.exportReadKeys(m.from), ops.exportReadKeys(m.to)]); }
+  catch (error) { if (connectionLost(error)) throw error; return; }
+  moved.revoked = moved.installed.filter(name => !now.some(k => k.name === name && k.key === before.find(b => b.name === name)?.key));
+  await save(m);
+  const added = now.filter(k => !before.some(b => b.name === k.name && b.key === k.key)).map(k => k.name);
+  if (added.length) warn(m, `read keys added on the new VM are gone (${added.join(', ')}); add them again with 2srv server access add`);
+}
+export async function dropRevoked(m: MoveRun): Promise<void> {
+  const moved = m.journal.readKeys;
+  if (!moved?.installed.length) return;
+  // The old VM must come back even when its keys cannot be changed.
+  if (!moved.revoked) {
+    warn(m, `the new VM could not say which read keys were revoked there, so these work again: ${moved.installed.join(', ')}; remove what you revoked with 2srv server access remove NAME --apply`);
+    return;
+  }
+  if (!moved.revoked.length) return;
+  try {
+    await ops.forgetReadKeys(m.from, moved.revoked);
+    warn(m, `read keys revoked on the new VM stay revoked: ${moved.revoked.join(', ')}`);
+  } catch (error) {
+    if (connectionLost(error)) throw error;
+    warn(m, `read keys revoked on the new VM work again (${moved.revoked.join(', ')}): ${messageOf(error)}; remove each with 2srv server access remove NAME --apply`);
+  }
 }
 
 // The end of a finished move: who must get what. `flags` reaches the new VM.

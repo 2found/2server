@@ -87,6 +87,10 @@ export async function checkReadKeys(c: Config, keys: MovedKey[]): Promise<KeyRef
 export async function installReadKeys(c: Config, owner: string, keys: MovedKey[]): Promise<KeyRefusal[]> {
   return refusals.parse((await install(c, owner, {action: 'sync', keys, ...await programFiles()})).refused);
 }
+// Revokes these keys and nothing else, also on a VM that a move has locked.
+export async function forgetReadKeys(c: Config, names: string[]): Promise<void> {
+  await install(c, undefined, {action: 'forget', names});
+}
 export async function removeReadKeys(c: Config): Promise<void> {
   await install(c, undefined, {action: 'clear'});
 }

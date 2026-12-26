@@ -323,6 +323,10 @@ def change():
         return sync()
     if action == 'clear':
         return clear()
+    if action == 'forget':
+        forget(ARG['names'])
+        end_sessions()
+        return {}
     if action == 'remove':
         if name not in keys():
             raise Failed('not_found', 'no read key %s on this server' % name)

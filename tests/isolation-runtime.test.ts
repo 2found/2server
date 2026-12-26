@@ -201,20 +201,22 @@ cd /tmp/meta && setsid python3 -m http.server 80 --bind 169.254.169.254 >/tmp/me
     // Docker 28 and later drops traffic routed to a container's address by itself.
     // Lifted here, as on an older Docker, so that forwarding is what is tested.
     await sh(`iptables -t raw -I PREROUTING -d ${unboundIp} -j ACCEPT`);
-    for (const through of [redis, c.edge.container]) {
+    // Taken back also after a failure: the later tests would go through it.
+    try { for (const through of [redis, c.edge.container]) {
       const pid = (await sh(`docker inspect -f '{{.State.Pid}}' ${through}`)).trim();
       const forwarding = async () => (await sh(`nsenter -t ${pid} -n sh -c 'cat /proc/sys/net/ipv4/ip_forward'`)).trim();
       expect(await forwarding()).toBe('0');
-      // A container with NET_ADMIN on the App network sends one datagram to the
+      // A container with NET_ADMIN on the App network sends datagrams to the
       // unbound container with `through` as its router.
       const router = await addressOf(through, apiNet);
       const send = async (word: string) => {
         await sh(`docker exec unbound sh -c 'pkill nc; rm -f /tmp/udp' || true
 docker exec -d unbound sh -c 'nc -u -l -p 5555 > /tmp/udp'
 sleep 0.5
-docker run --rm --cap-add NET_ADMIN --network ${apiNet} busybox:1.37 sh -c 'ip route add ${unboundIp}/32 via ${router} && (echo ${word}; sleep 1) | nc -u -w 1 ${unboundIp} 5555'
+docker run --rm --cap-add NET_ADMIN --network ${apiNet} busybox:1.37 sh -c 'ip route add ${unboundIp}/32 via ${router} && (for i in 1 2 3 4 5; do echo ${word}; sleep 0.4; done) | nc -u -w 1 ${unboundIp} 5555'
 sleep 0.5`);
-        return (await sh('docker exec unbound sh -c "cat /tmp/udp 2>/dev/null || true"')).trim();
+        // One datagram may be lost on a busy host, so any that arrived counts.
+        return (await sh('docker exec unbound sh -c "sort -u /tmp/udp 2>/dev/null || true"')).trim();
       };
       expect(await send('blocked')).toBe('');
       // Control: this is what forwarding, which Docker leaves on, would let through.
@@ -225,8 +227,7 @@ sleep 0.5`);
         expect(await send('leaked')).toBe('leaked');
       } finally { await sh('systemctl start 2server-metadata-events.service 2server-metadata.timer'); }
       await until('the hook to turn forwarding off', async () => await forwarding() === '0', 30);
-    }
-    await sh(`iptables -t raw -D PREROUTING -d ${unboundIp} -j ACCEPT`);
+    } } finally { await sh(`iptables -t raw -D PREROUTING -d ${unboundIp} -j ACCEPT`); }
   }, 300_000);
 
   test('a recreated edge or service is attached again', async () => {

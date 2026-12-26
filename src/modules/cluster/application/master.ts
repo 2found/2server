@@ -1,6 +1,6 @@
 import { setServer } from '../../../shared/cli/output';
 import { CliError } from '../../../shared/domain/errors';
-import { markChanging,tracked } from '../../../shared/infrastructure/interrupt';
+import { markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
 import { directHost } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import { failureCode,historyRecord } from '../../control/application/history';
@@ -54,7 +54,10 @@ export async function changeCluster<T>(ssh: Config['ssh'], operation: string, no
       return result;
     } catch (error) {
       const {action, resource, started, saved} = m.history;
-      if (started && !saved) await ops.appendHistory(m.host, token, historyRecord({action, resource, ok: false, code: failureCode(error)}));
+      if (started && !saved) await settle(async () => {
+        await ops.appendHistory(m.host, token, historyRecord({action, resource, ok: false, code: failureCode(error)}));
+        m.history!.saved = true;
+      });
       throw error;
     }
   } finally { await ops.release(first.host, token); held.drop(); }
@@ -68,7 +71,10 @@ export async function commitCluster(m: Master, cluster: Cluster): Promise<void> 
     return {...n, ssh};
   });
   const record = m.history && !m.history.saved ? historyRecord({action: m.history.action, resource: m.history.resource, ok: true}) : undefined;
-  await ops.commitSnapshot(m.host, m.snapshot, {...m.snapshot, config: {...m.snapshot.config, cluster: {...cluster, nodes}},
-    state: record ? withRecord(m.snapshot.state, record) : m.snapshot.state}, m.token, false);
-  if (m.history) m.history.saved = true;
+  // In one step with the mark, so a signal adds no second record.
+  await settle(async () => {
+    await ops.commitSnapshot(m.host, m.snapshot, {...m.snapshot, config: {...m.snapshot.config, cluster: {...cluster, nodes}},
+      state: record ? withRecord(m.snapshot.state, record) : m.snapshot.state}, m.token, false);
+    if (m.history) m.history.saved = true;
+  });
 }

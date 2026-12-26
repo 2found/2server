@@ -90,7 +90,7 @@ export async function finishMove(ssh: Config['ssh'], o: {apply: boolean; discard
     const {left, stays} = await ops.uncopied(at.host, j.server, copied, keep);
     if (left.some(i => !discard.includes(i.item))) throw mustName(at.ssh, left, discard);
     const written = (entry: HistoryEntryFile) => serveEntries(newHost, at.host, j, [entry], false);
-    const drop = guard({record: code => written(entryOf(command, code))});
+    const drop = guard({record: async code => { if (!j.closedAt) await written(entryOf(command, code)); }});
     let provider: string | undefined;
     try {
       provider = await providerCommand(at.host, j);

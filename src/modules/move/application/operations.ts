@@ -1,5 +1,5 @@
 import { remote } from '../../../shared/infrastructure/process';
-import { checkReadKeys,exportReadKeys,installReadKeys,removeReadKeys } from '../../access/application/manage';
+import { checkReadKeys,exportReadKeys,forgetReadKeys,installReadKeys,removeReadKeys } from '../../access/application/manage';
 import { appRecords } from '../../apps/application/placed';
 import { clearMaintenance,readMaintenance,setMaintenance } from '../../domains/application/maintenance';
 import { applyOriginSwitch,planOriginSwitch,revertOriginSwitch,waitForMarker } from '../../domains/application/switch';
@@ -24,6 +24,6 @@ export const moveOperations = {
   setup, resolveOrigin, verifyPublic, extensionAuth,
   ensureLinkHost, setLinkPeers, waitForHandshake, removeLink,
   workerScript: remote, appRecords,
-  exportReadKeys, checkReadKeys, installReadKeys, removeReadKeys,
+  exportReadKeys, checkReadKeys, installReadKeys, forgetReadKeys, removeReadKeys,
   now: () => new Date().toISOString(),
 };

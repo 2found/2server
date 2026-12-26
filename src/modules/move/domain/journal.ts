@@ -24,8 +24,9 @@ export const journalSchema = z.object({
   rollingBackAt: time.optional(),
   dns: z.custom<DnsPlan>(v => !!v && typeof v === 'object').optional(), leaveBehind: z.array(z.string()),
   endpoint: z.string().optional(),
-  // Public keys only. `failed` keeps what adding one by hand needs.
-  readKeys: z.object({installed: z.array(z.string()), failed: z.array(z.object({name: z.string(), reason: z.string(), key: z.string()}).strict())}).strict().optional(),
+  // Public keys only. `failed` keeps what adding one by hand needs. `revoked`: moved
+  // keys that the new VM no longer had when a rollback began.
+  readKeys: z.object({installed: z.array(z.string()), failed: z.array(z.object({name: z.string(), reason: z.string(), key: z.string()}).strict()), revoked: z.array(z.string()).optional()}).strict().optional(),
   facts: z.record(z.string(), z.string()).optional(), // unit name → facts printed by the old VM
   failed: z.object({step: z.enum(moveSteps), at: time, code: z.string(), message: z.string()}).strict().optional(),
   measured: z.object({

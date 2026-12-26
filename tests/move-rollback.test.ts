@@ -71,6 +71,43 @@ describe('rollback', () => {
     }, 60_000);
   }
 
+  test('a read key revoked on the new VM stays revoked, whatever fails, and one added there is named', async () => {
+    world.old.readKeys = ['ci', 'agent'];
+    await cli(...move());
+    world.new.readKeys = ['agent', 'later'];   // access remove ci, access add later
+    const base = keep(), args = await rollbackArgs();
+    log.length = 0;
+    expect((await cli(...args)).exit).toBe(0);
+    expect([world.old.readKeys, world.new.readKeys] as unknown[]).toEqual([['agent'], undefined]);
+    expect(output()).toContain('stay revoked: ci');
+    expect(output()).toContain('added on the new VM are gone (later)');
+    const failures: string[] = [];
+    for (const plan of faults(calledOps())) {
+      restore(base);
+      world.discardConfirmed = true;
+      await faulted(plan, ...args);
+      world.discardConfirmed = false;
+      const rerun = await cli(...world.new.control === 'live' ? await rollbackArgs() : ['rollback', '--apply']);
+      if (rerun.exit !== 0 || String(world.old.readKeys) !== 'agent' || world.violations.length)
+        failures.push(`call ${plan.at} ${plan.name} kill=${plan.kill} after=${plan.after}: ${rerun.error?.message ?? world.old.readKeys} ${world.violations}`);
+      world.violations = [];
+      if (failures.length > 5) break;
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
+
+  test('when the new VM does not answer, the keys that may have been revoked are named', async () => {
+    world.old.readKeys = ['ci'];
+    await cli(...move());
+    const stored = journal();
+    stored.to.ssh = {kind: 'ssh', host: 'gone.example', user: 'deploy', port: 22};
+    world.old.journal = JSON.stringify(stored);
+    expect((await cli('rollback', '--discard-since', stored.openedAt!, '--apply')).exit).toBe(0);
+    expect(output()).toContain('these work again: ci');
+    // Confirmed: nobody could stop what still runs there.
+    world.violations = [];
+  });
+
   for (const [name, reach] of Object.entries(stoppedAt)) {
     test(`from a move stopped ${name}: every call can fail or kill, and the rerun ends the same`, async () => {
       await reach();

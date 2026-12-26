@@ -83,6 +83,9 @@ deploy it by digest.
   that they open nothing there, and a key the new VM held from an earlier life is
   removed. A rollback removes them from the new VM. If that VM does not answer, it
   keeps them until you delete it.
+- A key that you revoke on the new VM stays revoked after a rollback. If the new VM
+  does not answer, the rollback cannot know, and names the keys to check. A key that
+  you added on the new VM is gone; the rollback names it.
 - The old VM keeps its copy and answers no more reads. `finish` neither lists nor
   deletes it.
 - The new VM has its own host key, so each holder needs a new connection file.

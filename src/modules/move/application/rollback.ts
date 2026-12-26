@@ -12,6 +12,7 @@ import { beforeOpen,formatDuration,plural,retryAfterSeconds,secondsBetween,start
 import { bare,causeCode,door,domainsOf,locate,messageOf,movingSnapshot,newRun,openTime,unlock,warn,withSecrets,type Door,type MoveRun } from './context';
 import { entryOf,keepEntry,recordFailure,savedEntries,serveEntries } from './history';
 import { moveOperations as ops } from './operations';
+import { dropRevoked,noteRevoked } from './read-keys';
 import { linkWorkers,reopenWorkers,startWorkers,workerPeers } from './workers';
 import { pointConnection } from './open';
 import { addresses,noMove } from './report';
@@ -103,6 +104,7 @@ async function retireNew(m: MoveRun, a: Assessment): Promise<boolean> {
   } else if (j.done.sync) await stop(beforeOpen(m.units).reverse());
   // What really guarantees nothing there runs any more.
   await ops.removeContainers(m.to);
+  await noteRevoked(m);
   await ops.removeReadKeys(m.to);
   return true;
 }
@@ -140,6 +142,8 @@ async function restoreOld(a: Assessment, snapshot: Snapshot, warnings: string[])
   await ops.acquire(oldHost, 'server move', ['server'], 0, j.lockToken!);
   const touchNew = newParts(a, warnings);
   if (touchNew && !await retireNew(m, a)) return false;
+  // While the old VM is still locked and answers no reads.
+  await dropRevoked(m);
   const {from} = addresses(j, a.oldSsh);
   // Cloudflare may be unreachable, or a record recreated by hand. The old VM comes
   // back all the same: nothing on the new one runs, and the move stays open until
@@ -237,8 +241,10 @@ export async function rollbackMove(ssh: Ssh, o: {apply: boolean; discardSince?: 
     if (!isOpenJournal(journal)) return noMove(command);
     const a = await assess(journal, at.ssh);
     await confirm(a, o.discardSince);
-    // The move's file always; the old VM's state too while it serves one.
+    // The move's file always; the old VM's state too while it serves one. A closed
+    // move has its record, and its lock may be free already.
     const failed = async (entry: HistoryEntryFile) => {
+      if (journal.closedAt) return;
       await keepEntry(at.host, journal, entry);
       await serveEntries(at.host, at.host, journal, [entry], !!journal.frozenAt);
     };
