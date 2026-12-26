@@ -8,6 +8,15 @@ Most data is copied while Apps run. Visitors then see a 503 maintenance page
 while the last changes are copied and DNS switches. The old VM keeps its data,
 locked, until you run `server move finish`.
 
+## Is a move what you need?
+
+| You want | Do this |
+| --- | --- |
+| A newer OS, another size, region or provider, with the data | `server move`, below |
+| More room on the same VM's data disk | [Grow the disk](operator-guide.md#separate-persistent-disks) |
+| More capacity for stateless Apps | [Add a worker](cluster.md) |
+| A server for a VM that is already gone | [Restore from backups](control-state.md#when-the-old-vm-is-gone) |
+
 ## Before you start
 
 - A new, empty VM with Debian 12/13 or Ubuntu 22.04/24.04 and the same CPU

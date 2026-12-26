@@ -74,6 +74,22 @@ migration engine's database lock or an explicit shared database lock in the
 migration command. The CLI does not assume that different app names imply
 independent database schemas.
 
+## Moves and node changes
+
+| Command | What it holds |
+| --- | --- |
+| `server move` preview, `--copy-only`, `status` | Nothing. You can keep releasing; the next run copies again |
+| `server move --apply` | `server` on the old VM from `freeze`, then on the new one, until the move finishes or is rolled back |
+| `node add`, `remove`, `replace` | `server` on the master for the whole run |
+| `server maintenance on` and `off` | `domains` |
+| `app NAME reseed`, `promote-reader` | `server` |
+| `node list`, `node status`, `app NAME readers` | Nothing |
+
+A move keeps its lock across interrupted runs: run the same command again to
+continue. Other changes are refused until it ends, `server unlock` does not
+release it, and node changes answer `E_MOVE_INCOMPLETE`. See
+[when a step fails](move-master.md#when-a-step-fails).
+
 ## Snapshot commits
 
 Each session remembers its baseline. At commit, it fetches the latest revision

@@ -1,6 +1,8 @@
 # Operator guide
 
-Start with the [quick start](../README.md#quick-start). This reference covers
+Start with the [quick start](quick-start.md). To change the VM or operating
+system, see [move a server](move-master.md); for a second VM,
+[worker nodes](cluster.md); for a 503 page, [maintenance](maintenance.md). This reference covers
 advanced operations and compatibility with whole-server manifests. For new
 workloads, prefer named App files, including extension templates.
 
@@ -402,12 +404,10 @@ Legacy `extensions.monitoring` and `extensions.imageProxy` remain supported.
 
 ## Availability
 
-See [the reliability runbook](reliability.md) for continuous Caddy health
-checks, app drain/stop settings, Redis/NATS durability, runtime alerts, failure
-recovery and capacity. Two service replicas can survive one app process failure
-while the VM remains available. Defaults do not silently increase replica count.
-This is not host-level HA; stateful services, Caddy and monitoring still share the
-master.
+[Availability](reliability.md) covers what survives an App crash, a worker loss
+and a master loss, with health checks, drain settings, durability, alerts and
+capacity. This is not host-level HA: stateful services, Caddy and monitoring still
+share the master.
 
 ## Advanced and legacy operations
 

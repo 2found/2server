@@ -2,193 +2,185 @@
 
 English · [Tiếng Việt](README.vi.md)
 
-Deploy and operate apps on infrastructure you own. **A 2found product.**
-
-One App file in your repo. One command to release it:
+**Deploy and operate apps on infrastructure you own.** A 2found product.
+Open source, [Apache-2.0](LICENSE).
 
 ```sh
 2srv deploy -f api/2server/deploy.yaml --apply
 ```
 
-2server manages Docker, Caddy and Cloudflare over SSH. HTTP apps get readiness-gated
-blue/green releases and traffic rollback. Secrets and deployment history stay on
-your VM; the CLI needs no resident control plane.
+One App file in your repository, one command to release it. 2server runs on your
+machine or in CI and works over SSH; your VM runs Docker and Caddy.
 
-[Quick start](#quick-start) · [Commands](#everyday-commands) ·
-[For agents](#for-agents) · [Docs](https://2found.dev/docs/2server/) ·
+[Quick start](#quick-start) · [Features](#what-you-get) ·
+[Compare](#compared-with-other-tools) · [Limits](#limits) ·
+[Docs](https://2found.dev/docs/2server/) ·
 [Website](https://2found.dev/tools/2server/) ·
 [GitHub](https://github.com/2found/2server)
 
-## Install
+## Why
 
-Requires **Bun >= 1.3** and **Node >= 20**:
+You have a VM, or a few. You want releases that keep serving, databases with
+backups, DNS and TLS handled, and a way to move to a new machine. You do not want
+to run a cluster manager for that.
 
-```sh
-npm install -g @2server/cli
-2srv help
-```
+**For you** if one to a few VMs are enough and you work from a terminal, CI or an
+AI agent.
 
-`2srv` is the preferred command; `2server` is a compatibility alias. Older npm
-releases may expose only `2server`; use that command until upgrading to a release
-with `2srv`. The npm package remains `@2server/cli`.
+**Not for you** if you need a scheduler or autoscaling, automatic failover, a web
+dashboard, or separate permissions for many teams.
 
-Terraform is needed for provisioning, `gcloud` for GCP IAP and `age` for encrypted
-control backups. Local Docker is needed when building images.
+## What you get
+
+| What you can do | How |
+| --- | --- |
+| Release an app from one file, with HTTPS through Cloudflare | [Quick start](docs/quick-start.md) |
+| Switch traffic only when the new version is ready, and go back in one command | [Roll back](docs/quick-start.md#4-roll-back) |
+| Move to a new server or operating system, with a preview and a way back | [Move a server](docs/move-master.md) |
+| Show a maintenance page while you work | [Maintenance](docs/maintenance.md) |
+| Add worker VMs for your Apps when one is not enough | [Worker nodes](docs/cluster.md) |
+| Let workers reach your database over an encrypted link, with no public database port | [Reach a database](docs/cluster.md#reach-a-database-from-a-worker) |
+| Script it or hand it to an agent: preview first, stable error codes, `--json` | [CLI contract](docs/cli-contract.md) |
+| Back up Postgres to GCS, AWS S3 or S3-compatible storage, with restore drills | [Backups](docs/postgres.md#backup-configuration) |
+| Add read-only Postgres copies on workers | [Readers](docs/postgres.md#readers) |
+| Keep the VM light: no control plane and no agent | [What runs on your VM](docs/reliability.md#what-runs-on-your-vm) |
+
+A release waits for the new version to answer before traffic moves. Secrets and
+release history stay on your VM. Every remote change needs `--apply`.
 
 ## Quick start
 
-Run from your application repo. Have a pushed container image and a Debian 12/13
-or Ubuntu 22.04/24.04 VM with Python 3, key-based SSH, a trusted host key and
-passwordless sudo. Registry pulls must work for root on the VM.
+From an empty VM to HTTPS. You need:
 
-### 1. Connect or bootstrap
+- A Debian 12/13 or Ubuntu 22.04/24.04 VM with Python 3, key-based SSH and
+  passwordless sudo.
+- A container image pushed to a registry the VM can pull from.
+- A domain whose zone uses Cloudflare nameservers, and ports 80 and 443 of the
+  VM open to Cloudflare.
 
-**Already managed by 2server:** connect to its published state.
+The [full walkthrough](docs/quick-start.md) adds a second release, rollback and
+backup, and covers apps without a domain.
+
+### 1. Install
+
+Needs **Bun >= 1.3** and **Node >= 20** on your machine, not on the VM.
 
 ```sh
-2srv connect --ssh ubuntu@vm.example --identity ~/.ssh/server_key
+npm install -g @2server/cli
+2srv --version
 ```
 
-**First setup:** generate an empty server manifest, edit its SSH settings, then
-bootstrap. Keep `*.local.json` out of Git.
+`2server` is a compatibility alias of `2srv`.
+
+### 2. Set up the VM
+
+Without a domain, skip the Cloudflare token and `--env-file` here, and the `curl`
+in step 5.
+
+Connect once with `ssh user@host` and check the host key; 2server never accepts
+an unknown one. Then, in your app's repository:
 
 ```sh
 2srv init server my-server -o server.local.json
-# Edit server.local.json: set the real SSH host/user or GCP IAP settings.
-2srv server bootstrap -f server.local.json --apply
+# Edit server.local.json: ssh.host and ssh.user.
+printf 'CLOUDFLARE_API_TOKEN=%s\n' "$TOKEN" > /private/server.env
+2srv server bootstrap -f server.local.json --env-file /private/server.env --apply
 ```
 
-Bootstrap installs Docker/Caddy, publishes initial VM state and saves the private,
-ignored `.2server/connection.yaml`. It requires an empty server manifest and no
-published 2server state. For GCP IAP use structured SSH settings; for a new cloud VM,
-follow [provisioning](docs/operator-guide.md#provisioning) first.
+Bootstrap installs Docker and Caddy, stores the server's state on the VM and
+saves the SSH connection in `.2server/`, which Git ignores. Keep
+`server.local.json` out of Git. [Create the Cloudflare token](docs/cloudflare-tokens.md).
 
-### 2. Define the app
+For a VM that 2server already manages, run
+`2srv connect --ssh user@host` instead. To create a VM with Terraform, see
+[provisioning](docs/operator-guide.md#provisioning).
+
+### 3. Describe the app
 
 ```sh
 2srv init app api -o api/2server/deploy.yaml
 ```
 
-Edit `spec.image`, `port`, `healthPath`, `memoryMb` and `cpus` to match your app.
-The generated file includes a placeholder domain: set its real zone/hostname or
-remove `domains` for an internal app. Commit the App file.
+Edit `spec.image`, `port`, `healthPath`, `memoryMb`, `cpus` and the `domains`
+block (your zone and hostname). Commit the file. Secrets are references to
+values stored on the VM; see [App configuration](docs/source-config.md#app-document).
 
-For public domains, the zone must already use Cloudflare nameservers. Supply a
-scoped `CLOUDFLARE_API_TOKEN` in a private file using bootstrap's
-`--env-file secrets.env`, or update the connected VM with
-`2srv server env --env-file secrets.env --apply`.
-See [create a Cloudflare token](docs/cloudflare-tokens.md) for Account/Zone
-permissions and resource scope, and [domain ownership](docs/operator-guide.md#cloudflare-access-and-ownership).
-
-### 3. Validate, preview, release
+### 4. Preview and release
 
 ```sh
-2srv validate -f api/2server/deploy.yaml
-2srv plan -f api/2server/deploy.yaml
+2srv validate -f api/2server/deploy.yaml   # offline
+2srv plan -f api/2server/deploy.yaml       # reads the VM, registry and DNS
 2srv deploy -f api/2server/deploy.yaml --apply
-2srv app api get
 ```
 
-`validate` is offline. `plan` inspects the VM, registry and declared domains; it
-may pull image layers, but does not roll out apps, run migrations or prove write
-permissions. `deploy --apply` resolves the image digest, waits for readiness,
-switches traffic, then reconciles domains and verifies public HTTPS.
+`deploy` pins the image to its digest, starts it beside the running version,
+waits for `healthPath`, switches traffic, then publishes DNS and checks public
+HTTPS. A release that never becomes ready changes no traffic.
 
-Every release uses the same command. Add `--image repository@sha256:…` to deploy
-the digest produced by your build. A domain failure can follow a healthy app
-rollout; inspect the reported state before retrying.
+### 5. Check it
 
-## Everyday commands
+```sh
+2srv app api get
+2srv app api logs
+curl -I https://api.example.com/
+```
 
-| Work | Command |
-| --- | --- |
-| List apps | `2srv app` |
-| Inspect / read logs | `2srv app api get` / `2srv app api logs` |
-| Roll back traffic | `2srv app api rollback --apply` |
-| Discover installed capabilities | `2srv app api help` |
-| Set app secrets from a private file | `2srv secret set --app api --env-file /private/api.env --apply` |
-| Audit / harden the host | `2srv server harden` (`--apply` sets the baseline) |
-| Back up control state | `2srv server backup --output server.age --recipient-file recipients.txt` |
+### 6. Go back if you need to
 
-Declare app secrets in `spec.secrets` with `provider: vm`; values stay on the VM
-and take effect on redeploy. Use `spec.preDeploy` for migrations and
-`spec.preDeploy.secrets` for a separate migration credential.
-[App configuration](docs/source-config.md) is the complete field reference.
+```sh
+2srv app api rollback --apply
+```
 
-## Add services with templates
+Rollback switches traffic to the previous release. It does not undo database
+migrations.
 
-Extensions are named apps, with the same file and release workflow:
+## Add services
+
+A template is an app with a file of its own, released the same way:
 
 ```sh
 2srv init app orders-db --template postgres -o platform/orders-db.yaml
-# Review the generated settings and fill its declared secrets privately.
 2srv secret set --app orders-db --env-file /private/orders-db.env --apply
-2srv plan -f platform/orders-db.yaml
 2srv deploy -f platform/orders-db.yaml --apply
 2srv app orders-db help
 ```
 
-| Templates | Runs on |
-| --- | --- |
-| `postgres`, `redis`, `nats`, `monitoring`, `image-proxy`, `cliproxy` | Your VM |
-| `url-shortener` | Cloudflare Worker + D1 |
-| `email-routing` | Cloudflare inbound email forwarding |
-
-Each instance has its own secrets and data. Stateful apps update in place;
-PostgreSQL backups need explicit configuration. External templates use their
-provider directly; email forwarding provides neither a mailbox nor outbound SMTP.
-See [template configuration](docs/source-config.md#apps-from-templates),
-[PostgreSQL recovery](docs/postgres.md), [AI gateway](docs/cliproxy.md) and [email routing](docs/email-routing.md).
-
-## Light on a small VM
-
-Between commands, 2server leaves no agent or control plane on the VM: only Docker
-healthchecks and a few small systemd units (metadata refresh on Docker events, a
-daily prune, and the timers of extensions you install, such as metrics or backups). What it does run
-is kept cheap. Measured on a production 2-vCPU VM running about 20 containers:
-
-| | Before | Now |
+| Template | What it is | Runs on |
 | --- | --- | --- |
-| Remote step through a GCP IAP tunnel | 4–7 s | ~0.15 s, one reused SSH connection |
-| Readiness probe | `docker run curl`, ~1.5 s | host curl, ~25 ms |
-| Monitoring collector, CPU per 60 s run | 11–12 s | ~1 s |
-| Server-wide lock to update monitoring | 112 s | 43 s |
-| Two different apps deploying at once | the second waits for the first's domain phase | no wait while their domains are unchanged |
+| `postgres` | PostgreSQL 18, backups, readers | your VM |
+| `redis` | Redis with append-only persistence | your VM |
+| `nats` | NATS and JetStream | your VM |
+| `meilisearch` | [Search engine](docs/meilisearch.md) | your VM |
+| `monitoring` | Prometheus, alerts, host security audit | your VM |
+| `image-proxy` | Signed image resizing (imgproxy) | your VM |
+| `cliproxy` | [AI gateway](docs/cliproxy.md) over provider accounts | your VM |
+| `soot` | [Soot agent runtime](docs/soot.md), pinned release | your VM |
+| `url-shortener` | Short links | Cloudflare Worker + D1 |
+| `email-routing` | [Forward incoming email](docs/email-routing.md) | Cloudflare |
 
-Templates probe every 30 s with a short start interval, and the metadata refresh
-follows Docker events instead of polling. `validate` and `plan` print an
-`Advisory:` when a probe would cost CPU all day: a rendered `/` as `healthPath`,
-a healthcheck under 10 s, or `node -e`-style probes under 30 s.
+Each instance has its own secrets and data. Stateful services restart in place
+when updated; they do not switch blue/green.
 
-When a VM is slow, the [usage audit](skills/2server/references/usage-audit.md)
-attributes CPU and memory to every container, timer and vendor agent, flags the
-patterns above automatically and ends in ranked proposals. On that VM it took CPU
-pressure (PSI `some`, 60 s average) from 56% to 17% in two days without resizing;
-most of the saving came from application fixes the attribution pointed to.
+## Commands you will use
 
-### How much RAM the VM needs
+| Task | Command |
+| --- | --- |
+| List apps | `2srv app` |
+| Read logs | `2srv app api logs` |
+| Change a secret, then deploy the file again | `2srv secret set --app api --env-file /private/api.env --apply` |
+| Back up configuration, secrets and certificates | `2srv server backup --output server.age --recipient-file recipients.txt` |
+| Audit the host | `2srv server harden` |
+| Preview a move to a new VM | `2srv server move --to new.server.json` |
+| Add a worker | `2srv node add worker-1 --to worker-1.json --apply` |
+| Help for any command | `2srv help deploy` |
 
-**Start at 2 GB**, the size `2srv provision` creates (GCP `e2-small`, AWS
-`t3.small`): it fits a small app with Postgres. Then add every app's
-`replicas × memoryMb` twice (a release runs both generations), each extension's
-`memoryMb`, Docker and Caddy, and spare room, and add a 1–2 GB swap file.
-[Sizing the VM](docs/reliability.md#sizing-the-vm) has the defaults, the
-measured fixed cost and a worked example.
+For CI, start from the [GitHub Actions example](examples/ci/release.yml): a push
+to `main`, `stg` or `dev` releases to that branch's own server.
 
 ## For agents
 
-Install the [2server skill](skills/2server/SKILL.md) through the repository
-marketplace in Claude Code or Codex. The plugin uses your installed `2srv` CLI;
-it does not need a retained source checkout. See [agent installation](docs/agent-plugins.md)
-for commands, prerequisites, local testing and the separate public-directory
-submission process. Start code work with [AGENTS.md](AGENTS.md) and
-[CLI architecture](docs/ARCHITECT-CLI.md).
-
-For operations, identify the target VM/environment and reviewed App file, then
-run `validate` and `plan`. Use `app NAME help` to discover installed-template
-commands. Read only the [task-specific reference](docs/README.md#operate) needed
-for the operation; examples are templates, not deployment targets. Apply within
-the user's authorized scope and report observed health and any partial failure.
+The [2server skill](skills/2server/SKILL.md) installs in Claude Code or Codex
+from this repository's marketplace; see [agent installation](docs/agent-plugins.md).
 
 ```text
 Use $2server:2server to inspect api/2server/deploy.yaml and the current connection.
@@ -196,31 +188,56 @@ Validate and plan the release. Report the target, proposed changes and any
 missing credentials. This task is a preview only.
 ```
 
-Source files own desired configuration; the VM owns secrets and applied state:
+## How it works
+
+Your repository owns the desired configuration. The master VM owns secrets, locks
+and applied state. Workers hold only what their Apps need to run.
 
 ```mermaid
 flowchart LR
   Repo[App / Domain / Zone files] --> CLI[2srv]
-  CLI <-->|SSH| VM[VM: workloads, secrets, release history]
-  CLI -->|Provider API| CF[Cloudflare: DNS, edge apps, email]
+  CLI <-->|SSH| VM[Master VM: apps, Caddy, data, secrets, history]
+  CLI -->|SSH| W[Workers: app replicas]
+  VM <-->|WireGuard| W
+  CLI -->|API| CF[Cloudflare: DNS, edge apps, email]
 ```
 
-## Failure and recovery
+No control plane or agent stays running. On each VM, one small security service
+(`2server-metadata-events`) and a few systemd timers do.
 
-- **Missing connection:** use `connect` for an already published VM; bootstrap
-  only a fresh server. Connected commands never fall back to local `.env` secrets.
-- **Missing secret / Cloudflare 401 or 403:** update the VM-owned credential and
-  check its zone/account scope. [Operator guide](docs/operator-guide.md).
-- **Failed readiness:** inspect app logs and the declared probe. Traffic rollback
-  restores a recorded healthy generation; it cannot reverse a database migration.
-- **Interrupted operation:** inspect state and [locks](docs/locking.md) before
-  retrying. SSH loss does not prove remote work stopped.
+## Compared with other tools
 
-One VM remains one failure domain. Budget for both HTTP app generations during
-rollout. Root/Docker administrators can read runtime credentials. Encrypted control
-backups cover config, secrets and certificates; volumes, database data, Terraform
-state and the age identity need separate recovery plans.
-[Reliability](docs/reliability.md) · [Control recovery](docs/control-state.md).
+Facts about other tools were read on their linked pages on 2026-12-25.
+
+| | 2server | Kamal | Coolify | Dokku | k3s |
+| --- | --- | --- | --- | --- | --- |
+| Always running on your server | Docker, Caddy, one security service, timers | Docker and [kamal-proxy](https://kamal-deploy.org/docs/installation/) | A [dashboard server](https://coolify.io/docs/get-started/installation), minimum 2 cores and 2 GB | Docker, nginx and Dokku; [1 GB of memory](https://dokku.com/docs/getting-started/installation/) or more | A [control plane](https://docs.k3s.io/installation/requirements), minimum 2 cores and 2 GB, plus agents |
+| More than one server | Workers named in the App file; the master's Caddy shares traffic | Many servers [behind your load balancer](https://kamal-deploy.org/docs/installation/) | Each server [runs its own copy](https://coolify.io/docs/knowledge-base/server/multiple-servers); you add the load balancer | Through its [k3s scheduler](https://dokku.com/docs/deployment/schedulers/k3s/) | Yes, with a scheduler |
+| Databases | Templates; restore drills for Postgres with pgBackRest | [Accessories](https://kamal-deploy.org/docs/configuration/accessories/), managed apart from releases | [Scheduled backups](https://coolify.io/docs/databases/backups) for PostgreSQL, MySQL, MariaDB, MongoDB, ClickHouse, SQLite | [Official plugins](https://dokku.com/docs/community/plugins/) | Charts or operators you add |
+| Choose it when | One to a few VMs, run by an agent or a CLI | Many identical web servers, few databases | You want a web dashboard, or backups for more engines | You like its plugins and work on one server | You need scheduling, self-healing across nodes, or many teams |
+
+## Limits
+
+- One master is one point of failure: it runs Caddy, the databases and monitoring.
+- No automatic failover, database promotion or autoscaling.
+- Managed domains need Cloudflare.
+- VMs must run Debian 12/13 or Ubuntu 22.04/24.04.
+- App volumes and databases stay on the master; workers run stateless replicas
+  and optional read-only Postgres copies.
+- A server move shows a maintenance page while it copies the last changes. Three
+  test moves between temporary GCP e2-medium VMs with little data took 41 to 53
+  seconds. More data takes longer; `server move --copy-only` prints the expected
+  time for yours.
+- Root and Docker administrators can read every secret on a VM.
+
+Plan capacity with [sizing](docs/reliability.md#sizing-the-vm): start at 2 GB,
+and count each app twice for the time of a release. A control backup does not
+contain volumes or database data; see [recovery](docs/control-state.md).
+
+## Learn more
+
+[Documentation](docs/README.md) · [Changelog](CHANGELOG.md) ·
+[Security](SECURITY.md) · [Roadmap](docs/roadmap.md)
 
 ## Develop
 
@@ -231,9 +248,8 @@ bun run check
 node scripts/check-docs.mjs
 ```
 
-Use `bun src/cli.ts` in place of `2srv`. Before release, run
-`bun run release:check` to verify the packed and installed artifact.
-[Development](docs/development.md) · [Release runbook](docs/release.md) ·
-[Changelog](CHANGELOG.md) · [Branding](BRANDING.md).
+Read [AGENTS.md](AGENTS.md), [CLI architecture](docs/ARCHITECT-CLI.md),
+[development](docs/development.md) and [branding](BRANDING.md) before a change.
 
-License: **UNLICENSED**. Public distribution does not grant an open-source license.
+Copyright 2026 2found. Licensed under [Apache-2.0](LICENSE). The licence does not
+grant the 2server or 2found names and logos.

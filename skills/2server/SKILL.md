@@ -6,8 +6,9 @@ description: Deploy and operate apps, domains, VMs and service templates with th
 # 2server
 
 Use `2srv` (`2server` is the compatibility alias). Source App/Domain/Zone files
-own desired configuration; the VM owns secrets and applied state. External
-templates manage their workloads directly through their provider.
+own desired configuration; the master VM owns secrets, locks and applied state.
+Workers hold only what their Apps need to run. External templates manage their
+workloads directly through their provider.
 
 ## Start in the consuming project
 
@@ -33,6 +34,7 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 
 | Task | Read |
 | --- | --- |
+| First release, rollback and backup on an empty VM | Product `docs/quick-start.md` |
 | Source files, fields, secret references, image tags, migrations, Zone policy | [Source configuration](references/source-config.md) |
 | Connection discovery, VM-owned config, locks, control backup/recovery | [Control state](references/control-state.md) |
 | Provision, SSH, stop/start a VM | [VM and connection](references/vm.md) |
@@ -45,11 +47,12 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 | `--json`, exit codes, error codes for scripts and agents | Product `docs/cli-contract.md` |
 | Worker VMs: `node add`, `status`, `replace`, `remove` | Product `docs/cluster.md` |
 | Move the server to a new VM or OS: `server move`, rollback, finish | Product `docs/move-master.md` |
-| PostgreSQL backups on S3-compatible storage with its own keys | Product `docs/postgres.md` |
+| PostgreSQL backups on S3-compatible storage with its own keys, readers | Product `docs/postgres.md` |
+| 503 maintenance page: `server maintenance on`, `off`, `status` | Product `docs/maintenance.md` |
 
 ## Read the result
 
-Add `--json`: stdout is then one object with `ok`, `data` or `error` (`code`,
+Add `--json` first, to every command whose result you act on: stdout is then one object with `ok`, `data` or `error` (`code`,
 `message`, `hint`, `retryable`, `step`). Decide on `error.code` and the exit code,
 not on the wording: 1 failed, 2 wrong usage or file, 3 refused by the server's
 state and nothing changed, 4 cannot connect or not allowed, 5 partly applied, so
@@ -67,9 +70,14 @@ codes.
 - Extensions are named apps: `init app NAME --template TEMPLATE -o FILE`, then
   the same source deployment flow. Use `app NAME help` to discover the selected
   **installed** template's commands; never guess a singleton or invent verbs.
-- Native source deployments require a private reviewed plan artifact. Soot has
-  separate management initialization and source review phases; use its reference
-  before applying. A refreshed expected revision never approves operator edits.
+- A native source deployment (Soot) plans and applies in one step with
+  `deploy -f FILE --apply`. When it would replace edits made on the instance it
+  stops and asks; pass `--replace-edits` only on the operator's explicit decision.
+  A reviewed plan file (`plan --plan-output`, then `deploy --plan-file`) is the
+  offline path. Read the Soot reference before applying.
+- A move, a node change, `maintenance on` or a reader rebuild changes what
+  visitors get. Show the preview and get the operator's yes before `--apply`.
+  Never add a node or reader unasked.
 - Every remote mutation requires `--apply`. Validate is offline; plans may inspect
   VM/provider state and pull image layers, but do not run migrations, issue
   certificates, send notifications or prove write permissions. Bootstrap dry

@@ -90,9 +90,9 @@ The repository exposes two catalogs with the same marketplace and plugin IDs:
 
 Both point to `./skills` relative to the repository root. Only the skill bundle
 is installed; product `src/`, `bin/`, private manifests and deployment state do
-not belong to the plugin. Plugin version `0.1.1` is independent of npm's CLI
-version. Keep both manifests' identities/versions aligned; increment the plugin
-version when releasing skill changes so cached installations can update.
+not belong to the plugin. Both manifests carry the version and licence of
+`package.json`, so cached installations update with each CLI release. The package
+check fails when they differ.
 
 Adding a GitHub marketplace is separate from listing in an official directory:
 

@@ -12,11 +12,12 @@ below also apply to named apps, but their legacy global-secret setup does not.
 
 For source-driven App/Extension/Domain files, read [source configuration](source-config.md) first.
 Secret values belong on the VM: `secret set [--app NAME] --env-file PRIVATE_FILE --apply`.
-App desired configuration belongs in source; VM snapshots record applied state.
+App desired configuration belongs in source; the master VM's snapshots record
+applied state.
 
 Read `src/modules/config/application/config.ts`, the manifest and `docs/operator-guide.md#postgresql-redis-and-nats`.
-Use PostgreSQL 18, Redis standalone, and NATS Core or JetStream. They are
-single-VM services, not multi-host HA. Prefer resource commands scoped to one
+Use PostgreSQL 18, Redis standalone, and NATS Core or JetStream. They run on the
+master, with no automatic failover. Prefer resource commands scoped to one
 extension over reapplying every extension.
 
 ## Deploy and remove
@@ -109,8 +110,10 @@ install its textfile mount/rules. Configure `alertWebhookEnv` for outbound
 notifications; without it, rules are visible only in Prometheus. Same-VM
 monitoring cannot guarantee notification when the entire VM is lost.
 
-Read replicas remain research only; see `docs/roadmap.md` for proposals. Do not
-invent replica CLI commands or provision a second VM implicitly. Current PostgreSQL remains single-VM without automatic failover.
+Readers: see `docs/postgres.md#readers` under the installed product root. They are
+asynchronous copies on workers (`spec.readers`, `app NAME readers`, `reseed`,
+`promote-reader`), with no automatic failover. Never add a node or reader unasked;
+`promote-reader` replaces the writer's data and needs the operator's decision.
 
 ## Disks
 

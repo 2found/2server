@@ -1,8 +1,9 @@
 # VM-owned configuration and recovery
 
-2server executes on the operator machine and treats the VM as the source of
-truth. It does not require a resident agent, public control API or persistent
-local manifest. A connection file is an optional shortcut. SSH must use a trusted
+2server executes on the operator machine and treats the master VM as the source
+of truth: it owns secrets, locks and applied state, and
+[workers](cluster.md) hold only what their Apps need. It does not require a
+resident agent, public control API or persistent local manifest. A connection file is an optional shortcut. SSH must use a trusted
 host key and passwordless sudo. Install Bun and the tools required by the selected
 operation; a GCP IAP connection additionally needs authenticated gcloud/IAP access.
 
@@ -10,7 +11,7 @@ operation; a GCP IAP connection additionally needs authenticated gcloud/IAP acce
 
 Use `server bootstrap -f server.local.json --env-file secrets.env --apply` with
 an empty server manifest. It runs setup, publishes state and saves the local
-connection in one operation. See the [quick start](../README.md#quick-start).
+connection in one operation. See the [quick start](quick-start.md).
 Bootstrap is create-only; use the migration path below for an existing setup.
 
 ## First migration from machine A
@@ -72,7 +73,7 @@ rewrite the source file. Image build/registry
 push authentication still belongs to the builder. Existing app migrations and
 frontend build arguments remain the application's responsibility.
 
-Every operator machine and CI job that manages one VM must run a CLI at least as
+Every operator machine and CI job that manages one server must run a CLI at least as
 new as the last one that changed it. A newer CLI may store fields an older one
 does not know; the older CLI then refuses the snapshot and names those fields,
 instead of writing it back without them. Upgrade it and retry.
@@ -211,7 +212,11 @@ identity beside it. Backups contain config, env secrets, certificate pairs and
 monitoring credentials, **not database data, Docker volumes, source, container
 images, Terraform state or cloud login sessions**.
 
-## Restore on a replacement VM
+## When the old VM is gone
+
+This is recovery from a backup, for a VM that no longer exists or cannot be
+reached. To change VM, operating system or provider while the old one still runs,
+[move the server](move-master.md) instead: it copies the data too.
 
 Keep the original Terraform state/tfvars in a separate durable backend/backup;
 never bootstrap another Terraform root over live resources. Restore/create the VM
@@ -226,8 +231,8 @@ VM. Ensure referenced images still exist in the registry.
   --backup-identity /private/recovery.agekey --apply
 2srv connect --connection replacement-ssh.json
 2srv setup --apply
-# Restore database/volume backups before starting dependent apps.
 2srv extensions --apply
+# Restore database and volume backups here, before the apps that use them start.
 2srv deploy --apply
 2srv domains --apply
 2srv verify

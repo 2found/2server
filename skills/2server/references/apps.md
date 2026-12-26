@@ -97,7 +97,7 @@ volumes, registry images or shared secrets as an implicit part of app removal.
 
 ## Availability checks
 
-Read `docs/reliability.md` for single-VM availability work. Set two or more service
+Read `docs/reliability.md` for availability work. Set two or more service
 replicas only after budgeting both blue/green generations and extensions. Current
 app deploys render continuous Caddy health checks; rollback uses the saved health
 path. Use a cheap 2xx readiness endpoint, without redirects. `stopTimeoutSeconds`

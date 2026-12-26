@@ -10,6 +10,19 @@ stays on a VM you remove, because other containers may still run there.
 Upgrade every operator machine and CI job **before the first `node add`**. A CLI older than this
 feature refuses a server that has workers.
 
+## Do you need one?
+
+| The problem | Usually the better fix |
+| --- | --- |
+| The VM runs short of RAM or CPU and the database is the reason | A larger VM: [move the server](move-master.md) |
+| Releases do not fit because an App runs twice during a release | A larger VM, or place some replicas on a worker |
+| Stateless Apps need more CPU, or must survive losing one VM | A worker, with `spec.placement` |
+| Reads fill the database CPU and the App can use a second URL | A [Postgres reader](postgres.md#readers) on a worker |
+
+A worker does not protect against losing the master. Start with a larger VM when
+one is enough; [sizing](reliability.md#sizing-the-vm) has the arithmetic. A worker
+needs `replicas × memoryMb` twice for the Apps placed on it, plus Docker.
+
 ## Add a worker
 
 Describe the new VM in a file with the same `ssh` and `originIp` fields as a server manifest:

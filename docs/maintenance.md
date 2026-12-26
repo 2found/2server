@@ -13,7 +13,9 @@ Show a 503 page instead of published sites while Apps keep running.
 ```
 
 The command uses the saved connection, `--ssh`, `--connection` or `-f server.json`.
-`on` and `off` take the `domains` reservation. It needs `edge.mode: managed`.
+`on` and `off` take the `domains` reservation. It needs `edge.mode: managed`: it
+refuses a server with an existing (adopted) Caddy, where only
+[`server move`](move-master.md#an-existing-caddy-and-adopted-apps) shows the page.
 
 - **What visitors get.** Every path and method answers `503` with `Retry-After`
   (1 to 86400 seconds, default 300), `Cache-Control: no-store` and

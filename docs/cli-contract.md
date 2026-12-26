@@ -88,6 +88,20 @@ run the image with the same settings elsewhere. Redaction cannot recognise a sec
 and that has none of these shapes, nor one that the App encrypted, split or
 encoded in an unusual way, so treat error output like any other server log.
 
+## What counts as breaking
+
+A release that changes any of these says so in the [changelog](../CHANGELOG.md):
+
+- the meaning of an exit code or of an error code;
+- a field of the envelope, or of `data` in the table above, that is removed,
+  renamed or changes type;
+- a command or option that is removed or changes what it does.
+
+New commands, options, error codes and fields can appear in any release. The
+wording of messages, hints and text output is not part of the contract: read
+`--json` in scripts. Before 1.0 a breaking change can come in a minor release, so
+pin the CLI version in CI.
+
 ## CI
 
 [examples/ci/release.yml](../examples/ci/release.yml) releases on a push to

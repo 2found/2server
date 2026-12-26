@@ -113,6 +113,31 @@ admits 80/443 from Cloudflare ranges alone; otherwise any client could name
 its own address. It is rejected on `images`/`audio` presets and on `import`
 upstreams.
 
+### Database access from workers
+
+`expose` stands beside `spec`, in the file of the service that workers use:
+
+```yaml
+expose: {cluster: 5432}
+```
+
+The port is published on the master's cluster address only, and the service
+restarts once. Apps on the master do not need it. See
+[reach a database from a worker](cluster.md#reach-a-database-from-a-worker).
+
+### Private registries
+
+The VM pulls images as root, with root's Docker login. 2server has no command for
+it: log in on the VM once, with the token on stdin.
+
+```sh
+ssh deploy@VM_ADDRESS 'sudo docker login ghcr.io -u YOUR_USER --password-stdin' < registry-token
+```
+
+Use a token that can only read packages. `node add` copies the master's stored
+logins (the `auths` entries) to the worker, so log in on the master before you add
+one. A credential helper is not copied to workers; install it there yourself.
+
 ### One manifest, generated runtime
 
 This follows the [Kubernetes Deployment](https://kubernetes.io/docs/concepts/workloads/controllers/deployment/)
@@ -630,10 +655,12 @@ Reference: [Cloudflare rate-limit availability](https://developers.cloudflare.co
 
 ## Reviewed native source artifacts
 
-Native templates declaring `sourceDeployment` use `plan -f FILE --plan-output
-PRIVATE_FILE`, then `deploy -f FILE --plan-file PRIVATE_FILE --apply`. Plan files
-are create-only mode 0600 data; apply rejects loose permissions, links, oversized
-files and unsupported combinations. Templates validate exact review vocabulary
-and bindings. A bare `--apply` cannot authorize source replacement. Only verified
-`applied` proceeds to domains; `initialized` establishes management without
-traffic. [Soot](soot.md) details the two phases and since-last-deployment guard.
+Native templates declaring `sourceDeployment` plan and apply in one step with
+`deploy -f FILE --apply`. When that would replace edits made on the instance, it
+asks first and is refused without a terminal unless you pass `--replace-edits`.
+For an offline review use `plan -f FILE --plan-output PRIVATE_FILE`, then
+`deploy -f FILE --plan-file PRIVATE_FILE --apply`. Plan files are create-only
+mode 0600 data; apply rejects loose permissions, links, oversized files and
+unsupported combinations. Only verified `applied` proceeds to domains;
+`initialized` establishes management without traffic. [Soot](soot.md) details the
+phases and the since-last-deployment guard.

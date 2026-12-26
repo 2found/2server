@@ -35,7 +35,9 @@ interfaces to mirror concrete functions.
 src/
   cli.ts                         # stable Bun/npm executable, error reporting
   cli/
+    entry.ts                     # result, error and exit code leave here
     main.ts                      # command composition and legacy entry points
+    commands.ts                  # command table: help, typos, docs check
     resources.ts                 # resource routing and local operation lock
   modules/
     apps/                        # native/Compose workloads and pods
@@ -49,10 +51,32 @@ src/
     source/                      # desired App/Domain/Zone documents and init templates
     zones/                       # shared Cloudflare zone rate-limit and cache policy
   shared/
-    domain/                      # validation primitives shared by features
+    domain/                      # validation primitives, CliError and error codes
     cli/                         # argument grammar and output helpers
     infrastructure/              # process/SSH, YAML, private session state
 ```
+
+`shared/` also holds the result envelope (`cli/output.ts`) and redaction
+(`infrastructure/redact.ts`). `move` and `cluster` may use the application code of
+`extensions`, `apps`, `domains` and `control`; none of those imports `move`.
+
+## Master and workers
+
+One server is a master VM and optional workers. The master holds the control
+snapshot, secrets, locks, Caddy and the data services. Workers run App replicas
+and Postgres readers and hold only what those need. The CLI reaches each node over
+SSH; nodes reach each other over WireGuard (`cluster/infrastructure/link.ts`),
+worker to master only. Nothing of 2server decides placement or fails over between
+commands.
+
+| Part | Owner |
+| --- | --- |
+| `cluster` and `placement` schema | `cluster/domain/`, `apps/domain/` |
+| Node add, status, remove, replace | `cluster/application/` |
+| Rollout and rollback across nodes | `apps/` |
+| Move steps, journal, copy, fence, rollback | `move/` |
+| What a template moves | Its `MoveUnit` (`extensions/domain/move.ts`) |
+| Satellites on workers, such as readers | The template's `satellites` hook (`extensions/domain/types.ts`) |
 
 ## Layers inside a module
 
@@ -149,8 +173,8 @@ imports. Public command compatibility and internal module paths are distinct.
 
 ## Config, identity and credentials
 
-Source documents own desired configuration; the VM owns secrets and applied
-snapshots. Feature schemas stay with their domains, while
+Source documents own desired configuration; the master VM owns secrets, locks and
+applied snapshots. Feature schemas stay with their domains, while
 `src/modules/config/application/config.ts` composes them. Source parsing and
 source-to-runtime conversion use the owning module and registered capabilities,
 not independent CLI copies of schemas/defaults. See [Source configuration](source-config.md).

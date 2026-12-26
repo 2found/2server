@@ -1,49 +1,56 @@
 # Documentation
 
-Read the [documentation website](https://2found.dev/docs/2server/) for navigable
-guides, section links and copyable examples. This directory remains the source
-of truth; the website publishes a snapshot linked to its source commit.
+Start with the [quick start](quick-start.md): an empty VM to a released, backed-up
+app. The [documentation website](https://2found.dev/docs/2server/) publishes a
+snapshot of this directory, which stays the source of truth.
 
-Start with the [README quick start](../README.md#quick-start). All paths and source
-commands assume a standalone 2server checkout. App manifests and operational
-evidence belong to the repository using 2server.
+Paths and source commands assume a standalone 2server checkout. App manifests and
+operational evidence belong to the repository using 2server.
 
 ## Operate
 
-| Task | Reference |
+| Job | Read |
 | --- | --- |
-| App/Domain/Zone fields, secrets, bindings, migrations | [Source configuration](source-config.md) |
-| Provision a VM, configure Cloudflare, adopt Compose, retire resources | [Operator guide](operator-guide.md) |
-| Create a token with the correct Account/Zone permissions and resources | [Cloudflare tokens](cloudflare-tokens.md) |
-| Connect from another machine, inspect locks, back up or restore control state | [Control state](control-state.md) |
+| **Start** | |
+| First release, second release, rollback, backup | [Quick start](quick-start.md) |
+| Provision a VM, host hardening, adopt an existing Compose app | [Operator guide](operator-guide.md) |
+| Create a Cloudflare token with the right permissions | [Cloudflare tokens](cloudflare-tokens.md) |
+| **Release** | |
+| App, Domain and Zone fields, secrets, bindings, migrations, private registries | [Source configuration](source-config.md) |
+| Exit codes, `--json`, error codes, releases from CI | [CLI contract](cli-contract.md) |
+| Concurrent releases and interrupted work | [Locking](locking.md) |
+| Show a maintenance page | [Maintenance](maintenance.md) |
+| **Move** | |
+| Move to a new VM or OS, resume, roll back, finish | [Move a server](move-master.md) |
+| **Grow** | |
 | Add, check, replace or remove worker VMs | [Worker nodes](cluster.md) |
-| Move a running server to a new VM, resume, roll back or finish the move | [Move a server](move-master.md) |
-| Maintenance page, DNS switch, boot image | [Maintenance](maintenance.md) |
-| Exit codes, --json, error codes, releases from CI | [CLI contract](cli-contract.md) |
-| Concurrent releases, snapshot conflicts and interrupted work | [Locking](locking.md) |
-| Readiness, capacity, monitoring and Redis/NATS durability | [Reliability](reliability.md) |
-| PostgreSQL credentials, backup and isolated restore | [PostgreSQL](postgres.md) |
-| Pinned Soot runtime, C1 source review, isolated stores and guarded restore | [Soot](soot.md) |
-| Cloudflare inbound forwarding, verification and mail conflicts | [Email routing](email-routing.md) |
+| What survives a failure, sizing, monitoring, Redis and NATS durability | [Availability](reliability.md) |
+| **Back up** | |
+| PostgreSQL backup, restore drills, S3-compatible storage, readers | [PostgreSQL](postgres.md) |
+| Back up and restore configuration and secrets, connect from another machine | [Control state](control-state.md) |
+| **Services** | |
+| Forward incoming email | [Email routing](email-routing.md) |
+| AI gateway over provider accounts | [CLIProxyAPI](cliproxy.md) |
+| Search engine | [Meilisearch](meilisearch.md) |
+| Pinned Soot runtime, source review, guarded restore | [Soot](soot.md) |
+| **Automate with an agent** | |
+| Install the skill in Claude Code or Codex | [Agent plugins](agent-plugins.md) |
+| Let an agent pick the right reference | [Skill](../skills/2server/SKILL.md) |
 
-For agent installation and marketplaces, read [agent plugins](agent-plugins.md).
-For operations, the [skill](../skills/2server/SKILL.md) selects a focused reference for
-each task. CLI `help` describes core commands; `app NAME help` describes the
-selected installed template. `help legacy` covers compatibility grammar.
+CLI `help` lists the core commands and `app NAME help` those of an installed
+template. `help legacy` covers the older manifest commands.
 
 ## Build and release
 
-| Task | Reference |
+| Job | Read |
 | --- | --- |
 | Contributor constraints and naming | [AGENTS.md](../AGENTS.md), [BRANDING.md](../BRANDING.md) |
 | CLI routing, layers, state and lifecycle | [CLI architecture](ARCHITECT-CLI.md) |
-| Platform search installation and product integration | [Meilisearch](meilisearch.md) |
-| AI gateway over OAuth provider accounts | [CLIProxyAPI](cliproxy.md) |
 | Add a recipe, native hook, external runtime or template command | [Extension authoring](extensions.md) |
-| Shared contributions and retained compatibility contracts | [Extension boundaries](extension-boundaries.md) |
-| Local tests, Docker and Terraform checks | [Development](development.md) |
-| Package verification, publishing and staging acceptance | [Release](release.md) |
-| Changes and work not yet shipped | [Changelog](../CHANGELOG.md), [Roadmap](roadmap.md) |
+| Shared contributions and compatibility contracts | [Extension boundaries](extension-boundaries.md) |
+| Local tests, Docker, Terraform and live checks | [Development](development.md) |
+| Package verification and publishing | [Release](release.md) |
+| Shipped changes and design directions | [Changelog](../CHANGELOG.md), [Roadmap](roadmap.md) |
 
 The source schema, CLI help and template definitions describe supported behavior.
 Roadmap proposals are not commands or installed capabilities.

@@ -33,7 +33,8 @@ Mô tả ngắn:
 Mô tả đầy đủ:
 
 > 2server is a 2found tool for infrastructure and deployment. Define apps in
-> your repository, deploy over SSH, and keep secrets and applied state on your VM.
+> your repository, deploy over SSH, and keep secrets and applied state on your
+> master VM. Add workers when one VM is not enough.
 
 Lockup khi cần giới thiệu ownership:
 
@@ -50,8 +51,23 @@ là **From idea to company.**
 Nói về outcome trước architecture. Dùng câu ngắn, rõ, thực tế, bình tĩnh và
 technical. Nêu rõ workflow đã hỗ trợ; proposal trong roadmap không phải tính
 năng đã phát hành. Không dùng “all-in-one”, “AI founder”, “autonomous company”
-hoặc hứa thay thế người vận hành. Không gọi project là open source khi package
-còn khai báo `UNLICENSED`.
+hoặc hứa thay thế người vận hành.
+
+2server là open source theo Apache-2.0. Giấy phép không cấp quyền dùng tên và
+logo 2server, 2found.
+
+### Claims
+
+- Mỗi tính năng nêu ra phải đã phát hành và có trang chỉ đúng lệnh.
+- Không viết “nhanh hơn”, “tốt hơn” khi không có số đã đo. Số đo đi kèm điều kiện
+  đo (loại máy, lượng dữ liệu).
+- So sánh với công cụ khác phải có link nguồn, ngày đọc, và nói khi nào công cụ
+  đó là lựa chọn tốt hơn.
+- Nói giới hạn ngay cạnh lời hứa. Không viết “không để lại gì chạy trên máy”:
+  không có control plane hay agent, nhưng host còn một service bảo mật nhỏ và
+  vài systemd timer.
+- Gọi tên thống nhất: **master** và **worker** (node), **server move**,
+  **reader** (bản đọc Postgres).
 
 ## Commands and compatibility
 

@@ -3,7 +3,8 @@
 For source-driven App/Extension/Domain files, read [source configuration](source-config.md) first.
 Secret values belong on the VM: `secret set [--app NAME] --env-file PRIVATE_FILE --apply`.
 Local `2server/.env` instructions below apply only to legacy/bootstrap workflows.
-App desired configuration belongs in source; VM snapshots record applied state.
+App desired configuration belongs in source; the master VM's snapshots record
+applied state.
 
 Read `docs/control-state.md` under the installed product root for the exact supported
 commands, storage layout and recovery boundaries.

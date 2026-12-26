@@ -12,7 +12,8 @@ bun install --frozen-lockfile
 bun run release:check
 ```
 
-The command typechecks/tests, checks local Markdown file links, packs the npm
+The command typechecks/tests, checks local Markdown file links and that every
+documented `2srv` command and option exists, packs the npm
 allowlist into ignored `.release/`, inspects package contents, and installs that
 exact tarball in a temporary project. It exercises the installed executable,
 offline bootstrap, all shipped template schemas, duplicate-file refusal, invalid
@@ -32,6 +33,12 @@ Use Terraform >= 1.7 for mocked-provider tests (CI pins 1.9.8). Docker checks ne
 Docker Compose, jq and flock; macOS also needs GNU gmv. See
 [development prerequisites and limits](development.md). Mock cloud transfers do
 not prove bucket IAM or live provider permissions.
+
+## Before releasing 0.3.0
+
+The repository owner turns on GitHub private vulnerability reporting
+(Settings > Code security) before the release. [SECURITY.md](../SECURITY.md)
+sends reporters to it. This is needed once.
 
 ## Publish path
 
@@ -105,10 +112,10 @@ private directory, outside the generic npm package.
 
 ## License
 
-`package.json` currently declares `UNLICENSED`. No open-source grant is inferred
-from public source/npm distribution. The owner must choose any change of license;
-then add the actual license text and update package metadata before announcing
-an open-source release. Until that decision, keep the current declaration.
+Licensed under [Apache-2.0](../LICENSE); `LICENSE` ships in the package. The
+licence does not grant the 2server or 2found names and logos. The package check
+fails when `package.json`, `LICENSE` and the plugin manifests disagree.
+Versions up to 0.2.39 were published as `UNLICENSED`.
 
 The 2found website is not updated by product releases or CI. After a release,
 sync its docs and downloads from a local `2found/2found.dev` checkout and deploy

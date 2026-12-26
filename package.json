@@ -1,6 +1,6 @@
 {
   "name": "@2server/cli",
-  "version": "0.2.39",
+  "version": "0.3.0",
   "type": "module",
   "scripts": {
     "start": "bun src/cli.ts",
@@ -21,7 +21,8 @@
     "2server": "bin/2server.cjs"
   },
   "description": "Infrastructure and deployment on your own VM \u2014 a 2found tool for Docker, Caddy and Cloudflare",
-  "license": "UNLICENSED",
+  "license": "Apache-2.0",
+  "author": "2found",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/2found/2server.git"
@@ -35,6 +36,7 @@
     "AGENTS.md",
     "BRANDING.md",
     "README.vi.md",
+    "SECURITY.md",
     "bin/",
     "src/",
     "scripts/bootstrap.sh",

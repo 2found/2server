@@ -16,6 +16,51 @@ provisioned.
 | NATS | Auth, JetStream readiness, file storage and explicit fsync, bounded clients/payload/pending data | Core is transient; JetStream is single-node; no off-VM backup automation |
 | Monitoring | Component readiness, private exporter/Alertmanager network, guarded config update, runtime/DB/host alerts | Local monitoring cannot notify through a VM outage; configure an external uptime check |
 
+## What runs on your VM
+
+2server has no control plane, agent or copy process that stays running. Between
+commands, besides your containers, each VM keeps:
+
+- `2server-metadata-events`, one small security service that keeps containers off
+  the cloud metadata API;
+- systemd timers: a metadata policy refresh every minute, a daily image prune,
+  and the timers of the templates you install (backups, restore drills, metrics);
+- Docker healthchecks.
+
+Workers have the service and the baseline timers too, and they stay on a VM after
+`node remove` or a finished server move, because other containers may still run
+there.
+
+Templates probe every 30 s with a short start interval, and the metadata refresh
+also follows Docker events. `validate` and `plan` print an `Advisory:` when a
+probe would cost CPU all day: a rendered `/` as `healthPath`, a healthcheck under
+10 s, or `node -e`-style probes under 30 s.
+
+Measured on a production 2-vCPU VM running about 20 containers, before and after
+those costs were cut:
+
+| | Before | Now |
+| --- | --- | --- |
+| Remote step through a GCP IAP tunnel | 4–7 s | ~0.15 s, one reused SSH connection |
+| Readiness probe | `docker run curl`, ~1.5 s | host curl, ~25 ms |
+| Monitoring collector, CPU per 60 s run | 11–12 s | ~1 s |
+| Server-wide lock to update monitoring | 112 s | 43 s |
+| Two different apps deploying at once | the second waits for the first's domain phase | no wait while their domains are unchanged |
+
+When a VM is slow, the [usage audit](../skills/2server/references/usage-audit.md)
+attributes CPU and memory to every container, timer and vendor agent and ends in
+ranked proposals. On that VM it took CPU pressure (PSI `some`, 60 s average) from
+56% to 17% in two days without resizing; most of the saving came from application
+fixes the attribution pointed to.
+
+## Losing a node
+
+| What fails | What keeps working | What you do |
+| --- | --- | --- |
+| One App replica | The other replicas; a single replica has restart downtime while Docker restarts it | Read the logs |
+| A worker | Apps with replicas elsewhere, after Caddy takes the dead ones out (about 10 seconds) | [Replace or remove it](cluster.md#when-a-worker-dies) |
+| The master | Nothing: the edge, databases and monitoring are on it | Restore [configuration](control-state.md#when-the-old-vm-is-gone) and your database backups on a new VM |
+
 ## Sizing the VM
 
 2server's own footprint is Docker Engine and the shared Caddy proxy; everything

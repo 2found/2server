@@ -1,19 +1,63 @@
 # Changelog
 
-## Unreleased
+## 0.3.0
 
-- **`server move` moves a running server to a new VM.** Preview, `--copy-only`,
-  resume after any interruption, `status`, `rollback` and `finish`. See
-  [Move a server](docs/move-master.md). Every shipped template and App volume
-  states what a move copies, how it stops and starts, what it compares and what
-  blocks it. `finish` lists data the move did not copy and deletes nothing until
-  you name every item with `--discard`.
-- **`server maintenance on|off|status` shows a 503 page with `Retry-After`** that
-  stays up through domain deploys. The DNS switch of `server move` changes only
-  records 2server owns. The GCP Terraform root takes an `image` variable.
-- **Errors can carry a code.** Coded errors print `CODE: message` with a hint and
-  exit 2 to 5; a lock conflict now exits 3. Other errors are unchanged and
-  still exit 1.
+Move a server to a new VM, add workers, give agents JSON and stable error codes,
+and use 2server under Apache-2.0.
+
+### Before you upgrade
+
+- **Exit codes changed.** A failure now exits 1 to 5 by kind: 1 failed, 2 wrong
+  usage or file, 3 refused and nothing changed, 4 cannot connect or not allowed,
+  5 partly applied. Before, almost every failure exited 1. Check scripts that
+  compare the code with 1. See [the CLI contract](docs/cli-contract.md).
+- **Error text changed.** Errors read `CODE: message`, with a hint. Scripts that
+  match the old wording should use `--json` and `error.code`.
+- **Upgrade every operator machine and CI job before the first `node add`.** A
+  CLI older than 0.3.0 refuses a server that has workers.
+- After the upgrade, apply your monitoring App once to collect worker and reader
+  metrics.
+
+### New
+
+- **Move a running server to a new VM or OS** with `server move`: preview,
+  `--copy-only`, resume after an interruption, `status`, `rollback` and
+  `finish`. Data is copied while Apps run; visitors see a maintenance page for
+  the last copy and the DNS switch. Only DNS records that 2server owns change.
+  It also moves an existing Caddy and adopted Compose Apps. `finish` deletes
+  nothing until you name every item the move did not copy.
+  [Move a server](docs/move-master.md)
+- **`server maintenance on|off|status`** shows a 503 page with `Retry-After`
+  that stays up through domain deploys. [Maintenance](docs/maintenance.md)
+- **Worker VMs.** `node add|list|status|remove|replace` over WireGuard, App
+  replicas placed with `spec.placement`, one traffic switch and rollback across
+  nodes, `logs --node`, and `expose.cluster` for services that workers use.
+  [Worker nodes](docs/cluster.md)
+- **PostgreSQL read-only copies on workers** (`spec.readers`, output
+  `readUrl`): `app NAME readers`, `reseed` and `promote-reader`. The writer
+  keeps a bounded amount of WAL for a reader that is gone.
+  [Readers](docs/postgres.md#readers)
+- **PostgreSQL backups on S3-compatible storage** with its own keys
+  (`backup.endpoint`, `accessKeyEnv`, `secretKeyEnv`), for both engines. New
+  pgBackRest images build again from the PostgreSQL apt archive.
+  [Storage](docs/postgres.md#s3-compatible-storage)
+- **For scripts and agents:** `--json` on every command, stable error codes,
+  `--help` on every command, `--version`, "did you mean" for typos, and the
+  cause of SSH, sudo, Terraform and failed-release errors with secrets
+  redacted. [CLI contract](docs/cli-contract.md)
+- A [GitHub Actions example](examples/ci/release.yml) that releases `main`,
+  `stg` and `dev`, each to its own server.
+- The GCP Terraform root takes an `image` variable, and both roots take
+  `worker = true` to keep ports 80 and 443 closed.
+
+### Changed
+
+- **Licence: Apache-2.0.** Earlier versions were published as `UNLICENSED`. The
+  licence does not grant the 2server or 2found names and logos.
+- The agent plugin has the same version as the CLI.
+
+### Fixed
+
 - **One missed probe no longer undoes a rollout.** In the 20 seconds after a
   Compose app is switched to the new generation, 2srv restores the previous
   route only after two failed health probes in a row. A single miss (a busy
@@ -223,7 +267,7 @@
   says so, and the guard was unconditional: a viewer-free listing — one that
   describes its rows (`access: premium`) instead of filtering them per reader —
   could therefore never be served from the edge to the mobile clients, which
-  always send a Bearer token. Measured on lohi2.com 2026-10-20: 92% of
+  always send a Bearer token. Measured on a production site 2026-10-20: 92% of
   `/novel/discovery/recommendations/*` edge traffic is iOS/Android, all of it
   `DYNAMIC` under the default. The opt-in is narrow by design; a cached
   authenticated body reaches a different account, so it belongs only on a path
@@ -253,7 +297,7 @@
 - A single serving upstream is evicted far less eagerly: the edge's active
   health check now needs five misses 10s apart (~50s) instead of three 4s
   misses. On a CPU-contended host a live app answers its probe in 5-9 s
-  (measured on lohi-app 2026-10-19), and with one peer behind the edge every
+  (measured on a production app 2026-10-19), and with one peer behind the edge every
   such ejection turned a slow minute into a 502 for every request. Replica
   sets keep the fast shed (5s interval, 2s timeout, 2 fails, `fail_duration`).
 
