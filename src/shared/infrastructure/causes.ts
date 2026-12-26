@@ -44,15 +44,25 @@ export function failureCause(args: string[], exit: number, stderr: string): Caus
   const viaSsh = tool === 'ssh' || (tool === 'gcloud' && args[1] === 'compute' && args[2] === 'ssh');
   const {user, host} = target(args);
   const at = user ? `${user}@${host}` : host;
+  // A read key behind IAP: gcloud runs inside ssh, and says why on its own line.
+  const tunneled = tool === 'ssh' && args.some(a => a.startsWith('ProxyCommand=gcloud compute start-iap-tunnel '));
+  const gcloudSaid = /^ERROR: \(gcloud\./m.test(stderr);
   const tail = failureTail(stderr);
   if (viaSsh && noSudo.test(stderr))
     return cause('E_SUDO', `${user ?? 'the SSH user'} has no passwordless sudo on ${host}: ${line(stderr, noSudo)}`,
       {hint: 'Grant passwordless sudo to the SSH user.'});
   // Over `gcloud compute ssh` the VM's own output is here too; only gcloud's
   // error line says the operator's login is what failed.
-  if ((tool === 'gcloud' || tool === 'aws') && cloudLogin.test(stderr) && (!viaSsh || /^ERROR: \(gcloud\./m.test(stderr)))
-    return cause('E_CLOUD_AUTH', `${tool} is not logged in: ${line(stderr, cloudLogin)}`,
-      {hint: tool === 'gcloud' ? 'Run gcloud auth login, then run the command again.' : 'Refresh the AWS credentials, then run the command again.'});
+  if ((tool === 'gcloud' || tool === 'aws' || tunneled) && cloudLogin.test(stderr) && (!viaSsh || gcloudSaid)) {
+    const login = tool === 'aws' ? 'aws' : 'gcloud';
+    return cause('E_CLOUD_AUTH', `${login} is not logged in: ${line(stderr, cloudLogin)}`,
+      {hint: login === 'gcloud' ? 'Run gcloud auth login, then run the command again.' : 'Refresh the AWS credentials, then run the command again.'});
+  }
+  if (tunneled && exit === 255 && gcloudSaid) {
+    const said = redact(stderr.slice(stderr.search(/^ERROR: \(gcloud\./m)).split('\n').slice(0, 3).map(l => l.trim()).filter(Boolean).join(' ')).slice(0, 400);
+    return cause('E_SSH_UNREACHABLE', `the IAP tunnel to ${host} failed: ${said}`,
+      {hint: 'The gcloud account needs the role roles/iap.tunnelResourceAccessor on this VM; check the instance, project and zone of the connection file.'});
+  }
   // ssh exits 255 for its own failures; a script on the VM that prints
   // "Connection refused" exits with its own code.
   if (viaSsh && exit === 255) {
@@ -61,7 +71,8 @@ export function failureCause(args: string[], exit: number, stderr: string): Caus
         {hint: 'Check --identity or your ssh-agent.'});
     if (/Host key verification failed/.test(stderr))
       return cause('E_SSH_HOST_KEY', `${at}: Host key verification failed`,
-        {hint: 'Connect once with ssh, check the host key fingerprint, then run the command again.'});
+        {hint: tunneled ? 'Put the line that 2srv server access show NAME prints into ~/.ssh/known_hosts; after a server move it is a new one.'
+          : 'Connect once with ssh, check the host key fingerprint, then run the command again.'});
     return cause('E_SSH_UNREACHABLE', `cannot reach ${at}${unreachable.test(stderr) ? `: ${line(stderr, unreachable)}` : tail ? `:\n${tail}` : ''}`,
       {hint: 'Check the address, port, firewall and that the VM is running.', retryable: true});
   }

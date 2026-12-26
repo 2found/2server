@@ -160,7 +160,14 @@ A connection file with `access: read` uses a [read-only key](read-only-access.md
 `doctor`, `get`, `describe`, `logs`, `history`, `validate`, `schema`, `init`,
 `help` and `connect` work with it; every other command that would use it exits 4
 with `E_READ_ONLY` before it connects. `logs` then takes `--tail 1..2000`. An
-older CLI refuses the file.
+older CLI refuses the file. With `iap` in the file, SSH runs through
+`gcloud compute start-iap-tunnel`: a missing `gcloud` or a refused tunnel is
+`E_SSH_UNREACHABLE`, a `gcloud` that is not logged in `E_CLOUD_AUTH`.
+
+`server access add --json` answers `{applied, name, fingerprint, connection,
+knownHosts?, role?}` and `server access show NAME --json` `{name, connection,
+knownHosts?, role?}`. After a move that had read keys, `server move` adds
+`readKeys: {moved, failed}` (names).
 
 ## `help` and `schema`
 

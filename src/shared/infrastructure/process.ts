@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync,mkdirSync,readFileSync,renameSync,writeFileSync } from "node:fs";
 import type { Config } from "../../modules/config/application/config";
+import { iapSchema,type Iap } from "../domain/schema";
 import { CliError } from "../domain/errors";
 import { failureCause,type Cause } from "./causes";
 import { redact } from "./redact";
@@ -71,6 +72,20 @@ export function directHost(c: Config, ssh: Config['ssh']): Config {
   return { ...c, ssh, [directTarget]: ssh } as Config;
 }
 const target = (c: Config) => (c as Bound)[directTarget] ?? sessionTransport ?? c.ssh;
+const gcpPlace = (s: {project: string; zone: string}) => [`--project=${s.project}`, `--zone=${s.zone}`];
+// A read key behind IAP: plain ssh with the holder's own key, through a tunnel.
+// `gcloud compute ssh` would push that machine's own key instead.
+export const iapOf = (s: Config['ssh']): Iap | undefined => s.kind === 'ssh' ? (s as {iap?: Iap}).iap : undefined;
+function tunnel(s: Config['ssh']): string[] {
+  const found = iapOf(s);
+  if (!found || s.kind !== 'ssh') return [];
+  const iap = iapSchema.parse(found);
+  const proxy = ['gcloud', 'compute', 'start-iap-tunnel', quote(iap.instance), String(Number(s.port)), '--listen-on-stdin',
+    ...gcpPlace(iap).map(quote), '--verbosity=warning', '--quiet'].join(' ');
+  // `host` is only the name the server key is known by. A shared connection
+  // would hide why gcloud failed and leave it running after the command.
+  return ["-o", `ProxyCommand=${proxy}`, "-o", `HostKeyAlias=${s.host}`, "-o", "ControlPath=none"];
+}
 // The logical command for a transport. It is also an identity (connectionDigest),
 // so connection reuse adds its options through `extra` and never changes this form.
 export function sshArgs(config: Config, command: string, extra: string[] = []): string[] {
@@ -81,8 +96,7 @@ export function sshArgs(config: Config, command: string, extra: string[] = []): 
       "compute",
       "ssh",
       s.instance,
-      `--project=${s.project}`,
-      `--zone=${s.zone}`,
+      ...gcpPlace(s),
       ...(s.iap ? ["--tunnel-through-iap"] : []),
       "--quiet",
       `--command=${command}`,
@@ -100,7 +114,9 @@ export function sshArgs(config: Config, command: string, extra: string[] = []): 
     "-o",
     "StrictHostKeyChecking=yes",
     "-o",
-    "ConnectTimeout=15",
+    // Starting gcloud counts against it.
+    iapOf(s) ? "ConnectTimeout=60" : "ConnectTimeout=15",
+    ...tunnel(s),
     ...extra,
     "-p",
     String(s.port),
@@ -196,7 +212,7 @@ export async function ssh(c: Config, command: string, input?: string | Uint8Arra
   // The way out after a signal uses a fresh connection and waits for nothing the
   // stopped flow started.
   if (interrupted()) return run(sshArgs(c, command, KEEPALIVE), input);
-  const mux = multiplexer(s);
+  const mux = iapOf(s) ? undefined : multiplexer(s);
   if (!mux) return run(sshArgs(c, command, KEEPALIVE), input);
   if (s.kind === "ssh") return run(sshArgs(c, command, mux.options), input);
   const live = await (mux.live ??= reusable(mux));

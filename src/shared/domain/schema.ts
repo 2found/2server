@@ -8,6 +8,14 @@ export const hostname = z
   .string()
   .max(253)
   .regex(/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/);
+// Where a read key reaches a VM through IAP. These go into ssh's ProxyCommand,
+// which a shell runs: no quote, space, `%`, `$` or leading `-` can pass.
+export const iapSchema = z.object({
+  instance: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+  project: z.string().regex(/^(?:[a-z][a-z0-9.-]{0,62}:)?[a-z][a-z0-9-]{0,62}$/),
+  zone: z.string().regex(/^[a-z][a-z0-9-]{0,62}$/),
+}).strict();
+export type Iap = z.infer<typeof iapSchema>;
 export const envKey = z.string().regex(/^[A-Z_][A-Z0-9_]*$/);
 export const path = z
   .string()

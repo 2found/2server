@@ -41,6 +41,16 @@ for (const pair of chosen) integration(`server move ${pair}: ${pairs[pair]!.join
   const backup = (h: TestHost) => hosts.exec(h, `systemctl start ${engines.postgres}-backup.service && cat /opt/2server/backups/postgres/postgres-last-success`);
   const journal = async () => JSON.parse(await onA('cat /opt/2server/control/move.json')) as
     { id: string; done: Record<string, string>; openedAt?: string; frozenAt?: string; closedAt?: string };
+  // The holder of the read key `ci`, and what of `server access` is on a VM. Only a
+  // VM that admits the key is asked: sshd would drop the connections after a refusal.
+  const readKey = async (h: TestHost) => {
+    const p = Bun.spawn(['ssh', '-i', join(dir, 'ci'), '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes', '-o', 'ControlPath=none', '-p', String(h.port), 'two-read@127.0.0.1'],
+      { stdin: new Blob(['{"v":1,"op":"state"}\n']), stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+    const [out, err] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    return out.startsWith('2srv-read/1 state {"ok":true') ? 'answers' : out.includes('"code":"moved"') ? 'moved' : out + err;
+  };
+  const access = (h: TestHost) => hosts.exec(h, `getent passwd two-read >/dev/null && echo user
+ls -d /var/lib/2server-read /opt/2server/access /etc/sudoers.d/2server-access 2>/dev/null || true`);
   const running = async (h: TestHost) => (await hosts.exec(h, `docker ps --format '{{.Names}}' | sort`)).trim().split('\n').filter(Boolean);
   // One HTTPS request at a VM, as a visitor: status, then body.
   const request = async (h: TestHost, path = 'cgi-bin/read') => {
@@ -117,6 +127,9 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
     expect(await running(a)).toEqual([edge, engines.api, engines.postgres, engines.redis].sort());
     [policiesBefore, rowsBefore, keysBefore] = [await onA(policies), await onA(rows), await onA(keys)];
     expect(rowsBefore).toStartWith('20000 ');
+    await local(['ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', join(dir, 'ci')]);
+    ok(await run(['server', 'access', 'add', 'ci', '--public-key', 'ci.pub', '--apply']));
+    expect([await readKey(a), await access(b)]).toEqual(['answers', '']);
   }, 120_000);
 
   test('AC1 preview changes nothing and a foreign container on the new VM blocks the move', async () => {
@@ -132,6 +145,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
         [['postgres', 'before-open', true], ['redis', 'before-open', true], ['api', 'after-open', true]]);
       expect([await onA(untouched), await onB(untouched)]).toEqual(before);
       expect(preview.json.warnings.join('\n')).toContain(`volume ${removed.volume} belongs to no configured App or template`);
+      expect(preview.json.warnings.join('\n')).toContain('read-only keys move with the server (ci)');
       // The target file must bring the disk the database is on.
       await writeFile(join(dir, 'nodisk.json'), JSON.stringify(hosts.config(b, server)));
       const nodisk = await run(['server', 'move', '--to', 'nodisk.json', '--json']);
@@ -157,6 +171,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect(visits.filter(v => v.code !== 200)).toEqual([]);
       accepted.push(...visits.map(v => v.id));
       expect(copied.json.data.state).toBe('copied');
+      expect(await access(b)).toBe('');
       expect(copied.json.data.expectedDowntimeSeconds).toBeGreaterThan(0);
       console.log(`[${pair}] expected downtime ${copied.json.data.expectedDowntimeSeconds}s, ${visits.length} requests during the copy`);
       expect(await onA(`docker inspect -f '{{.Id}} {{.State.StartedAt}}' ${engines.api}`)).toBe(id);
@@ -186,7 +201,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect(ok(await run(['server', 'move', 'status', '--json'])).json.data.visitors).toBe('unreachable');
     });
     await part('rollback before open', async () => {
-      for (const point of ['writeJournal:after', 'closeDoor:after', 'revertOriginSwitch:after', 'unfence:during', 'unfence:after',
+      for (const point of ['writeJournal:after', 'closeDoor:after', 'removeReadKeys:after', 'revertOriginSwitch:after', 'unfence:during', 'unfence:after',
         'runUnitScript:after', 'clearMaintenance:before', 'removeLink:after'])
         await killed(['server', 'move', 'rollback', '--apply'], `rollback:${point}`, async () => {
           // Half way back the move can only go back.
@@ -202,6 +217,7 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect([await onA(rows), await onA(keys)]).toEqual([rowsBefore, keysBefore]);
       expect(await onA(policies)).toBe(policiesBefore);
       expect((await onB(`ls /opt/2server/control/current 2>/dev/null || echo none`)).trim()).toBe('none');
+      expect([await readKey(a), await access(b)]).toEqual(['answers', '']);
       expect(await running(b)).toEqual([edge]);
       expect((await onB(`docker ps -a --format '{{.Names}}'`)).trim()).toBe(edge);
       expect(ok(await run(['server', 'move', 'status', '--json'])).json.data).toEqual({ state: 'none' });
@@ -264,7 +280,9 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect((await journal()).openedAt).toBeUndefined();
       expect((await run(['server', 'move', 'status', '--json'])).json?.data).toMatchObject({ opened: true });
       expect(await running(b)).not.toContain(engines.api);
+      expect(await access(b)).toBe('');
     });
+    await kill('open:installReadKeys:during');
     await kill('verify:saveConnection:after');
 
     await part('last run', async () => {
@@ -273,6 +291,8 @@ setsid python3 /srv/fake-s3.py /srv/s3 /srv/cert.pem /srv/key.pem >/srv/s3.log 2
       expect(done.json.data.downtimeSeconds).toBeGreaterThan(0);
       expect(done.json.data.expectedDowntimeSeconds).toBeGreaterThan(0);
       openedAt = done.json.data.openedAt;
+      expect(done.json.data.readKeys).toEqual({ moved: ['ci'], failed: [] });
+      expect([await readKey(a), await readKey(b)]).toEqual(['moved', 'answers']);
       expect(openedAt).toBeTruthy();
       console.log(`[${pair}] downtime ${done.json.data.downtimeSeconds}s with the kills, expected ${done.json.data.expectedDowntimeSeconds}s`);
     });
@@ -403,6 +423,7 @@ done`)).trim().split('\n');
       const old = await run(['deploy', '-f', 'api.yaml', '--apply', ...sshFlags(a)]);
       expect([old.code, old.err]).toEqual([3, expect.stringContaining('E_SERVER_MOVED')]);
       expect((await request(b, 'cgi-bin/write?after-finish')).code).toBe(200);
+      expect([await readKey(a), await readKey(b)]).toEqual(['moved', 'answers']);
       expect((await onB(rows)).split(' ')[0]).toBe('20001');
       expect(ok(await run(['server', 'move', 'status', '--json'])).json.data).toEqual({ state: 'none' });
       expect([await onA(leftovers), await onB(leftovers)]).toEqual(['', '']);
@@ -414,7 +435,7 @@ done`)).trim().split('\n');
   else test('AC4 rollback with the exact time returns to the old data and stops the new VM', async () => {
     await part('rollback after open', async () => {
       const args = ['server', 'move', 'rollback', '--discard-since', openedAt, '--apply'];
-      for (const point of ['writeJournal:after', 'withdrawControl:after', 'removeContainers:after', 'unfence:before', 'runUnitScript:before', 'writeJournal:before'])
+      for (const point of ['writeJournal:after', 'withdrawControl:after', 'removeContainers:after', 'removeReadKeys:after', 'unfence:before', 'runUnitScript:before', 'writeJournal:before'])
         await killed(args, `rollback:${point}`, async () => {
           // Never both: the App answers on one VM at most.
           const codes = [(await request(a)).code, (await request(b)).code];
@@ -426,6 +447,7 @@ done`)).trim().split('\n');
       expect(await running(b)).toEqual([edge]);
       expect((await onB(`ls /opt/2server/control/current 2>/dev/null || echo none`)).trim()).toBe('none');
       expect((await onB('systemctl is-active two-bs5jmove-postgres-metrics.timer || true')).trim()).toBe('inactive');
+      expect([await readKey(a), await access(b)]).toEqual(['answers', '']);
       const read = await request(a);
       expect(read.code).toBe(200);
       const lines = read.body.split('\n');

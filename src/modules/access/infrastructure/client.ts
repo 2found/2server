@@ -2,11 +2,11 @@
 // is sent, so the command only says what was meant.
 import { CliError } from '../../../shared/domain/errors';
 import { coded } from '../../../shared/domain/codes';
-import { CommandError,ssh } from '../../../shared/infrastructure/process';
+import { CommandError,iapOf,ssh } from '../../../shared/infrastructure/process';
 import type { Config } from '../../config/application/config';
 import { answerSchema,protocol,type ReadRequest } from '../domain/protocol';
 
-export const accessOperations = {ssh, sleep: (ms: number) => Bun.sleep(ms)};
+export const accessOperations = {ssh, sleep: (ms: number) => Bun.sleep(ms), which: (program: string) => Bun.which(program, {PATH: process.env.PATH ?? ''})};
 
 // Two reads run at a time: a busy server is asked again for this long.
 const busyWaits = [200, 500, 1000, 2000, 3000, 3000];
@@ -19,6 +19,10 @@ function failure(code: string, message: string): CliError {
 
 export async function ask(target: Config['ssh'], request: ReadRequest): Promise<{data: unknown; digest: string}> {
   const line = `${JSON.stringify(request)}\n`;
+  // Without it ssh only says that the connection closed.
+  if (iapOf(target) && !accessOperations.which('gcloud'))
+    throw coded('E_SSH_UNREACHABLE', 'This connection reaches the server through GCP IAP, and gcloud is not installed here',
+      {hint: 'Install the Google Cloud CLI, log in with gcloud auth login (or a service account), and run the command again'});
   for (let attempt = 0; ; attempt++) {
     let output: string;
     try { output = await accessOperations.ssh({ssh: target} as Config, protocol, line); }

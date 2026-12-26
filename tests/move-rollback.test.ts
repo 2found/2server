@@ -41,6 +41,36 @@ describe('rollback', () => {
     expect(output()).toContain('No move in progress.');
   });
 
+  for (const name of ['published but not recorded', 'open and verified']) {
+    test(`read keys from a move stopped ${name}: none stay on the new VM, whatever fails`, async () => {
+      world.old.readKeys = ['ci'];
+      await stoppedAt[name]!();
+      const base = keep(), args = await rollbackArgs();
+      expect(base.world.new.readKeys).toEqual(name === 'open and verified' ? ['ci'] : undefined);
+      log.length = 0;
+      expect((await cli(...args)).exit).toBe(0);
+      restored();
+      expect([world.new.readKeys, world.old.readKeys]).toEqual([undefined, ['ci']]);
+      const ops = calledOps();
+      expect(ops).toContain('removeReadKeys');
+      const failures: string[] = [];
+      for (const plan of faults(ops)) {
+        restore(base);
+        world.discardConfirmed = args.includes('--discard-since');
+        await faulted(plan, ...args);
+        world.discardConfirmed = false;
+        const again = world.new.control === 'live' ? await rollbackArgs() : ['rollback', '--apply'];
+        const rerun = await cli(...again);
+        const label = `call ${plan.at} ${plan.name} kill=${plan.kill} after=${plan.after}`;
+        if (rerun.exit !== 0 || world.new.readKeys) failures.push(`${label}: ${rerun.error?.message ?? world.new.readKeys}`);
+        failures.push(...world.violations.map(v => `${label}: ${v}`));
+        world.violations = [];
+        if (failures.length > 5) break;
+      }
+      expect(failures).toEqual([]);
+    }, 60_000);
+  }
+
   for (const [name, reach] of Object.entries(stoppedAt)) {
     test(`from a move stopped ${name}: every call can fail or kill, and the rerun ends the same`, async () => {
       await reach();

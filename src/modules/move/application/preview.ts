@@ -11,6 +11,7 @@ import { supportedSystems } from '../../server/domain/schema';
 import { moveTrees,unitTrees } from '../domain/trees';
 import { bare,domainsOf,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
+import { keyInstallBlockers } from './read-keys';
 import { workerBlockers,workersOf } from './workers';
 
 export interface MoveCheck {
@@ -100,8 +101,10 @@ export async function checkMove(m: MoveRun, probe = true): Promise<MoveCheck> {
   // Its own page replaces one that is on, and goes when the move opens.
   const page = domainsOf(m.from).length && !m.journal.frozenAt ? await ops.readMaintenance(m.from) : undefined;
   if (page?.on) inventory.notes.push(`the maintenance page of ${page.domains.join(', ')} ends with the move; turn it on again afterwards if you still need it`);
-  // Keys and the program belong to the VM, not to the server's state.
-  if (oldState.readKeys?.length) inventory.notes.push(`read-only keys are not moved (${oldState.readKeys.join(', ')}); after the move run 2srv server access add for each again`);
+  if (oldState.readKeys?.length) {
+    if (newState.root) blockers.push(...await keyInstallBlockers(m));
+    inventory.notes.push(`read-only keys move with the server (${oldState.readKeys.join(', ')}); their holders then need a new connection file: 2srv server access show NAME`);
+  }
   for (const b of dns?.blockers ?? []) blockers.push(blocker('dns', b.host, b.reason, 'Set it back in Cloudflare, or remove the host from the Domain file.'));
   return {blockers, inventory, uses, dns, oldState, newState};
 }

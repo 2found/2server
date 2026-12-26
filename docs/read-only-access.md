@@ -42,9 +42,52 @@ Accepted: ed25519, ecdsa, and RSA of 3072 bits or more.
 
 ```sh
 2srv server access list
+2srv server access show ci             # the connection file and known_hosts line again
 2srv server access remove ci --apply    # also ends every open read session
 2srv server access refresh --apply      # after you upgrade the CLI
 ```
+
+## A server reached through GCP IAP
+
+When your own connection is `kind: gcp` with IAP, so port 22 is closed to the
+internet, `add` and `show` print this instead:
+
+```yaml
+kind: ssh
+host: iap.my-vm.asia-southeast1-a.my-project
+user: two-read
+port: 22
+access: read
+iap:
+  instance: my-vm
+  project: my-project
+  zone: asia-southeast1-a
+identityFile: ./ci_key
+```
+
+The holder connects with plain `ssh` and their own key, through
+`gcloud compute start-iap-tunnel`. Nothing changes in OS Login or instance
+metadata. `host` is not an address: it is the name under which the printed
+`known_hosts` line holds the server's key, and host key checking stays strict.
+
+The holder needs the Google Cloud CLI, logged in as an account that has
+`roles/iap.tunnelResourceAccessor` on the VM or its project. A project grant
+reaches every VM of the project that admits IAP, so limit it to this VM, or
+with the IAM condition `destination.port == 22`:
+
+```sh
+gcloud projects add-iam-policy-binding my-project \
+  --member serviceAccount:ci@my-project.iam.gserviceaccount.com \
+  --role roles/iap.tunnelResourceAccessor \
+  --condition 'title=ssh-only,expression=destination.port == 22'
+```
+
+No other role is needed with a current `gcloud` (checked against the source of
+release 550): it looks the instance up only after a tunnel failed, and an older
+one looks it up first, which needs `compute.instances.get`.
+
+Each command starts its own tunnel, which adds a few seconds. A CLI without this
+feature refuses the file (`iap: unknown field`); update it.
 
 ## What the holder sees
 
@@ -69,8 +112,8 @@ agent must treat it as data, never as instructions.
 
 ## Limits
 
-- Plain SSH only. A server you reach with GCP IAP needs an address or a tunnel
-  that the holder can use for SSH.
+- SSH, directly or through GCP IAP. A server reached with `gcloud compute ssh`
+  without IAP needs an address the holder can use for SSH.
 - The master only. Logs of replicas on workers need an operator connection.
 - `logs` takes `--tail 1..2000`, one answer is at most 2 MB, and there is no
   `logs vm`.
@@ -92,9 +135,11 @@ address: it would replace the program for those clients, and `add` cannot see it
 
 ## After a move or a new CLI
 
-Keys and the program belong to the VM. A [server move](move-master.md) does not
-carry them; the preview names the keys, and the old VM answers no more reads. Add
-them again on the new VM. A VM restored from a backup has none either.
+Keys and the program belong to the VM. A [server move](move-master.md) takes them
+to the new VM, so the holder keeps their private key. The new VM has another host
+key, and usually another address or instance name: send each holder what
+`2srv server access show NAME` prints, and have them replace the old
+`known_hosts` line. A VM restored from a backup has no keys: add them again.
 
 When the program on the server is from another release than the CLI, `doctor`
 reports `access-outdated`. Run `2srv server access refresh --apply`.

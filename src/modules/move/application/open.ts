@@ -7,6 +7,7 @@ import { afterOpen,linkOf,plural,secondsBetween,startOrder,stripIdentity,unitTim
 import { sameMachine } from '../../server/domain/schema';
 import { domainAuth,domainsOf,openTime,save,tombstone,unlock,withSecrets,type MoveRun } from './context';
 import { moveOperations as ops } from './operations';
+import { moveReadKeys } from './read-keys';
 import { linkWorkers,startWorkers,workerPeers } from './workers';
 import { withExtensionDomains } from '../../extensions/application/registry';
 import { trimHistory,withRecords } from '../../control/domain/history';
@@ -45,6 +46,8 @@ export async function open(m: MoveRun): Promise<string> {
   m.journal.measured.downtimeSeconds = secondsBetween(m.journal.frozenAt!, ops.now());
   await save(m);
   const old = await ops.readHost(m.oldHost);
+  // Only now: the new VM's own state is in place and it serves.
+  if (old.readKeys?.length) await moveReadKeys(m);
   await ops.updateTombstone(m.from, tombstone(m, old.revision!, openAt, true));
   // Recorded before the lock goes: a rerun after someone else deployed there
   // must not start the moved generation over theirs.
@@ -70,6 +73,9 @@ async function publish(m: MoveRun, token: string): Promise<string> {
     if (state.control === 'tombstone' || m.journal.openedAt)
       throw new CliError('E_FAILED', 'The new VM was opened and no longer has control state; inspect it, or go back with server move rollback');
     await ops.writeOrigin(m.newHost, {version: 1, id: m.journal.id, from: stripIdentity(m.oldHost.ssh)});
+    // A VM that served before may still hold keys revoked since: none may answer
+    // once it has control state again.
+    if (state.readKeys?.length) await ops.removeReadKeys(m.to);
     if (!m.lease!.alive()) throw new CliError('E_SSH_UNREACHABLE', 'The move lost its hold on the old VM', {exit: 4, retryable: true});
     // Runs that failed before now travel with the state.
     const recorded = withRecords(m.snapshot.state, [...await savedEntries(m.oldHost, m.journal), entryOf('server move')]);

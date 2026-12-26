@@ -55,7 +55,7 @@ Use 2srv (2server is a compatibility alias).
   secret <list|set|delete> [--app NAME] [--env-file FILE|--key KEY] [--apply]
   server <bootstrap|publish|harden|env|config|backup|restore|lock|unlock> ...
   server move --to FILE [--copy-only] [--apply]  # to a new VM; also move status|rollback|finish
-  server access add NAME --public-key FILE [--apply]  # a read-only key for an agent or CI; also list|remove|refresh
+  server access add NAME --public-key FILE [--apply]  # a read-only key for an agent or CI; also show|list|remove|refresh
   server maintenance on|off|status [--domains a,b] [--apply]  # 503 page while Apps keep running
   node add|list|status|remove|replace [NAME] [--to FILE] [--apply]  # worker VMs over an encrypted link
   connect --ssh user@host | --connection FILE

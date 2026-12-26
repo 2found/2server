@@ -1,4 +1,5 @@
 // `server access` with an operator connection: who may read this server.
+import { z } from 'zod';
 import { quote } from '../../../shared/infrastructure/process';
 import { markChanging,settle,tracked } from '../../../shared/infrastructure/interrupt';
 import { coded } from '../../../shared/domain/codes';
@@ -15,10 +16,10 @@ import { installerSource,programFiles } from '../infrastructure/program';
 export interface ReadKey { name: string; type: string; fingerprint: string; addedAt: string }
 export type Change = {action: 'add'; name: string; key: PublicKey} | {action: 'remove'; name: string} | {action: 'refresh'};
 
-async function install(c: Config, owner: string, arg: Record<string, unknown>): Promise<Record<string, any>> {
+async function install(c: Config, owner: string | undefined, arg: Record<string, unknown>): Promise<Record<string, any>> {
   const payload = Buffer.from(JSON.stringify(arg)).toString('base64');
   const output = await controlOperations.remote(c, `set -euo pipefail
-${ownerGuard(owner)}
+${owner ? ownerGuard(owner) : ''}
 python3 -I -B - <<'TWO_ACCESS'
 import base64, json
 ARG = json.loads(base64.b64decode(${quote(payload)}))
@@ -32,12 +33,13 @@ TWO_ACCESS
   return answer;
 }
 
-export async function listAccess(c: Config): Promise<{server: string; keys: ReadKey[]; installed: string | null; outdated: boolean; originIp?: string}> {
+export async function listAccess(c: Config): Promise<{server: string; keys: ReadKey[]; installed: string | null; outdated: boolean; originIp?: string; hostKey?: string}> {
   const snapshot = await fetchSnapshot(c, {verifyOwner: true});
   const server = snapshot.config.name;
   const answer = await install(c, server, {action: 'list'});
   const keys = answer.keys as ReadKey[];
   return {server, keys, installed: answer.digest, originIp: snapshot.config.originIp,
+    hostKey: typeof answer.hostKey === 'string' ? answer.hostKey : undefined,
     outdated: keys.length > 0 && answer.digest !== (await programFiles()).digest};
 }
 
@@ -64,4 +66,27 @@ export async function changeAccess(c: Config, server: string, change: Change): P
       return {hostKey: typeof answer.hostKey === 'string' ? answer.hostKey : undefined};
     });
   }, (token, code) => recordLocked(c, token, {...record(), ok: false, code}));
+}
+
+// A server move takes the keys to the new VM. These hold no lock of their own:
+// the move holds the server's.
+export interface MovedKey { name: string; key: string; addedAt: number }
+export interface KeyRefusal { name: string; reason: string }
+const movedKeys = z.array(z.object({name: z.string(), key: z.string(), addedAt: z.number()}));
+const refusals = z.array(z.object({name: z.string(), reason: z.string()}));
+
+// Without the owner check: the VM of a move is already locked.
+export async function exportReadKeys(c: Config): Promise<MovedKey[]> {
+  return movedKeys.parse((await install(c, undefined, {action: 'export'})).keys);
+}
+// Changes nothing. Throws when sshd would keep every read key out.
+export async function checkReadKeys(c: Config, keys: MovedKey[]): Promise<KeyRefusal[]> {
+  return refusals.parse((await install(c, undefined, {action: 'check', keys})).refused);
+}
+// Makes the VM's read keys exactly `keys`, with this release's program.
+export async function installReadKeys(c: Config, owner: string, keys: MovedKey[]): Promise<KeyRefusal[]> {
+  return refusals.parse((await install(c, owner, {action: 'sync', keys, ...await programFiles()})).refused);
+}
+export async function removeReadKeys(c: Config): Promise<void> {
+  await install(c, undefined, {action: 'clear'});
 }

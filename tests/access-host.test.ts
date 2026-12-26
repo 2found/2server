@@ -1,9 +1,11 @@
 // The read key against a real sshd and sudo on a disposable VM: what a hostile
 // holder tries, and what the operator's commands leave behind. DOCKER_TESTS=1.
 import { describe,expect,test } from 'bun:test';
-import { mkdir,mkdtemp,rm } from 'node:fs/promises';
+import { chmod,mkdir,mkdtemp,rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { checkReadKeys,exportReadKeys,installReadKeys,removeReadKeys } from '../src/modules/access/application/manage';
+import { handOver } from '../src/modules/access/domain/connection';
 import { afterAllWithin,beforeAllWithin } from './fixtures/host/hooks';
 import { TestHosts,type TestHost } from './fixtures/host/hosts';
 import { cli,operatorEnv } from './fixtures/host/move-server';
@@ -269,6 +271,61 @@ docker run -d --name unlabelled busybox:1.37 echo plain-output`);
     expect(after.json.data.findings.map((f: any) => f.id)).not.toContain('access-outdated');
     expect((await ask({v: 1, op: 'state'})).ok).toBe(true);
   }, 300_000);
+
+  // The holder of an IAP connection: the printed known_hosts line is all ssh may
+  // trust, and a fake gcloud pipes the tunnel to this VM's sshd.
+  test('a read key through an IAP tunnel, with strict host keys under the alias', async () => {
+    const plain = await ok(op('server', 'access', 'show', 'ci', '--json'));
+    const hostKey = plain.json.data.knownHosts.split(' ').slice(1).join(' ');
+    const {file, knownHosts} = handOver({kind: 'gcp', instance: 'two-vm', project: 'proj-1', zone: 'zone-a', iap: true}, undefined, hostKey);
+    const bin = join(dir, 'iap-bin');
+    await mkdir(bin);
+    await Bun.write(join(bin, 'gcloud'), `#!/bin/sh\nprintf '%s ' "$@" > ${join(dir, 'gcloud.argv')}\nexec nc 127.0.0.1 ${host.port}\n`);
+    await Bun.write(join(bin, 'ssh'), `#!/bin/sh\nexec /usr/bin/ssh -F /dev/null -o UserKnownHostsFile=${join(dir, 'iap-known')} -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes -o IdentityAgent=none "$@"\n`);
+    for (const name of ['gcloud', 'ssh']) await chmod(join(bin, name), 0o755);
+    await Bun.write(join(dir, 'iap.yaml'), `${file}identityFile: ${join(dir, 'ci')}\n`);
+    const tunneled = () => cli(entry, reader, {...env(reader), PATH: `${bin}:${process.env.PATH}`, SHELL: '/bin/sh'}, ['get', 'app', '--connection', join(dir, 'iap.yaml'), '--json']);
+    await Bun.write(join(dir, 'iap-known'), `${knownHosts}\n`);
+    expect((await ok(tunneled())).json.data).toEqual([expect.objectContaining({name: 'web'})]);
+    expect(await Bun.file(join(dir, 'gcloud.argv')).text()).toContain('start-iap-tunnel two-vm 22 --listen-on-stdin --project=proj-1 --zone=zone-a');
+    // These end without a login, and sshd would drop the connections after them.
+    await vm("echo 'PerSourcePenalties no' > /etc/ssh/sshd_config.d/02-test.conf; systemctl reload ssh");
+    try {
+      for (const known of ['', `iap.two-vm.zone-a.proj-1 ${(await Bun.file(join(dir, 'other.pub')).text())}`]) {
+        await Bun.write(join(dir, 'iap-known'), known);
+        expect((await tunneled()).json.error.code).toBe('E_SSH_HOST_KEY');
+      }
+    } finally { await vm('rm /etc/ssh/sshd_config.d/02-test.conf; systemctl reload ssh'); }
+  }, 180_000);
+
+  test('what a server move does with the keys: export, check, remove everything, install', async () => {
+    const c = hosts.config(host, server);
+    const exported = await exportReadKeys(c);
+    expect(exported.map(k => k.name)).toEqual(['ci']);
+    expect(await checkReadKeys(c, exported)).toEqual([]);
+    const rootKey = (await vm('head -n 1 /root/.ssh/authorized_keys')).split(' ').slice(0, 2).join(' ');
+    expect(await checkReadKeys(c, [{name: 'full', key: rootKey, addedAt: 0}])).toEqual([{name: 'full', reason: expect.stringContaining('as root')}]);
+    const left = 'getent passwd two-read || true; ls -d /var/lib/2server-read /opt/2server/access /etc/sudoers.d/2server-access /etc/security/limits.d/2server-access.conf 2>/dev/null || true';
+    await removeReadKeys(c);
+    await removeReadKeys(c);
+    // Checked on the VM: failed logins would make sshd drop the next connections.
+    expect(await vm(left)).toBe('');
+    // Asked before the user exists, as on a new VM.
+    await vm("echo 'AllowGroups root' > /etc/ssh/sshd_config.d/01-test.conf");
+    await expect(checkReadKeys(c, exported)).rejects.toThrow('AllowGroups');
+    await expect(installReadKeys(c, server, exported)).rejects.toThrow('AllowGroups');
+    await vm('rm /etc/ssh/sshd_config.d/01-test.conf');
+    expect(await vm('test -e /var/lib/2server-read/.ssh/authorized_keys && echo key || echo none')).toBe('none\n');
+    await expect(installReadKeys(c, 'another', exported)).rejects.toThrow();
+    // A key left from an earlier life of the VM does not stay.
+    const other = (await Bun.file(join(dir, 'other.pub')).text()).split(' ').slice(0, 2).join(' ');
+    await installReadKeys(c, server, [...exported, {name: 'revoked', key: other, addedAt: 0}]);
+    expect(await installReadKeys(c, server, exported)).toEqual([]);
+    expect(await installReadKeys(c, server, exported)).toEqual([]);
+    expect(await exportReadKeys(c)).toEqual(exported);
+    expect(await vm('cat /var/lib/2server-read/.ssh/authorized_keys | wc -l')).toBe('1\n');
+    expect((await ask({v: 1, op: 'state'})).ok).toBe(true);
+  }, 180_000);
 
   test('after remove the key opens nothing, not even a connection it had', async () => {
     const control = join(tmpdir(), `two-cm-${host.port}`);

@@ -166,7 +166,8 @@ def uncopied(name, trees, keep, edge):
         return []
     mounted, items = mounts(), []
     paths = [t['name'] for t in trees if t['kind'] == 'path']
-    system = [ROOT + '/' + d for d in ('control', 'runtime', 'security', 'node.json', 'edge.override.json')]
+    # access: public keys and the read program, which a move installs on the new VM.
+    system = [ROOT + '/' + d for d in ('control', 'runtime', 'security', 'access', 'node.json', 'edge.override.json')]
     grouped = [ROOT + '/data', ROOT + '/extensions']
     def scan(folder):
         for entry in sorted(os.listdir(folder)):

@@ -427,6 +427,8 @@ docker run -d --stop-timeout 1 --name later --restart unless-stopped -v /scratch
 docker volume create --label io.2server.owner=bs5j --label io.2server.app=gone two-bs5j-gone-files >/dev/null; echo photo > /var/lib/docker/volumes/two-bs5j-gone-files/_data/a
 docker volume create theirs >/dev/null; echo theirs > /var/lib/docker/volumes/theirs/_data/a`);
     const discard = ['container:api', 'container:retry', 'container:worker', 'path:/opt/2server/data/gone', 'path:/opt/2server/data/my dump.sql', 'volume:bound', 'volume:theirs', 'volume:two-bs5j-gone-files'];
+    // Read keys move on their own: they are not data to name, and they stay here.
+    await onA('mkdir -p /opt/2server/access/keys; echo public > /opt/2server/access/keys/ci.pub');
     const { left: extra, stays } = await uncopied(old, 'bs5j', trees, ['kept']);
     expect(stays.every(i => i.what === 'of container kept')).toBe(true);
     expect((await uncopied(old, 'bs5j', trees, ['api'])).stays.map(i => i.item)).toContain(`volume:${volume}`);
@@ -463,7 +465,7 @@ docker volume create theirs >/dev/null; echo theirs > /var/lib/docker/volumes/th
 
     const files = await onA(`cd /opt/2server; find . ! -type d ! -path './security/*' | sed 's|revisions/[^/]*|revisions/R|' | sort`);
     // Left: control state, the owner, links no wipe names, and the file behind the mount.
-    expect(files.trim().split('\n')).toEqual(['./control/current', './control/move.flock', './control/move.json', './control/mutex',
+    expect(files.trim().split('\n')).toEqual(['./access/keys/ci.pub', './control/current', './control/move.flock', './control/move.json', './control/mutex',
       './control/revisions/R/server.json', './control/revisions/R/snapshot.json', './data/app/mnt/file', './edge/current', './edge/current.next',
       './edge/owner', './edge/previous.next']);
     expect((await onA(`ls -A ${data} ${data}/mnt; cat /srv/foreign/file; mountpoint -q ${data}/mnt && echo mounted

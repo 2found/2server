@@ -73,7 +73,7 @@ secret value. A new operation or field there needs a refusal test in
 `shared/` also holds the result envelope (`cli/output.ts`), redaction
 (`infrastructure/redact.ts`) and log output (`infrastructure/logs.ts`): print
 container or VM log text only through `printLog`. `move` and `cluster` may use the application code of
-`extensions`, `apps`, `domains` and `control`; none of those imports `move`.
+`access` (a move takes the read keys along), `extensions`, `apps`, `domains` and `control`; none of those imports `move`.
 
 ## Master and workers
 

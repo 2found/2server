@@ -72,6 +72,7 @@ export const commands: Command[] = [
   command('server harden', 'Audit the host; --apply sets the baseline.', true, `2srv server harden ${conn} [-f server.json] [--apply]`),
   command('server access add', 'Add a read-only SSH key for an agent or CI.', true, '2srv server access add NAME --public-key FILE [--apply]',
     'The holder can run doctor, get, describe, logs and history; the VM refuses everything else.'),
+  command('server access show', 'Print the connection file and host key line for a key again.', false, `2srv server access show NAME ${conn} [--json]`),
   command('server access list', 'List the read-only keys.', false, `2srv server access list ${conn} [--json]`),
   command('server access remove', 'Remove a read-only key and end the open read sessions.', true, '2srv server access remove NAME [--apply]'),
   command('server access refresh', 'Update the read-only program on the server.', true, '2srv server access refresh [--apply]'),

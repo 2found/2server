@@ -11,6 +11,7 @@ import json
 import os
 import pwd
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -68,12 +69,20 @@ def directory(path, mode):
     os.chmod(path, mode)
 
 
-def ensure_user():
+def foreign(found):
+    return found is not None and (found.pw_uid == 0 or found.pw_dir != HOME)
+
+
+def own_account():
     found = account()
-    if found is None:
-        run(['useradd', '--system', '--user-group', '--no-create-home', '--home-dir', HOME, '--shell', '/bin/sh', USER])
-    elif found.pw_uid == 0 or found.pw_dir != HOME:
+    if foreign(found):
         raise Failed('refused', 'a user %s that 2server did not create exists on the VM' % USER)
+    return found
+
+
+def ensure_user():
+    if own_account() is None:
+        run(['useradd', '--system', '--user-group', '--no-create-home', '--home-dir', HOME, '--shell', '/bin/sh', USER])
     # No password can match; unlike a locked account, sshd still takes a key.
     run(['usermod', '-p', '*', '-s', '/bin/sh', USER])
     if len(os.getgrouplist(USER, account().pw_gid)) != 1:
@@ -104,7 +113,8 @@ def admitted():
         config.setdefault(key, []).append(value)
     one = lambda key, default='': (config.get(key) or [default])[0]
     words = lambda key: [w for value in config.get(key, []) for w in value.split()]
-    groups = [grp.getgrgid(g).gr_name for g in os.getgrouplist(USER, account().pw_gid)]
+    # Before the user exists, its only group will be its own.
+    groups = [grp.getgrgid(g).gr_name for g in os.getgrouplist(USER, account().pw_gid)] if account() else [USER]
     matches = lambda patterns, names: any(fnmatch.fnmatchcase(n, p.split('@')[0]) for p in patterns for n in names)
 
     def refuse(reason):
@@ -220,7 +230,7 @@ def listing():
     with contextlib.suppress(OSError):
         with open(ACCESS + '/digest') as handle:
             installed = handle.read().strip()
-    return {'keys': rows, 'digest': installed}
+    return {'keys': rows, 'digest': installed, 'hostKey': host_key()}
 
 
 def host_key():
@@ -231,22 +241,100 @@ def host_key():
     return None
 
 
+def directories():
+    for path, mode in ((ACCESS, 0o700), (KEYS, 0o700), (ACCESS + '/slots', 0o700)):
+        directory(path, mode)
+
+
+def home_directories():
+    for path in (HOME, HOME + '/.ssh'):
+        directory(path, 0o755)
+
+
+# The next three are a server move's: the keys follow the server to its new VM.
+def export():
+    return {'keys': [{'name': name, 'key': key, 'addedAt': os.stat(os.path.join(KEYS, name + '.pub')).st_mtime}
+                     for name, key in keys().items()]}
+
+
+def accepted():
+    wanted, refused = {}, []
+    for entry in ARG['keys']:
+        if not NAME.fullmatch(entry['name']) or not KEY.fullmatch(entry['key']):
+            raise Failed('usage', 'not a key name and public key')
+        owner = full_login(entry['key'])
+        if owner:
+            refused.append({'name': entry['name'], 'reason': 'its public key already logs in as %s with a shell' % owner})
+        else:
+            wanted[entry['name']] = entry
+    return wanted, refused
+
+
+def check():
+    """What `sync` would refuse here, asked before anything stops."""
+    own_account()
+    admitted()
+    return {'refused': accepted()[1]}
+
+
+def forget(names):
+    for name in names:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(os.path.join(KEYS, name + '.pub'))
+    render()
+
+
+def sync():
+    """Exactly these keys: one revoked since this VM last served must not return."""
+    wanted, refused = accepted()
+    directories()
+    ensure_user()
+    home_directories()
+    admitted()
+    install_program()
+    for name, entry in wanted.items():
+        file = os.path.join(KEYS, name + '.pub')
+        write(file, entry['key'] + '\n', 0o600)
+        os.utime(file, (entry['addedAt'], entry['addedAt']))
+    forget([name for name in keys() if name not in wanted])
+    if not all(sudo_allows(name) for name in wanted):
+        forget(wanted)
+        raise Failed('refused', 'sudo does not apply /etc/sudoers.d; add "@includedir /etc/sudoers.d" to /etc/sudoers')
+    return {'refused': refused}
+
+
+def clear():
+    """Takes away everything `add` creates. The rule and the login go first."""
+    for path in (SUDOERS, HOME + '/.ssh/authorized_keys', LIMITS):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    if account() and not foreign(account()):
+        end_sessions()
+        run(['userdel', USER], ok=False)
+    for path in (HOME, ACCESS):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+    return {}
+
+
 def change():
     action, name = ARG['action'], ARG.get('name')
+    if action == 'sync':
+        return sync()
+    if action == 'clear':
+        return clear()
     if action == 'remove':
         if name not in keys():
             raise Failed('not_found', 'no read key %s on this server' % name)
         os.unlink(os.path.join(KEYS, name + '.pub'))
         render()
         end_sessions()
-    for path, mode in ((ACCESS, 0o700), (KEYS, 0o700), (ACCESS + '/slots', 0o700)):
-        directory(path, mode)
+    directories()
     if action == 'remove':
         install_program()
         return {}
     ensure_user()
-    for path in (HOME, HOME + '/.ssh'):
-        directory(path, 0o755)
+    home_directories()
     admitted()
     if action == 'refresh':
         install_program()
@@ -280,8 +368,9 @@ def change():
 
 def main():
     try:
-        if ARG['action'] == 'list':
-            result = listing()
+        reads = {'list': listing, 'export': export, 'check': check}
+        if ARG['action'] in reads:
+            result = reads[ARG['action']]()
         else:
             with open('/var/lock/2server-access.lock', 'w') as lock:
                 fcntl.flock(lock, fcntl.LOCK_EX)

@@ -7,7 +7,7 @@ import { messageOf } from '../src/modules/move/application/context';
 import { unitTrees } from '../src/modules/move/domain/trees';
 import { setJson } from '../src/shared/cli/output';
 import { CliError } from '../src/shared/domain/errors';
-import { NEW,OLD,SECRET,afterOpenRunning,calledOps,cli,config,connectionTo,dir,fakes,faulted,faults,install,invoke,journal,log,move,moved,newWorld,outcome,output,printed,reads,tick,toFile,unit,units,useMoveWorld,world } from './fixtures/move-world';
+import { NEW,OLD,SECRET,afterOpenRunning,calledOps,cli,config,connectionTo,dir,fakes,faulted,faults,install,invoke,journal,log,move,moved,newWorld,outcome,output,printed,publicKey,reads,tick,toFile,unit,units,useMoveWorld,world } from './fixtures/move-world';
 
 useMoveWorld();
 
@@ -255,11 +255,90 @@ describe('move', () => {
     expect(output()).toContain('the maintenance page of web ends with the move');
   });
 
-  test('the preview says that read-only keys stay behind', async () => {
+  test('read-only keys follow the server, only once the new VM has its own state', async () => {
     world.old.readKeys = ['ci', 'agent'];
     await cli('--to', toFile);
-    expect(output()).toContain('read-only keys are not moved (ci, agent)');
+    expect(output()).toContain('read-only keys move with the server (ci, agent)');
+    expect(calledOps().filter(o => o === 'installReadKeys' || o === 'removeReadKeys')).toEqual([]);
+    printed.length = 0; log.length = 0;
+    const {exit, data} = await cli(...move());
+    expect(exit).toBe(0);
+    moved();
+    expect([world.new.readKeys, world.old.readKeys]).toEqual([['ci', 'agent'], ['ci', 'agent']]);
+    expect(data.readKeys).toEqual({moved: ['ci', 'agent'], failed: []});
+    expect(log.indexOf('installReadKeys')).toBeGreaterThan(log.indexOf('storeSnapshot'));
+    for (const line of ['Read keys ci, agent work on the new VM', 'new connection file',
+      '2srv server access show ci --ssh deploy@new.example', '2srv server access show agent --ssh deploy@new.example']) expect(output()).toContain(line);
+    // A rerun repeats it from the journal.
+    printed.length = 0;
+    await cli(...move());
+    expect(output()).toContain('server access show agent');
   });
+
+  test('keys a new VM held before are gone before it has state again', async () => {
+    Object.assign(world.new, {readKeys: ['revoked']});
+    world.old.readKeys = ['ci'];
+    await cli(...move());
+    expect(world.new.readKeys).toEqual(['ci']);
+    expect(log.indexOf('removeReadKeys')).toBeLessThan(log.indexOf('storeSnapshot'));
+    newWorld(); connectionTo('old.example'); log.length = 0;
+    Object.assign(world.new, {readKeys: ['revoked']});
+    await cli(...move());
+    expect(world.new.readKeys).toBeUndefined();
+  });
+
+  test('a new VM that would keep the keys out blocks the move while Apps run', async () => {
+    world.old.readKeys = ['ci', 'agent'];
+    for (const [setup, subjects] of [[() => { world.new.fullLogins = ['agent']; }, ['access:agent']],
+      [() => { world.new.sshRefuses = 'sshd would not let two-read in: AllowUsers'; }, ['access:keys']]] as const) {
+      delete world.new.fullLogins; setup();
+      const {exit, error} = await cli(...move());
+      expect([exit, error!.code]).toEqual([3, 'E_MOVE_BLOCKED']);
+      expect((error!.options.details!.blockers as {subject: string}[]).map(b => b.subject)).toEqual([...subjects]);
+      expect([world.old.running.size, world.old.maintenance, world.new.readKeys]).toEqual([4, undefined, undefined]);
+    }
+  });
+
+  test('a key refused after the publish does not stop the server, and the command to add it is printed', async () => {
+    world.old.readKeys = ['ci', 'agent'];
+    const check = fakes.checkReadKeys!;
+    fakes.checkReadKeys = () => [];
+    install();
+    try {
+      world.new.fullLogins = ['agent'];
+      const {exit, data, result} = await cli(...move());
+      expect(exit).toBe(0);
+      moved();
+      expect(data.readKeys).toEqual({moved: ['ci'], failed: ['agent']});
+      expect(result!.warnings!.join()).toContain('read key agent was not installed');
+      expect(output()).toContain(`echo '${publicKey('agent')}' > agent.pub && 2srv server access add agent --public-key agent.pub --ssh deploy@new.example --apply`);
+      // The whole install refused.
+      newWorld(); connectionTo('old.example'); world.old.readKeys = ['ci']; world.new.sshRefuses = 'ForceCommand';
+      const refused = await cli(...move());
+      expect([refused.exit, refused.data.readKeys]).toEqual([0, {moved: [], failed: ['ci']}]);
+      moved();
+    } finally { fakes.checkReadKeys = check; install(); }
+  });
+
+  test('with read keys, every call can still fail or kill, and the rerun installs them', async () => {
+    const start = () => { newWorld(); connectionTo('old.example'); world.old.readKeys = ['ci']; world.new.readKeys = ['revoked']; printed.length = 0; log.length = 0; };
+    start();
+    await cli(...move());
+    const ops = calledOps(), expected = outcome();
+    expect(expected.new.readKeys).toEqual(['ci']);
+    const failures: string[] = [];
+    for (const plan of faults(ops).filter(p => p.at >= ops.indexOf('storeSnapshot') - 4 || /ReadKeys$/.test(p.name))) {
+      start();
+      await faulted(plan, ...move());
+      const rerun = await cli(...move());
+      const label = `call ${plan.at} ${plan.name} kill=${plan.kill} after=${plan.after}`;
+      if (rerun.exit !== 0 || JSON.stringify(outcome()) !== JSON.stringify(expected)) failures.push(`${label}: ${rerun.error?.message ?? JSON.stringify(outcome())}`);
+      failures.push(...world.violations.map(v => `${label}: ${v}`));
+      world.violations = [];
+      if (failures.length > 5) break;
+    }
+    expect(failures).toEqual([]);
+  }, 60_000);
 
   test('the preview lists every record that stays, with the reason', async () => {
     world.dnsKept = ["shop.example.com: A record to 192.0.2.99 is not 2server's"];

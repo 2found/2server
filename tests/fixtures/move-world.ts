@@ -53,6 +53,7 @@ export interface Host {
   files: Files; volumes: Set<string>; images: Set<string>;
   key?: string; edgeStopped?: boolean; moveHistory?: {id: string; entries: HistoryEntryFile[]}; uncopied?: Uncopied[]; stays?: Uncopied[]; accepted?: string[];
   maintenance?: {marker?: string}; link?: string; source: boolean; promoted: boolean; readKeys?: string[];
+  sshRefuses?: string; fullLogins?: string[];
 }
 export interface World {
   clock: number; old: Host; new: Host; dns: Record<string, string>;
@@ -133,7 +134,23 @@ export const readHost = (h: Host): HostState => h.noSudo ? {root: false, os: h.o
   journal: h.journal ? journalSchema.parse(JSON.parse(h.journal)) : undefined, origin: h.origin && {...h.origin}, edge: h.edgeStopped ? 'stopped' : 'running',
   containers: [...h.foreign, ...[...h.running].map(n => `two-prod-${n}`)]});
 
+export const publicKey = (name: string) => `ssh-ed25519 AAAAC3NzaC1lZDI1NTE5-${name}`;
+const refusedKeys = (h: Host, keys: {name: string}[]) => {
+  if (h.sshRefuses) throw new CliError('E_FAILED', h.sshRefuses);
+  return keys.filter(k => h.fullLogins?.includes(k.name)).map(k => ({name: k.name, reason: 'its public key already logs in as root with a shell'}));
+};
+
 export const fakes: Partial<Record<keyof typeof moveOperations, (...args: any[]) => any>> = {
+  exportReadKeys: (c: Config) => (at(c).readKeys ?? []).map(name => ({name, key: publicKey(name), addedAt: 1})),
+  checkReadKeys: (c: Config, keys: {name: string}[]) => refusedKeys(at(c), keys),
+  installReadKeys: (c: Config, owner: string, keys: {name: string}[]) => {
+    const h = at(c);
+    violate(h !== world.new || h.control !== 'live' || h.owner !== owner, 'read keys installed before the new VM had its own state');
+    const refused = refusedKeys(h, keys);
+    h.readKeys = keys.map(k => k.name).filter(name => !refused.some(r => r.name === name));
+    return refused;
+  },
+  removeReadKeys: (c: Config) => { const h = at(c); violate(h === world.old || h.control === 'live', 'removed the read keys of a serving VM'); delete h.readKeys; },
   moveInventory: (from: Config) => {
     violate(world.old.running.size < allNames.length, 'inventory read from stopped units');
     violate(process.env.APP_DATABASE_URL !== SECRET, 'inventory without the snapshot secrets');
@@ -389,7 +406,7 @@ export async function invoke(args: string[]) {
 }
 export const move = () => ['--to', toFile, '--apply'];
 export const calledOps = () => log.filter(l => !l.includes(' '));
-export const reads = /^(readHost|readMaintenance|uncopied|readUnits|measureTrees|missingMounts|missingImages|changedSince|fetchSnapshot|fetchRevision|resolveOrigin|moveInventory|planOriginSwitch|waitForMarker|edgeAnswersMarker|verifyPublic|extensionAuth|waitForHandshake)$/;
+export const reads = /^(exportReadKeys|checkReadKeys|readHost|readMaintenance|uncopied|readUnits|measureTrees|missingMounts|missingImages|changedSince|fetchSnapshot|fetchRevision|resolveOrigin|moveInventory|planOriginSwitch|waitForMarker|edgeAnswersMarker|verifyPublic|extensionAuth|waitForHandshake)$/;
 // Every call fails or kills the process before its effect, and, if it has one,
 // fails after it too. A kill after call N is a kill before call N+1.
 export const faults = (ops: string[]) => ops.flatMap((name, at) => [
@@ -417,7 +434,7 @@ export function servesOriginal(): boolean {
 }
 export function outcome(abandoned = false) {
   const side = (h: Host) => ({control: h.control, owner: h.owner, running: [...h.running].sort(), timers: [...h.timers].sort(), policies: h.policies,
-    locked: !!h.lock, link: !!h.link, source: h.source, maintenance: !(abandoned && h === world.new) && !!h.maintenance, units: !!h.units});
+    locked: !!h.lock, link: !!h.link, source: h.source, readKeys: h.readKeys, maintenance: !(abandoned && h === world.new) && !!h.maintenance, units: !!h.units});
   const j = world.old.journal ? journal() : undefined;
   return {old: side(world.old), new: side(world.new), dns: world.dns, connection: connectedTo(), promoted: world.new.promoted,
     journal: j && {done: moveSteps.filter(s => j.done[s]), frozen: !!j.frozenAt, open: !!j.openedAt, closed: !!j.closedAt, rollingBack: !!j.rollingBackAt, failed: !!j.failed},

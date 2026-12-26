@@ -22,6 +22,14 @@
   and `server unlock --apply` are in the history.
 - A history record holds an error code, never a message or a secret value.
   [What is recorded](docs/control-state.md#history)
+- **Read-only keys work through GCP IAP.** On a server you reach with IAP,
+  `server access add` prints a connection file for it. The holder needs `gcloud`
+  and the role `roles/iap.tunnelResourceAccessor`, and port 22 can stay closed.
+- **`server access show NAME`** prints the connection file and `known_hosts` line
+  of an existing key again.
+- **`server move` takes read-only keys to the new VM.** Holders keep their private
+  key and need the new connection file, which the move names. `move finish` no
+  longer asks you to name `/opt/2server/access`.
 
 ## 0.4.0
 

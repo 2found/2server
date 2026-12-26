@@ -103,6 +103,7 @@ async function retireNew(m: MoveRun, a: Assessment): Promise<boolean> {
   } else if (j.done.sync) await stop(beforeOpen(m.units).reverse());
   // What really guarantees nothing there runs any more.
   await ops.removeContainers(m.to);
+  await ops.removeReadKeys(m.to);
   return true;
 }
 
@@ -119,7 +120,10 @@ async function closeWarm(a: Assessment, warnings: string[]): Promise<void> {
   const j = a.journal, oldHost = bare(a.oldSsh), newHost = bare(a.newSsh);
   await ops.stopSource(oldHost);
   if (newParts(a, warnings)) {
-    if (j.done.prepare) await ops.removeContainers(newHost);
+    if (j.done.prepare) {
+      await ops.removeContainers(newHost);
+      await ops.removeReadKeys(newHost);
+    }
     await ops.removeLink(newHost);
   }
   // A master with workers keeps its link: only the new VM leaves the peer list.

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { name,path } from "../../../shared/domain/schema";
+import { iapSchema,name,path } from "../../../shared/domain/schema";
 export const diskSchema = z
   .object({
     name,
@@ -47,8 +47,11 @@ const overGcp = z
   })
   .strict();
 export const sshSchema = z.discriminatedUnion("kind", [overSsh, overGcp]);
-// A connection file may also say that its key only reads; a server file may not.
-export const connectionSchema = z.discriminatedUnion("kind", [overSsh.extend({access: z.literal("read").optional()}), overGcp]);
+// A connection file may also say that its key only reads, and that such a key
+// comes in through IAP; a server file may not. An older CLI refuses either field.
+const readable = overSsh.extend({access: z.literal("read").optional(), iap: iapSchema.optional()})
+  .refine(v => !v.iap || v.access === "read", {path: ["iap"], message: "only a read key (access: read) has iap; an operator uses kind: gcp"});
+export const connectionSchema = z.discriminatedUnion("kind", [readable, overGcp]);
 
 export const supportedSystems = ['debian-12', 'debian-13', 'ubuntu-22.04', 'ubuntu-24.04'];
 // Two targets that are one machine, whoever logs in.

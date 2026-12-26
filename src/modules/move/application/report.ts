@@ -6,6 +6,7 @@ import type { MoveJournal } from '../domain/journal';
 import { addressOf,formatDuration,sshFlag } from '../domain/steps';
 import { sameMachine } from '../../server/domain/schema';
 import { savedConnection } from './open';
+import { readKeyLines } from './read-keys';
 
 type Ssh = Config['ssh'];
 // For a command to run on this machine, where the key path is known.
@@ -33,12 +34,14 @@ export async function doneResult(journal: MoveJournal, oldSsh: Ssh, newSsh: Ssh,
   return {command: 'server move', server: journal.server, data: {
     state: 'done', openedAt: journal.openedAt, downtimeSeconds: downtimeSeconds ?? null, expectedDowntimeSeconds: expectedSeconds ?? null,
     dns: journal.dns?.changes.map(c => ({host: c.host, from: c.from, to: c.to})) ?? [], next: [connect, finish],
+    ...(journal.readKeys ? {readKeys: {moved: journal.readKeys.installed, failed: journal.readKeys.failed.map(k => k.name)}} : {}),
   }, lines: [
     `Moved ${journal.server} to ${to}.`,
     ...(downtimeSeconds === undefined ? [] : [`Downtime: ${formatDuration(downtimeSeconds)}${expectedSeconds === undefined ? '' : ` (expected at most ${formatDuration(expectedSeconds)})`}.`]),
     ...staleLines(journal),
     updated ? `This connection file was updated: ${updated}. Update CI and other machines:` : 'Update this and other machines:',
     `  ${connect}`,
+    ...readKeyLines(journal, sshFlagHere(newSsh)),
     `The old VM at ${from} is locked but still holds data and secrets. When you no longer need a way back:`,
     `  ${finish}`,
   ]};

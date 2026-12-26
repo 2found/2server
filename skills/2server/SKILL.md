@@ -39,7 +39,7 @@ and `docs/ARCHITECT-CLI.md`, and run development commands from that checkout.
 | First release, rollback and backup on an empty VM | Product `docs/quick-start.md` |
 | Source files, fields, secret references, image tags, migrations, Zone policy | [Source configuration](references/source-config.md) |
 | Connection discovery, VM-owned config, locks, control backup/recovery | [Control state](references/control-state.md) |
-| A read-only key for an agent or CI: `server access add`, limits | Product `docs/read-only-access.md` |
+| A read-only key for an agent or CI: `server access add`/`show`, IAP, limits | Product `docs/read-only-access.md` |
 | Provision, SSH, stop/start a VM | [VM and connection](references/vm.md) |
 | DNS, TLS, cache, domain retirement, Cloudflare credentials | [Domains](references/domains.md) |
 | Add/adopt/remove apps, deployment scripts, CI, rollback | [Apps](references/apps.md) |

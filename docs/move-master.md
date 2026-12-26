@@ -72,6 +72,25 @@ printed `2srv connect` command.
 App rollback history starts again on the new VM. To return to an earlier image,
 deploy it by digest.
 
+## Read-only keys
+
+[Read-only keys](read-only-access.md) move with the server, with their names.
+
+- Before anything stops, the preview and the move check that the new VM would
+  admit them: its SSH settings, and no key that already opens a shell there. Each
+  problem is a `read-key` blocker.
+- They are installed at `open`, after the new VM has the server's state. Before
+  that they open nothing there, and a key the new VM held from an earlier life is
+  removed. A rollback removes them from the new VM. If that VM does not answer, it
+  keeps them until you delete it.
+- The old VM keeps its copy and answers no more reads. `finish` neither lists nor
+  deletes it.
+- The new VM has its own host key, so each holder needs a new connection file.
+  The move ends with the command that prints it:
+  `2srv server access show NAME`.
+- Should the new VM refuse a key after it opened, the move still finishes and
+  prints the command that adds that key by hand.
+
 ## An existing Caddy and adopted Apps
 
 A server with `edge.mode: existing` and [adopted Compose Apps](operator-guide.md)
@@ -190,8 +209,6 @@ blocks and provider snapshots, so delete the VM, its disk and its snapshots too.
 
 ## Limits
 
-- [Read-only keys](read-only-access.md) stay with the old VM, which answers them
-  no more. Add them again on the new one with `2srv server access add`.
 - The DNS switch was tested against a simulated Cloudflare API, not yet on a real
   zone. Check the listed records after the move.
 - Volumes with another driver than `local` cannot move yet.
