@@ -80,6 +80,26 @@ test('a server set up before this release is refused with the command to run', a
   } finally { remote.mockRestore(); log.mockRestore(); }
 });
 
+test('only the metrics script that a running timer uses asks for a new monitoring deploy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'two-old-monitoring-'));
+  let script = '';
+  const remote = spyOn(processModule, 'remote').mockImplementation(async (_c, text) => { script = String(text); return 'ready\n'; });
+  try {
+    await assertNetworkProgram(config());
+    await mkdir(join(root, 'units')); await mkdir(join(root, 'bin'));
+    await writeFile(join(root, 'bin/systemctl'), '#!/bin/bash\n[ "$3" = "$ACTIVE" ]\n', { mode: 0o755 });
+    for (const [unit, text] of [['old', 'nothing'], ['new', 'own_network']] as const) {
+      await writeFile(join(root, `${unit}.sh`), text);
+      await writeFile(join(root, `units/${unit}-runtime-metrics.service`), `[Service]\nExecStart=/bin/bash ${root}/${unit}.sh\n`);
+    }
+    const ask = async (ACTIVE: string) => await new Response(Bun.spawn(['bash', '-c', script.replaceAll('/etc/systemd/system', join(root, 'units'))],
+      { env: { ...process.env, PATH: `${root}/bin:${process.env.PATH}`, ACTIVE }, stdout: 'pipe' }).stdout).text();
+    expect(await ask('new-runtime-metrics.timer')).not.toContain('old-monitoring');
+    expect(await ask('old-runtime-metrics.timer')).toContain('old-monitoring');
+    expect(await ask('none')).not.toContain('old-monitoring');
+  } finally { remote.mockRestore(); await rm(root, { recursive: true, force: true }); }
+});
+
 describe('rollout scripts', () => {
   const app = appSchema.parse({ ...base, isolated: true, preDeploy: { command: ['true'] } });
   const record = linkRecord(config(), app)!;

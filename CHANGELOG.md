@@ -10,6 +10,8 @@
   not 15 seconds. The first deploy of a hostname could fail for that reason alone,
   and with `originPull` it was then rolled back.
 - `originPull` was tried against the real Cloudflare and works.
+- Deploying an isolated App no longer asks for a new monitoring deploy because of
+  files that an earlier, renamed monitoring App left behind.
 - `server move` names a command that works when the server uses your own Caddy and
   something is missing: `2srv setup --apply`. It named `server bootstrap`, which
   refuses a server in use.

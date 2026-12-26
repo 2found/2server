@@ -16,10 +16,13 @@ export function linkRecord(c: Config, a: App): string | undefined {
     services: containers, allow: remote });
 }
 // Before any change: a server set up by an earlier release has no network program,
-// and its start hook would not attach anything again.
+// and its start hook would not attach anything again. Only the metrics script a
+// running timer uses counts: a renamed monitoring App leaves its old files behind.
 export async function assertNetworkProgram(c: Config): Promise<void> {
   const found = (await remote(c, `if [ -f ${networksProgram} ] && grep -q app-networks /opt/2server/security/metadata-events.sh 2>/dev/null; then echo ready; fi
-for f in /opt/2server/monitoring/runtime-metrics.sh /opt/2server/extensions/*/runtime-metrics.sh; do
+for unit in /etc/systemd/system/*runtime-metrics.service; do
+  systemctl is-active --quiet "$(basename "$unit" .service).timer" 2>/dev/null || continue
+  f=$(sed -n 's|^ExecStart=/bin/bash ||p' "$unit")
   if [ -f "$f" ] && ! grep -q own_network "$f"; then echo old-monitoring; break; fi
 done`)).split('\n');
   if (!found.includes('ready'))
