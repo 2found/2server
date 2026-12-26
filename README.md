@@ -226,6 +226,7 @@ the machine for you.
 ## Limits
 
 - One master is one point of failure: it runs Caddy, the databases and monitoring.
+  When it is down, the site is down.
 - No automatic failover, database promotion or autoscaling.
 - Managed domains need Cloudflare.
 - VMs must run Debian 12/13 or Ubuntu 22.04/24.04.
@@ -237,6 +238,8 @@ the machine for you.
   copies while Apps run and prints the expected time for yours.
 - Tested only in part: the DNS switch of a move against a simulated Cloudflare API,
   S3-compatible backup against versitygw, the CI example by hand and not on GitHub.
+- Not tried yet: creating a VM on AWS, Postgres readers on cloud VMs, and building the
+  Postgres backup image on amd64 (tested on arm64).
 - Root and Docker administrators can read every secret on a VM.
 
 Plan capacity with [sizing](docs/reliability.md#sizing-the-vm): start at 2 GB,

@@ -185,11 +185,15 @@ metadata: {name: go}
 template: url-shortener
 spec:
   accountId: aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-  worker: soot-go
+  worker: acme-go
   hostname: go.example.com
   zone: example.com
-  database: soot-go-links
+  database: acme-go-links
+  homeUrl: https://example.com/   # optional: where the bare hostname redirects
 ```
+
+Without `homeUrl` the bare hostname answers 404, and `plan` says so. Set it before you
+update a Worker that an older version deployed: that one redirected to a fixed site.
 
 ```bash
 2srv init app go --template url-shortener -o platform/go.yaml

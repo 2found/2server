@@ -14,7 +14,10 @@ export const workerRuntime: ExternalRuntime = {
         throw new Error('Worker apps use Cloudflare directly; omit VM domains, requires, secrets and webhooks');
     },
     async run({spec, template, apply}) {
-      return deployCloudflareWorker(workerSpecSchema.parse(spec), apply, workerTemplateFiles(template));
+      const worker = workerSpecSchema.parse(spec);
+      if (!worker.homeUrl)
+        console.warn(`Advisory: https://${worker.hostname}/ answers 404; versions before 0.3.0 redirected it. To redirect it, set homeUrl: https://... under spec.`);
+      return deployCloudflareWorker(worker, apply, workerTemplateFiles(template));
     },
   },
 };

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, test, spyOn } from "bun:test";
 import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -180,6 +180,7 @@ test("a worker template named directly deploys without a VM connection", async (
   const file = join(tmpdir(), `2server-worker-${crypto.randomUUID()}.yaml`);
   await Bun.write(file, Bun.YAML.stringify(doc));
   const writes: string[] = [];
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
   const original = globalThis.fetch;
   const previous = process.env.CLOUDFLARE_API_TOKEN;
   process.env.CLOUDFLARE_API_TOKEN = "test-token";
@@ -188,7 +189,16 @@ test("a worker template named directly deploys without a VM connection", async (
     // `init extension url-shortener` emits a bare Extension document; it must
     // reach the Cloudflare path rather than the VM extension lifecycle.
     expect(await fileCommand(["plan", "-f", file])).toBe(true);
+    // Without homeUrl the plan says that the bare hostname answers 404.
+    expect(warn.mock.calls.flat().join()).toContain("Advisory: https://go.example.com/ answers 404");
+    warn.mockClear();
+    await Bun.write(file, Bun.YAML.stringify({ ...doc, spec: { ...doc.spec as object, homeUrl: "https://acme.example/" } }));
+    expect(await fileCommand(["plan", "-f", file])).toBe(true);
+    expect(warn).not.toHaveBeenCalled();
+    for (const homeUrl of ["http://acme.example/", "https://", "acme.example"])
+      expect(workerSpecSchema.safeParse({ ...spec, homeUrl }).success).toBe(false);
   } finally {
+    warn.mockRestore();
     globalThis.fetch = original;
     if (previous === undefined) delete process.env.CLOUDFLARE_API_TOKEN;
     else process.env.CLOUDFLARE_API_TOKEN = previous;

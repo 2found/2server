@@ -8,8 +8,8 @@ export function requireCloudflareToken(envName: string): string {
   const token = process.env[envName]?.trim();
   if (!token)
     throw coded('E_MISSING_SECRET',
-      `Missing Cloudflare credential: ${envName}. Store it on the VM: 2srv server env --env-file secrets.env --apply. Only with a legacy -f server.json: set it in 2server/.env, or export it for CI. See docs/cloudflare-tokens.md for token setup.`,
-      {hint: 'An App without a public domain needs no token: remove the domains block from its file.'},
+      `Missing Cloudflare credential: ${envName}. For Apps and domains on a VM, store it there: 2srv server env --env-file secrets.env --apply. For a template that runs on Cloudflare, or a legacy -f server.json, export it in this shell or set it in 2server/.env. See docs/cloudflare-tokens.md for token setup.`,
+      {hint: 'An App on a VM without a public domain needs no token: remove the domains block from its file.'},
     );
   registerSecrets([token]);
   return token;

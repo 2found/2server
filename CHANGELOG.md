@@ -16,8 +16,8 @@ and use 2server under Apache-2.0.
 - **Upgrade every operator machine and CI job before the first `node add`.** A
   CLI older than 0.3.0 refuses a server that has workers.
 - **`url-shortener`: the bare hostname now answers 404.** It redirected to a fixed
-  site. Set `homeUrl` in the App file to choose where `/` goes, before you deploy it
-  again.
+  site. Set `homeUrl` (an `https` URL) in the App file to choose where `/` goes, before you
+  deploy it again. `plan` says so while it is missing.
 - After the upgrade, apply your monitoring App once to collect worker and reader
   metrics.
 
@@ -33,13 +33,15 @@ and use 2server under Apache-2.0.
   nothing until you name every item the move did not copy.
   [Move a server](docs/move-master.md)
 - **`server maintenance on|off|status`** shows a 503 page with `Retry-After`
-  that stays up through domain deploys. [Maintenance](docs/maintenance.md)
+  that stays up through domain deploys. It needs the Caddy that 2server set up.
+  [Maintenance](docs/maintenance.md)
 - **Worker VMs.** `node add|list|status|remove|replace` over WireGuard, App
   replicas placed with `spec.placement`, one traffic switch and rollback across
   nodes, `logs --node`, and `expose.cluster` for services that workers use.
   [Worker nodes](docs/cluster.md)
 - **PostgreSQL read-only copies on workers** (`spec.readers`, output
-  `readUrl`): `app NAME readers`, `reseed` and `promote-reader`. The writer
+  `readUrl`): `app NAME readers`, `reseed` and `promote-reader`. An App on a worker
+  reads from the copy on that worker, Apps on the master from the first copy. The writer
   keeps a bounded amount of WAL for a reader that is gone.
   [Readers](docs/postgres.md#readers)
 - **PostgreSQL backups on S3-compatible storage** with its own keys
@@ -73,7 +75,7 @@ and use 2server under Apache-2.0.
 
 - **`--env-file` with a wrong path** printed an error of Node and exited 9. It is now
   `E_INVALID_FILE`, exit 2, also with `--json`.
-- A failed release names the port and path that were checked, and a mistyped App name
+- A failed release names the path that was checked, and a mistyped App name
   gets a suggestion.
 - **One missed probe no longer undoes a rollout.** In the 20 seconds after a
   Compose app is switched to the new generation, 2srv restores the previous

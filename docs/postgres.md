@@ -152,16 +152,16 @@ package registry. Schedule reloads with client reconnection in mind.
 ## Inspect, restore and verify
 
 ```bash
-2srv get postgres -f server.local.json
-2srv app postgres backup -f server.local.json --apply
-2srv app postgres check-backup -f server.local.json --apply
-2srv app postgres restore -f server.local.json --recovery investigate \
-  --target-time 2026-10-02T00:00:00Z --apply
-2srv get recovery -f server.local.json
-2srv delete recovery investigate -f server.local.json --apply
+2srv app postgres backups
+2srv app postgres backup --apply
+2srv app postgres check-backup --apply
+2srv app postgres restore --recovery investigate --target-time 2026-10-02T00:00:00Z --apply
+2srv app postgres recoveries
+2srv app postgres remove-recovery --recovery investigate --apply
 ```
 
-`get postgres` and `app postgres backups` return the pgBackRest inventory and status. `--id` optionally
+`postgres` is the name of your App here. With a legacy server manifest, add `-f server.json`.
+`backups` returns the pgBackRest inventory and status. `--id` optionally
 selects a pgBackRest label. `--target-time` accepts an ISO UTC timestamp with `Z`.
 Without a target time, restore stops at consistency at the end of the selected
 backup; it does not mean replay every subsequently archived transaction.
@@ -188,8 +188,8 @@ backup/deployment operations and can add IO load on this single VM.
 SHA-256 completion files. Their managed prefix is `postgres/`. Recover with:
 
 ```bash
-2srv app postgres backups -f server.local.json   # finished dumps, newest first: id and size
-2srv app postgres restore -f server.local.json --id DUMP_BACKUP_ID \
+2srv app postgres backups   # finished dumps, newest first: id and size
+2srv app postgres restore --id DUMP_BACKUP_ID \
   --database restored_app --apply
 ```
 
@@ -373,7 +373,7 @@ metrics; it does not expose a DB credential to Prometheus. Reload the monitoring
 extension to install its node-exporter metrics mount and DB alert rules:
 
 ```bash
-2srv reload extension monitoring -f server.local.json --apply
+2srv deploy -f platform/monitoring.yaml --apply   # the file of your monitoring App
 ```
 
 Rules cover DB down, stale collector, failed/overdue backups and drills, WAL

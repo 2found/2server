@@ -21,7 +21,7 @@ export function resourceContext(r: Request, serverName: string) {
     // A source file's plan has already said what it is about.
     reportDefault({resource: `${resource}/${name ?? serverName}`, applied: false});
     console.log(
-      `${verb} ${resource} ${name ?? serverName}: pass --apply to execute`,
+      `${verb} ${resource} ${name ?? serverName}: pass --apply to execute${verb === "rollback" ? ". It returns to the release before this one; if none is kept, nothing changes" : ""}`,
     );
     return true;
   };

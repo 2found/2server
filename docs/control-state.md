@@ -2,7 +2,7 @@
 
 2server executes on the operator machine and treats the master VM as the source
 of truth: it owns secrets, locks and applied state, and
-[workers](cluster.md) hold only what their Apps need. It does not require a
+[workers](cluster.md) hold what their Apps need and a copy of the registry logins. It does not require a
 resident agent, public control API or persistent local manifest;
 [what runs on your VM](reliability.md#what-runs-on-your-vm) lists the small services
 that do stay. A connection file is an optional shortcut. SSH must use a trusted

@@ -84,12 +84,12 @@ identity or, with `backup.endpoint`, for the access key named in the file.
 Use an exclusive prefix per cluster; do not share a repository between primaries.
 
 ```bash
-2srv get postgres -f server.local.json
-2srv app NAME backup -f server.local.json --apply
-2srv app NAME check-backup -f server.local.json --apply
-2srv app NAME restore -f server.local.json --recovery inspect --target-time 2026-10-02T00:00:00Z --apply
-2srv app NAME recoveries -f server.local.json
-2srv delete recovery inspect -f server.local.json --apply
+2srv app NAME backups
+2srv app NAME backup --apply
+2srv app NAME check-backup --apply
+2srv app NAME restore --recovery inspect --target-time 2026-10-02T00:00:00Z --apply
+2srv app NAME recoveries
+2srv app NAME remove-recovery --recovery inspect --apply
 ```
 
 Physical restore is an isolated volume/container without a TCP listener; existing

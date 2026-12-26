@@ -40,7 +40,7 @@ jobs:
       - name: Install encrypted-backup test dependency
         run: sudo apt-get update -qq && sudo apt-get install -y age
       - name: Typecheck and tests including isolated Docker integration
-        # The suites on systemd hosts take over an hour; run them before a release (docs/release.md).
+        # The suites on systemd hosts need more time than this job has; run them before a release (docs/release.md).
         run: DOCKER_TESTS=1 HOST_TESTS=0 TERRAFORM_TESTS=1 bun run check
       - name: Terraform formatting and mocked providers
         run: |

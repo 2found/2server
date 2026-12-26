@@ -69,7 +69,7 @@ npm install -g @2server/cli
 2srv --version
 ```
 
-`2server` là tên cũ, vẫn chạy như `2srv`.
+`2server` là alias để tương thích, chạy như `2srv`.
 
 ### 2. Cài VM
 
@@ -132,7 +132,7 @@ curl -I https://api.example.com/
 ```
 
 Rollback chuyển traffic về bản trước. Migration đã chạy trên database thì vẫn
-giữ nguyên. Lần phát hành nào hỏng thì bản cũ để dành cho rollback cũng bị xóa, nên
+giữ nguyên. Một lần phát hành hỏng cũng xóa luôn bản giữ lại cho rollback, nên
 phải đợi lần phát hành sau thành công mới rollback được.
 
 ## Thêm dịch vụ
@@ -175,7 +175,7 @@ tại chỗ khi cập nhật, không chạy blue/green.
 | Thêm worker | `2srv node add worker-1 --to worker-1.json --apply` |
 | Xem help của một lệnh | `2srv help deploy` |
 
-Dùng CI thì bắt đầu từ [workflow GitHub Actions mẫu](examples/ci/release.yml):
+Dùng CI thì sửa lại [workflow GitHub Actions mẫu](examples/ci/release.yml) cho hợp:
 push lên `main`, `stg` hay `dev` là phát hành lên server riêng của nhánh đó.
 
 ## Dành cho agent
@@ -211,8 +211,7 @@ timer. Chúng vẫn ở lại sau `node remove` hay `server move finish`, tới 
 ## So với công cụ khác
 
 Thông tin về công cụ khác đọc từ trang được link, ngày 2026-12-25. Nếu bạn không
-muốn tự vận hành máy chủ nào, hãy chọn một nền tảng quản lý sẵn (PaaS): họ lo phần
-máy cho bạn.
+muốn tự vận hành máy chủ nào, hãy chọn một nền tảng PaaS: họ lo phần máy chủ.
 
 | | 2server | Kamal | Coolify | Dokku | k3s |
 | --- | --- | --- | --- | --- | --- |
@@ -238,6 +237,8 @@ máy cho bạn.
 - Mới thử được một phần: đổi DNS khi chuyển server chạy với Cloudflare API giả lập,
   backup tương thích S3 chạy với versitygw, workflow CI chạy tay chứ chưa chạy trên
   GitHub.
+- Chưa thử: tạo VM trên AWS, reader Postgres trên VM cloud, và build image backup
+  Postgres trên máy amd64 (mới thử trên arm64).
 - Ai có quyền root hoặc Docker trên VM đều đọc được mọi secret.
 
 Về dung lượng, xem [sizing](docs/reliability.md#sizing-the-vm): bắt đầu từ 2 GB,
