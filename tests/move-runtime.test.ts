@@ -453,7 +453,7 @@ done`)).trim().split('\n');
       expect((await onB('systemctl is-active two-bs5jmove-postgres-metrics.timer || true')).trim()).toBe('inactive');
       expect(await access(b)).toBe('');
       // Asked on the VM: a refused login would make sshd drop the next connections.
-      expect(await onA(`cat /var/lib/2server-read/.ssh/authorized_keys /etc/sudoers.d/2server-access 2>/dev/null; ls /opt/2server/access/keys`)).toBe('');
+      expect(await onA(`cat /var/lib/2server-read/.ssh/authorized_keys; ls /etc/sudoers.d/2server-access 2>/dev/null || true; ls /opt/2server/access/keys`)).toBe('');
       const read = await request(a);
       expect(read.code).toBe(200);
       const lines = read.body.split('\n');
