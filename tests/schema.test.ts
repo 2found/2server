@@ -77,7 +77,7 @@ async function sources(): Promise<[string, any][]> {
 
 describe('schema', () => {
   test('a new App file has a network of its own; a file without the field keeps the shared one', () => {
-    expect(appTemplate('api').spec).toMatchObject({isolated: true});
+    expect(appTemplate('api').spec).not.toHaveProperty('isolated');
     expect(appSchema.parse({name: 'api', image: 'example/api@sha256:' + 'a'.repeat(64), port: 8080, healthPath: '/', memoryMb: 64, cpus: 0.1}).isolated).toBeUndefined();
   });
 

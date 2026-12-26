@@ -125,8 +125,8 @@ upstreams.
 ### Network isolation
 
 Without `isolated`, every App and service on a server shares one Docker network.
-An App with `isolated: true` gets its own, `two-SERVER-APP-net`. A file from
-`2srv init app NAME` has it; an existing file stays as it is until you add it:
+An App with `isolated: true` gets its own, `two-SERVER-APP-net`. It is off unless
+you add the line; files that `2srv init app` of 0.5.0 and 0.5.1 wrote have it:
 
 ```yaml
 spec:
@@ -143,6 +143,10 @@ joined service or web server does not pass traffic from one network to the other
 
 - A service is reachable only through `bindings`. A host name written in `env` or
   in a secret does not join its network.
+- **Look for calls to other containers before you turn it on**, also in files inside
+  the image: a `reverse_proxy` line in a Caddyfile, for example. `plan` does not
+  find them, and the release looks healthy, because only the pages behind such a
+  call fail. Afterwards open those pages, not only the home page.
 - Another App that calls this one by container name stops working. Call its domain.
 - The App still reaches the internet, the domains of your server through the web
   server, and programs listening on the VM itself, such as SSH.

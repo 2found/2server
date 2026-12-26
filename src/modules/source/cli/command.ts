@@ -214,7 +214,6 @@ export async function fileCommand(args:string[]):Promise<boolean> {
   if(args[1]==='server'&&!file.endsWith('.json'))throw usageError('Bootstrap server manifests use .json; source App/Extension files also support YAML');
   await mkdir(dirname(file),{recursive:true});await writeNew(file,file.endsWith('.json')?JSON.stringify(d,null,2)+'\n':Bun.YAML.stringify(d,null,2)+'\n',args[1]==='server'?0o600:0o644);
   console.log(`Created ${file}; ${args[1]==='server'?'put the address and SSH user of your VM in it':'edit it, and store the secrets it declares with 2srv secret set'} before --apply.`);
-  if(args[1]==='app')console.log('The App has a network of its own (isolated: true): name the services it uses in spec.bindings, or it cannot reach them.');
   return true;
  }
  if(!args.includes('-f')&&!args.includes('--file')&&args[0]!=='apply')return false;

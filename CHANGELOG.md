@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.5.2
+
+- **New App files are no longer isolated.** `2srv init app NAME` does not write
+  `isolated: true` any more, so a new App reaches the other containers of its
+  server, as before 0.5.0. An isolated App that calls a container it does not name
+  in `bindings` fails only on the pages that need it, and nothing warned about it.
+- Files that already have the line keep working and stay isolated. To go back to the
+  shared network, remove the line and deploy. If an App made with 0.5.0 or 0.5.1
+  calls another container, check those pages.
+  [Network isolation](docs/source-config.md#network-isolation)
+
 ## 0.5.1
 
 - **`2srv server cleanup`** lists every old revision and release that nothing on the

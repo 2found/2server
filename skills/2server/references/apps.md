@@ -25,8 +25,6 @@ Use `init app NAME -o app/2server/deploy.yaml`, then edit the image, readiness,
 port, resources and domain. Put values in `secret set --app NAME --env-file
 PRIVATE_FILE --apply`, references in spec.secrets. Run `plan -f FILE`, then
 `deploy -f FILE --apply`; the latter waits for readiness before domain setup.
-The file sets `isolated: true`: name every service the App uses in `bindings`, or
-it cannot reach it; remove the line for an App on workers.
 Read the service's Dockerfile and build/migration contract first. Point
 `healthPath` at a cheap readiness route, never a rendered `/`; act on any
 `Advisory:` line the CLI prints about probe cost before deploying. Budget capacity
@@ -46,10 +44,12 @@ Preserve app build arguments in a thin app-owned wrapper. For VM-side migrations
 use `spec.preDeploy` as described in [source configuration](source-config.md#pre-deploy-tasks).
 Never put build secrets in image layers or tracked env files.
 
-For an App that must not reach other containers, set `spec.isolated: true`: only
-the web server and the services in `spec.bindings` share its network. Bind every
-service it uses (a host name in env or a secret does not join), and check nothing
-calls it by container name. On an older server run `server harden --apply`
+Leave `spec.isolated` off unless the user asks for it. With `isolated: true` only
+the web server and the services in `spec.bindings` share the App's network. First
+search its env, secrets, source and the config files in its image (a proxy line in
+a Caddyfile) for container names: nothing warns, and only the pages behind such a
+call fail. Bind every service it uses (a host name in env or a secret does not
+join), check nothing calls it by container name, and open those pages after. On an older server run `server harden --apply`
 once first and deploy the monitoring App again. Image Apps on the master only.
 Read `docs/source-config.md#network-isolation`.
 
