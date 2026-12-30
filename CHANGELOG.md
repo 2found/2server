@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.5.3
+
+- App containers keep more logs: 5 files of 50 MB each, up from 3 of 10 MB, so a busy App
+  still has hours of history. A running App gets the new limit at its next deploy.
+  Allow up to 250 MB of disk per container.
+
 ## 0.5.2
 
 - **New App files are no longer isolated.** `2srv init app NAME` does not write

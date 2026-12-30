@@ -12,7 +12,7 @@ export function desiredService(c:Config,a:App,color:Color,env:Record<string,stri
   init:true,restart:'unless-stopped',networks:{[c.edge.network]:{}},
   mem_limit:`${a.memoryMb}m`,cpus:a.cpus,stop_grace_period:`${a.stopTimeoutSeconds}s`,
   pids_limit:256,security_opt:['no-new-privileges:true'],cap_drop:['ALL'],cap_add:a.capabilities,
-  logging:{driver:'json-file',options:{'max-size':'10m','max-file':'3'}},
+  logging:{driver:'json-file',options:{'max-size':'50m','max-file':'5'}},
   labels:{...a.labels,'io.2server.owner':c.name,'io.2server.app':a.name,'io.2server.generation':color,'io.2server.runtime':'compose','io.2server.cloud-metadata':(a.labels['cloud-metadata']==='allow')?'allow':'deny'},
   ...(a.command!==undefined?{command:a.command}:{}),
   ...(a.healthCheck?{healthcheck:containerHealth(a)}:{}),
@@ -40,7 +40,7 @@ export function containerRunScript(c:Config,a:App,o:{name:string;color:string;re
     --label io.2server.owner=${c.name} --label io.2server.app=${a.name} --label io.2server.generation=${o.color} \
     --label io.2server.cloud-metadata=${(a.labels['cloud-metadata']==='allow')?'allow':'deny'} \
     --memory ${a.memoryMb}m --cpus ${a.cpus} --pids-limit 256 --security-opt no-new-privileges:true --cap-drop ALL \
-    --log-driver json-file --log-opt max-size=10m --log-opt max-file=3 \
+    --log-driver json-file --log-opt max-size=50m --log-opt max-file=5 \
     ${healthFlags} ${a.capabilities.map(v=>`--cap-add ${quote(v)}`).join(' ')} ${Object.entries(a.labels).map(([k,v])=>`--label ${quote(`${k}=${v}`)}`).join(' ')} ${o.volumes} --env-file ${o.envFile??`${root}/releases/${o.release}/app.env`} ${quote(a.image)} ${(a.command ?? []).map(quote).join(" ")} >/dev/null`;
 }
 
