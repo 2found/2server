@@ -404,7 +404,7 @@ export async function deployCompose(c: Config,a: App,env: string,hookSecrets='\n
   service.cap_drop=['ALL'];
   service.security_opt=['no-new-privileges:true'];
   service.pids_limit=256;
-  service.logging={driver:'json-file',options:{'max-size':'10m','max-file':'3'}};
+  service.logging={driver:'json-file',options:{'max-size':'50m','max-file':'5'}};
   const hookEnv=Object.entries(service.environment ?? {}).map(([key,value])=>{
     if(a.preDeploy && (!/^[A-Z_][A-Z0-9_]*$/.test(key) || value == null || /[\r\n\0]/.test(String(value))))
       throw new Error('preDeploy requires explicit single-line candidate environment values');

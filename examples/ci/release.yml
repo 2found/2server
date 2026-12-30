@@ -23,7 +23,7 @@ concurrency:
   cancel-in-progress: false
 env:
   # Pin the CLI; raise it on purpose, after reading its changelog.
-  TWO_SERVER_CLI: '0.5.3'
+  TWO_SERVER_CLI: '0.5.4'
   IMAGE: ghcr.io/${{ github.repository }}
 jobs:
   release:

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.5.4
+
+- Apps that run through Compose now get the new log limit too (5 files of 50 MB). 0.5.3
+  changed it only for the other Apps.
+
 ## 0.5.3
 
 - App containers keep more logs: 5 files of 50 MB each, up from 3 of 10 MB, so a busy App
